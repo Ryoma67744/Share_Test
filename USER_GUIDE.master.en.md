@@ -915,12 +915,12 @@ NADH	666.1	649	20	17	Remeasurement planned	Cofactor
 - **Polarity, tag, check level and destination shelf are set per row.** NEG and POS, Amino acid and Lipid, validated and archived entries can all be registered together in one go.
 - Polarity **`— 自動`** infers from `NEG` / `POS` in the compound name (`NAD-POS` → `+`).
 - Tags are **comma-separated** (`Amino acid, Lipid`). They are not split on spaces, so a two-word tag like `Amino acid` stays intact.
-- **Memo is optional** and is saved as the compound's note. A nonblank Memo updates the note of an existing compound; a blank cell preserves it. If multiple rows have the same compound name and different memos, the last nonblank Memo is saved.
+- **Memo is optional** and is saved for each MRM condition. It appears in the registered table's **Memo column immediately after CV**. Different conditions for the same compound retain separate memos. When the same condition is registered again, a nonblank Memo updates that condition's memo and a blank cell preserves it. You can also change it through that row's Edit button.
 - Fill in the **一括設定** (bulk settings) row and press **`全行に適用`** to overwrite every row at once. Fields left on "そのまま" (leave as-is) are not touched.
 - Rows missing a compound name or any m/z are **shown in red and skipped**. Empty rows are ignored, so there is no need to delete them.
 - Press **`登録する`** to register.
 
-> For a compound that is already registered the **tags are merged** (not replaced), and its **★ recommended flag, role (quantifier/qualifier), and intensity note are left alone**. An existing polarity also wins over the inferred one. The compound note is updated only when Memo is nonblank. Entering the same rows again never creates duplicates.
+> For a compound that is already registered the **tags are merged** (not replaced), and its **★ recommended flag, role (quantifier/qualifier), and intensity note are left alone**. An existing polarity also wins over the inferred one. A nonblank Memo updates the matching MRM condition's memo. The shared compound note is labelled **Compound note** above the table and can be changed through the compound's Edit button. Entering the same rows again never creates duplicates.
 >
 > **The check level defaults to "leave unchanged"**, so an existing 標準品✓ is never quietly written back to 未確認. It is only overwritten when you pick a level explicitly.
 >

@@ -81,6 +81,11 @@
   table.tr-table th:first-child, table.tr-table td:first-child,
   table.tr-table th.l, table.tr-table td.l { text-align:left; }
   table.tr-table thead th { color:#64748b; font-weight:600; background:#f8fafc; }
+  .tr-table-scroll { max-width:100%; overflow-x:auto; }
+  table.tr-table td.transition-memo { min-width:120px; max-width:280px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  table.tr-table td.transition-actions { min-width:132px; }
+  .transition-action-buttons { display:flex; flex-wrap:wrap; align-items:center; gap:4px; }
+  .transition-action-buttons .btn { white-space:nowrap; }
   .usage-list { margin:4px 0 0; padding-left:0; list-style:none; font-size:11px; color:#475569; }
   .usage-list li { padding:1px 0; }
   .usage-list a { color:#2563eb; text-decoration:underline; cursor:pointer; }
@@ -309,6 +314,7 @@ const SupabaseClient = (() => {
                 _check_level: m.check_level || null,
                 _shelf: m.shelf || null,
                 _note: m.note || null,
+                _transition_note: m.transition_note || null,
             });
         },
         ignoreMeasuredCompound(pw, name) { return rpc('ignore_measured_compound', { _master_pw: pw, _name: name }); },
@@ -568,7 +574,8 @@ function transitionsHtml(c) {
     if (!trs.length) return "<p class=\"text-xs muted\"><span data-i18n=\"トランジション未登録\">トランジション未登録</span></p>";
     const rows = trs.map(tr => {
         const star = tr.is_recommended ? "<span class=\"star\" title=\"推奨\" data-i18n-title=\"推奨\">★</span>" : '';
-        const note = tr.intensity_note ? safe(tr.intensity_note) : '<span class="muted">—</span>';
+        const intensityNote = tr.intensity_note ? safe(tr.intensity_note) : '<span class="muted">—</span>';
+        const memo = tr.note ? safe(tr.note) : '<span class="muted">—</span>';
         const checked = selectedTransitions.has(tr.id) ? ' checked' : '';
         return ''
             + '<tr>'
@@ -577,20 +584,21 @@ function transitionsHtml(c) {
             + '<td>' + fmtNum(tr.product) + '</td>'
             + '<td>' + fmtNum(tr.ce) + '</td>'
             + '<td>' + fmtNum(tr.cv) + '</td>'
+            + '<td class="l transition-memo">' + memo + '</td>'
             + '<td class="l">' + (tr.role === '定量' || tr.role === '確認' ? uiH(tr.role, undefined, 'mrm-role') : safe(tr.role || '')) + ' ' + star + '</td>'
-            + '<td class="l">' + note + '</td>'
-            + '<td class="l" style="white-space:nowrap;">'
+            + '<td class="l">' + intensityNote + '</td>'
+            + '<td class="l transition-actions"><div class="transition-action-buttons">'
             +   '<button class="btn mini" data-action="add-usage" data-tid="' + safe(tr.id) + "\" title=\"使用履歴を手動追加\" data-i18n-title=\"使用履歴を手動追加\"><span data-i18n=\"+履歴\">+履歴</span></button> "
             +   '<button class="btn mini" data-action="edit-transition" data-tid="' + safe(tr.id) + "\"><span data-i18n=\"編集\">編集</span></button> "
             +   '<button class="btn mini danger" data-action="del-transition" data-tid="' + safe(tr.id) + "\"><span data-i18n=\"削除\">削除</span></button>"
-            + '</td>'
+            + '</div></td>'
             + '</tr>'
-            + '<tr><td colspan="8" class="l" style="padding-top:0;">' + usagesHtml(tr) + '</td></tr>';
+            + '<tr><td colspan="9" class="l" style="padding-top:0;">' + usagesHtml(tr) + '</td></tr>';
     }).join('');
     return ''
-        + '<table class="tr-table">'
-        + "<thead><tr><th title=\".exp 出力に含める\" data-i18n-title=\".exp 出力に含める\">☑</th><th>Precursor</th><th>Fragment</th><th>CE</th><th>CV</th><th class=\"l\">Role</th><th class=\"l\"><span data-i18n=\"強度メモ\">強度メモ</span></th><th class=\"l\"></th></tr></thead>"
-        + '<tbody>' + rows + '</tbody></table>';
+        + '<div class="tr-table-scroll"><table class="tr-table">'
+        + "<thead><tr><th title=\".exp 出力に含める\" data-i18n-title=\".exp 出力に含める\">☑</th><th>Precursor</th><th>Fragment</th><th>CE</th><th>CV</th><th class=\"l\"><span data-i18n=\"Memo\">Memo</span></th><th class=\"l\">Role</th><th class=\"l\"><span data-i18n=\"強度メモ\">強度メモ</span></th><th class=\"l\"></th></tr></thead>"
+        + '<tbody>' + rows + '</tbody></table></div>';
 }
 
 // --- consolidation by serial_no -------------------------------------------
@@ -750,7 +758,7 @@ function compoundActions(c) {
         + '<button class="btn mini danger" data-action="del-compound" data-id="' + safe(c.id) + "\"><span data-i18n=\"削除\">削除</span></button>";
 }
 function compoundBody(c) {
-    return (c.note ? '<p class="text-xs text-gray-600 mb-1 whitespace-pre-line">' + safe(c.note) + '</p>' : '') + transitionsHtml(c);
+    return (c.note ? '<p class="text-xs text-gray-600 mb-1 whitespace-pre-line"><span data-i18n="化合物メモ">' + safe(uiT("化合物メモ")) + '</span>: ' + safe(c.note) + '</p>' : '') + transitionsHtml(c);
 }
 
 // One member block inside a multi-name (consolidated) unit.
@@ -925,7 +933,7 @@ async function openCompoundModal(existing) {
               <option value="main" ${shelfSel === 'main' ? 'selected' : ''} data-i18n="検証済みライブラリ — そのまま使えるMRM">検証済みライブラリ — そのまま使えるMRM</option>
               <option value="archive" ${shelfSel === 'archive' ? 'selected' : ''} data-i18n="使用実績アーカイブ — 使用歴はあるが未最適化">使用実績アーカイブ — 使用歴はあるが未最適化</option>
             </select></label>
-          <label><span data-i18n="メモ">メモ</span> <textarea name="note">${safe(c.note || '')}</textarea></label>
+          <label><span data-i18n="化合物メモ">化合物メモ</span> <textarea name="note">${safe(c.note || '')}</textarea></label>
           <p class="err" data-err></p>
           <div class="actions">
             <button type="button" class="btn" data-modal-cancel>Cancel</button>
@@ -977,7 +985,7 @@ async function openTransitionModal(existing) {
           </div>
           <label><span data-i18n="強度メモ (例: 強いが非特異 / 特異的だが弱い)">強度メモ (例: 強いが非特異 / 特異的だが弱い)</span>
             <input type="text" name="intensity_note" value="${safe(t.intensity_note || '')}"></label>
-          <label><span data-i18n="メモ">メモ</span> <textarea name="note">${safe(t.note || '')}</textarea></label>
+          <label><span data-i18n="Memo">Memo</span> <textarea name="note">${safe(t.note || '')}</textarea></label>
           <p class="err" data-err></p>
           <div class="actions">
             <button type="button" class="btn" data-modal-cancel>Cancel</button>
@@ -1705,7 +1713,7 @@ function openBulkImportModal() {
           <button type="button" class="btn mini" data-bulk-apply><span data-i18n="全行に適用">全行に適用</span></button>
         </div>
         <p class="muted" style="font-size:11px;margin:6px 2px 0;"><span data-i18n="既に登録済みの化合物はタグが">既に登録済みの化合物はタグが</span><b><span data-i18n="追記">追記</span></b><span data-i18n="され、★推奨・役割・強度メモはそのまま残ります。同じ内容を入れ直しても重複しません。">され、★推奨・役割・強度メモはそのまま残ります。同じ内容を入れ直しても重複しません。</span><b><span data-i18n="登録先">登録先</span></b><span data-i18n="は新規に作られる化合物にのみ適用され、確認レベルは「変更しない」なら既存の値を保ちます。">は新規に作られる化合物にのみ適用され、確認レベルは「変更しない」なら既存の値を保ちます。</span></p>
-        <p class="muted" style="font-size:11px;margin:6px 2px 0;"><span data-i18n="Memo は化合物のメモとして保存します。同名の化合物では、入力があれば更新し、空欄なら既存のメモを保持します。">Memo は化合物のメモとして保存します。同名の化合物では、入力があれば更新し、空欄なら既存のメモを保持します。</span></p>
+        <p class="muted" style="font-size:11px;margin:6px 2px 0;"><span data-i18n="Memo は各行のMRM条件に保存し、登録後の一覧に表示します。同じ条件を再登録すると、入力があれば更新し、空欄ならその条件のMemoを保持します。化合物メモは変更しません。">Memo は各行のMRM条件に保存し、登録後の一覧に表示します。同じ条件を再登録すると、入力があれば更新し、空欄ならその条件のMemoを保持します。化合物メモは変更しません。</span></p>
       </div>
       <div data-bulk-panel="excel" style="display:none;">
         <p class="muted" style="font-size:12px;margin:10px 0;"><span data-i18n="既存の MRM リスト (.xlsx / .xls) をシートごと解析して取り込みます。カテゴリ見出しがタグになり、複数のブロックが縦横に並んでいてもまとめて検出します。">既存の MRM リスト (.xlsx / .xls) をシートごと解析して取り込みます。カテゴリ見出しがタグになり、複数のブロックが縦横に並んでいてもまとめて検出します。</span></p>
@@ -1825,8 +1833,9 @@ async function startBulkImport() {
 // matching transition's role / ★ / intensity note, which is tolerable for a
 // one-off workbook import but not for a grid whose whole point is topping up a
 // library that is already in use. register_measured_compound merges tags, keeps
-// the existing polarity, sets the shelf only on insert and leaves transition
-// annotations alone — and does it in one RPC per row instead of two.
+// the existing polarity, sets the shelf only on insert and preserves the role,
+// recommendation and intensity note. A nonblank row Memo updates only that
+// transition's note — in one RPC per row instead of two.
 async function runPasteImport(rows) {
     const pw = _readCachedMasterPw();
     openModal("<h2><span data-i18n=\"登録中…\">登録中…</span></h2><p data-prog style=\"font-size:12px;color:#475569;\">0 / " + rows.length + '</p>');
@@ -1841,7 +1850,7 @@ async function runPasteImport(rows) {
                 precursor: r.precursor, product: r.product, ce: r.ce, cv: r.cv,
                 check_level: r.check_level || null,
                 shelf: r.shelf || 'main',
-                note: r.note || null,
+                transition_note: r.note || null,
             });
             okBy[r.shelf === 'archive' ? 'archive' : 'main']++;
         } catch (e) {

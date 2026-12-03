@@ -18,7 +18,8 @@ begin
         'public.update_compound(text,uuid,text,text[],text,text,integer,text,text)',
         'public.register_from_result(text,text,text[],text,numeric,numeric,numeric,numeric,text,text,text,text,text[])',
         'public.register_measured_compound(text,text,text[],text,numeric,numeric,numeric,numeric,text,text)',
-        'public.register_measured_compound(text,text,text[],text,numeric,numeric,numeric,numeric,text,text,text)'
+        'public.register_measured_compound(text,text,text[],text,numeric,numeric,numeric,numeric,text,text,text)',
+        'public.register_measured_compound(text,text,text[],text,numeric,numeric,numeric,numeric,text,text,text,text)'
     ] loop
         v_oid := to_regprocedure(v_signature);
         if v_oid is null then continue; end if;
