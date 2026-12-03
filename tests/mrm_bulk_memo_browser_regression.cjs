@@ -215,7 +215,11 @@ async function exercise(browser, origin, mode) {
     let row = await visibleTransitionRow(page, secondCondition.id);
     await row.locator('[data-action="edit-transition"]').click();
     await page.waitForFunction(() => document.activeElement === document.querySelector('#modal-host [name="precursor"]'));
-    const memoEditor = page.locator('#modal-host').getByLabel('Memo', { exact: true });
+    // The implicit label can include the textarea's initial text in its
+    // accessible name. Locate the field by its stable form name, then verify
+    // its visible label independently from the saved memo value.
+    const memoEditor = page.locator('#modal-host textarea[name="note"]');
+    assert.equal(await memoEditor.locator('xpath=ancestor::label[1]').locator('span[data-i18n="Memo"]').innerText(), 'Memo');
     assert.equal(await memoEditor.inputValue(), '(Glycine2)');
     assert.equal(await page.locator('#modal-host [name="intensity_note"]').inputValue(), 'Separate intensity annotation');
     await memoEditor.fill(editedMemo);
