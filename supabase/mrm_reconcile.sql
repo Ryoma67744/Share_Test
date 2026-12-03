@@ -133,8 +133,12 @@ grant execute on function public.list_measured_compounds(text) to anon, authenti
 -- _shelf (see mrm_library.sql for the two shelves) defaults to 'archive':
 -- everything this stock-take surfaces was measured but never optimised, which
 -- is exactly what the 使用実績アーカイブ shelf is for. The UI offers a picker.
--- Drop the pre-shelf signature so CREATE OR REPLACE leaves no overload behind.
+-- Memo is stored on the compound, not on an individual transition. A nonblank
+-- memo replaces the saved one; omitted/blank memo preserves an existing value.
+-- Drop the pre-shelf and pre-memo signatures so the API sees one unambiguous
+-- function. The trailing default keeps existing callers compatible.
 drop function if exists public.register_measured_compound(text, text, text[], text, numeric, numeric, numeric, numeric, text);
+drop function if exists public.register_measured_compound(text, text, text[], text, numeric, numeric, numeric, numeric, text, text);
 create or replace function public.register_measured_compound(
     _master_pw   text,
     _name        text,
@@ -145,11 +149,14 @@ create or replace function public.register_measured_compound(
     _ce          numeric default null,
     _cv          numeric default null,
     _check_level text default null,
-    _shelf       text default 'archive'
+    _shelf       text default 'archive',
+    _note        text default null
 ) returns jsonb
 language plpgsql security definer set search_path = public, extensions
 as $$
-declare v_cid uuid; v_tid uuid;
+declare
+    v_cid uuid; v_tid uuid;
+    v_note text := nullif(regexp_replace(_note, '^[[:space:]]+|[[:space:]]+$', '', 'g'), '');
 begin
     if not public._verify_master_pw(_master_pw) then
         raise exception 'unauthorized' using errcode = '28000';
@@ -163,14 +170,15 @@ begin
     -- The shelf is set ONLY on insert. A compound already in the library keeps
     -- whichever shelf it is on, so re-running the stock-take over a name that is
     -- already in 検証済みライブラリ can never demote it into the archive.
-    insert into public.mrm_compounds(name, tags, polarity, serial_no, check_level, shelf)
-         values (trim(_name), coalesce(_tags, '{}'), _polarity,
+    insert into public.mrm_compounds(name, tags, polarity, note, serial_no, check_level, shelf)
+         values (trim(_name), coalesce(_tags, '{}'), _polarity, v_note,
                  (select coalesce(max(serial_no), 0) + 1 from public.mrm_compounds),
                  case when _check_level in ('std','lit','unchecked') then _check_level else 'unchecked' end,
                  case when _shelf in ('main','archive') then _shelf else 'archive' end)
     on conflict (name) do update
          set tags        = public._mrm_array_union(mrm_compounds.tags, excluded.tags),
              polarity    = coalesce(mrm_compounds.polarity, excluded.polarity),
+             note        = coalesce(excluded.note, mrm_compounds.note),
              check_level = case when _check_level in ('std','lit','unchecked') then excluded.check_level else mrm_compounds.check_level end,
              updated_at  = now()
     returning id into v_cid;
@@ -186,7 +194,7 @@ begin
 end
 $$;
 
-grant execute on function public.register_measured_compound(text, text, text[], text, numeric, numeric, numeric, numeric, text, text) to anon, authenticated;
+grant execute on function public.register_measured_compound(text, text, text[], text, numeric, numeric, numeric, numeric, text, text, text) to anon, authenticated;
 
 -- ---- Ignore / un-ignore a measured compound -------------------------------
 create or replace function public.ignore_measured_compound(_master_pw text, _name text)
@@ -228,6 +236,6 @@ grant execute on function public.unignore_measured_compound(text, text) to anon,
 -- ---------------------------------------------------------------------------
 -- drop function if exists public.unignore_measured_compound(text, text);
 -- drop function if exists public.ignore_measured_compound(text, text);
--- drop function if exists public.register_measured_compound(text, text, text[], text, numeric, numeric, numeric, numeric, text, text);
+-- drop function if exists public.register_measured_compound(text, text, text[], text, numeric, numeric, numeric, numeric, text, text, text);
 -- drop function if exists public.list_measured_compounds(text);
 -- drop table if exists public.mrm_ignored_compounds;

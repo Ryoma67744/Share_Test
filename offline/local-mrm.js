@@ -118,6 +118,8 @@ function uiT(source, params) { const api=globalThis.AppI18n; if(typeof params===
             const existing = doc.compounds.find(c => c.name === String(a._name || '').trim());
             const values = Object.assign({}, a, { _shelf: existing ? existing.shelf : (a._shelf || 'archive') });
             const c = compound(doc, values, false, true);
+            const note = String(a._note == null ? '' : a._note).trim();
+            if (note) c.note = note;
             const hasMz = ['precursor', 'product', 'ce', 'cv'].some(k => number(a['_' + k]) != null);
             const t = hasMz ? transition(doc, Object.assign({}, a, { _compound_id: c.id }), false, true) : null;
             return { ok: true, compound_id: c.id, transition_id: t ? t.id : null };
