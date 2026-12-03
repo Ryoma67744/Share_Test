@@ -145,6 +145,58 @@ async function verifyMeasuredMemoStorage() {
     const blank = await api.rpc('register_measured_compound', { _name: 'Blank memo', _note: ' \t\n ' });
     assert.equal((await api.rpc('list_mrm_library')).find(c => c.id === blank.compound_id).note, null);
 }
+async function verifyMeasuredTransitionMemoStorage() {
+    const ls = storage();
+    const api = context(ls).DesiLocalMrm;
+    const row = { _name: 'Transition Memo fixture', _tags: ['initial'], _polarity: '+', _shelf: 'main',
+        _check_level: 'std', _precursor: 132.1, _product: 86.1, _ce: 11, _cv: 21 };
+    const first = await api.rpc('register_measured_compound', { ...row, _note: 'existing compound memo', _transition_note: ' 条件Aのメモ ' });
+    const second = await api.rpc('register_measured_compound', { ...row, _product: 43.1, _ce: 15, _transition_note: '条件Bのメモ' });
+    assert.equal(first.compound_id, second.compound_id);
+    assert.notEqual(first.transition_id, second.transition_id);
+    let saved = (await api.rpc('list_mrm_library'))[0];
+    const memoById = () => Object.fromEntries(saved.transitions.map(t => [t.id, t.note]));
+    assert.equal(saved.note, 'existing compound memo');
+    assert.deepEqual(memoById(), { [first.transition_id]: '条件Aのメモ', [second.transition_id]: '条件Bのメモ' });
+    await api.rpc('update_transition', { _id: first.transition_id, _precursor: 132.1, _product: 86.1, _ce: 11, _cv: 21,
+        _role: '確認', _is_recommended: true, _intensity_note: 'keep intensity', _note: 'edited separately' });
+    const updated = await api.rpc('register_measured_compound', { ...row, _tags: ['added'], _shelf: 'archive', _transition_note: '条件Aの更新メモ' });
+    assert.equal(updated.transition_id, first.transition_id);
+    saved = (await api.rpc('list_mrm_library'))[0];
+    assert.deepEqual(memoById(), { [first.transition_id]: '条件Aの更新メモ', [second.transition_id]: '条件Bのメモ' });
+    const transitionA = saved.transitions.find(t => t.id === first.transition_id);
+    assert.equal(transitionA.role, '確認'); assert.equal(transitionA.is_recommended, true);
+    assert.equal(transitionA.intensity_note, 'keep intensity');
+    assert.equal(saved.note, 'existing compound memo'); assert.equal(saved.shelf, 'main');
+    assert.deepEqual(plain(saved.tags), ['initial', 'added']);
+    for (const note of [undefined, null, '', ' \t\n ']) {
+        const args = { ...row, _transition_note: note };
+        if (note === undefined) delete args._transition_note;
+        await api.rpc('register_measured_compound', args);
+        saved = (await api.rpc('list_mrm_library'))[0];
+        assert.deepEqual(memoById(), { [first.transition_id]: '条件Aの更新メモ', [second.transition_id]: '条件Bのメモ' });
+    }
+    await api.rpc('register_measured_compound', { ...row, _note: 'updated compound memo' });
+    saved = (await context(ls).DesiLocalMrm.rpc('list_mrm_library'))[0];
+    assert.equal(saved.note, 'updated compound memo', 'legacy _note remains a compound memo');
+    assert.deepEqual(memoById(), { [first.transition_id]: '条件Aの更新メモ', [second.transition_id]: '条件Bのメモ' }, 'row Memos survive a fresh page/session');
+    assert.deepEqual(plain(saved.transitions.map(t => [t.precursor, t.product, t.ce, t.cv])),
+        [[132.1, 86.1, 11, 21], [132.1, 43.1, 15, 21]]);
+    const before = api.exportDocument();
+    for (const name of [row._name, 'Rejected no-value compound']) {
+        await assert.rejects(api.rpc('register_measured_compound', { _name: name, _tags: ['must not add'],
+            _note: 'must not overwrite', _transition_note: 'cannot attach to missing MRM' }), error => {
+            assert.equal(error.code, '22023'); return /Transition Memo requires at least one MRM value/.test(error.message);
+        });
+        assert.deepEqual(plain(api.exportDocument()), plain(before), 'a row Memo without MRM values cannot partially write');
+    }
+    await assert.rejects(api.rpc('register_measured_compound', { ...row, _ce: 'bad number', _transition_note: 'must not overwrite' }), /MRM 数値/);
+    assert.deepEqual(plain(api.exportDocument()), plain(before));
+    const blank = await api.rpc('register_measured_compound', { _name: 'Name only', _transition_note: ' \t\n ', _note: 'name-only compound memo' });
+    assert.equal(blank.transition_id, null);
+    const nameOnly = (await api.rpc('list_mrm_library')).find(c => c.id === blank.compound_id);
+    assert.equal(nameOnly.note, 'name-only compound memo'); assert.equal(nameOnly.transitions.length, 0);
+}
 async function main() {
     // Relative assets support repository-subpath hosting as well as loopback.
     for (const file of ['index.html', 'mrm.html']) {
@@ -160,6 +212,7 @@ async function main() {
         await verifyOnlineGateAndRouting(file);
     }
     await verifyMeasuredMemoStorage();
+    await verifyMeasuredTransitionMemoStorage();
     const ls = storage(); let c = context(ls); let api = c.DesiLocalMrm;
     assert.equal(context(storage(), false).DesiLocalMrm, undefined, 'offline adapter must never install in online mode');
     const rpc = (name, args) => api.rpc(name, args);

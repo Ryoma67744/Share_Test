@@ -1,6 +1,6 @@
 # Supabase setup (Phase 1)
 
-> **MRM一括登録のMemo欄:** 新しい画面の配信前に、更新した [`mrm_reconcile.sql`](./mrm_reconcile.sql) を適用してください。`register_measured_compound` に任意の末尾引数 `_note` を追加し、既存の化合物メモへ保存します。Memoが空欄・未指定の場合は既存のメモを保持し、旧画面からの呼び出しも引き続き受け付けます。追加のテーブルや列は不要です。オフライン版は同じ保存規則をローカルMRMへ適用します。
+> **MRM一括登録のMemo欄:** 新しい画面の配信前に、更新した [`mrm_reconcile.sql`](./mrm_reconcile.sql) を適用してください。`register_measured_compound` の任意の末尾引数 `_transition_note` が、各MRM条件の `mrm_transitions.note` を保存します。Memoが空欄・未指定の場合は既存の値を保持します。既存の `_note` は引き続き化合物メモ用で、旧画面・旧引数の呼び出しも受け付けます。12引数の関数へ更新して旧シグネチャを除去するため、APIのオーバーロードは増えません。追加のテーブルや列は不要です。オフライン版も同じ保存規則を適用します。既存の化合物メモを複数のMRM条件へ自動配分する処理は含めていません。
 
 > **確認したプロジェクトをフォルダー共有する更新:** この更新の配信前に [`migrations/20261127230508_folder_share_selected_checked.sql`](./migrations/20261127230508_folder_share_selected_checked.sql) を適用してください。既存の workspace / folder share 関数と、先行する [`migrations/20261127114758_folder_share_checked.sql`](./migrations/20261127114758_folder_share_checked.sql) が前提です。先行 migration が未適用なら、先行版→今回版の順に適用します。既に適用した先行版の再実行は不要です。
 >

@@ -115,13 +115,16 @@ function uiT(source, params) { const api=globalThis.AppI18n; if(typeof params===
             return { ok_count: results.filter(x => x.ok).length, failed: results.filter(x => !x.ok).length, results };
         }
         case 'register_measured_compound': {
+            const transitionNote = String(a._transition_note == null ? '' : a._transition_note).trim();
+            const hasMz = ['precursor', 'product', 'ce', 'cv'].some(k => number(a['_' + k]) != null);
+            if (transitionNote && !hasMz) throw Object.assign(new Error('Transition Memo requires at least one MRM value (Precursor, Product, CE or CV)'), { code: '22023' });
             const existing = doc.compounds.find(c => c.name === String(a._name || '').trim());
             const values = Object.assign({}, a, { _shelf: existing ? existing.shelf : (a._shelf || 'archive') });
             const c = compound(doc, values, false, true);
             const note = String(a._note == null ? '' : a._note).trim();
             if (note) c.note = note;
-            const hasMz = ['precursor', 'product', 'ce', 'cv'].some(k => number(a['_' + k]) != null);
             const t = hasMz ? transition(doc, Object.assign({}, a, { _compound_id: c.id }), false, true) : null;
+            if (t && transitionNote) t.note = transitionNote;
             return { ok: true, compound_id: c.id, transition_id: t ? t.id : null };
         }
         case 'get_exp_template': return doc.template;

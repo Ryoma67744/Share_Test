@@ -133,12 +133,14 @@ grant execute on function public.list_measured_compounds(text) to anon, authenti
 -- _shelf (see mrm_library.sql for the two shelves) defaults to 'archive':
 -- everything this stock-take surfaces was measured but never optimised, which
 -- is exactly what the 使用実績アーカイブ shelf is for. The UI offers a picker.
--- Memo is stored on the compound, not on an individual transition. A nonblank
--- memo replaces the saved one; omitted/blank memo preserves an existing value.
--- Drop the pre-shelf and pre-memo signatures so the API sees one unambiguous
--- function. The trailing default keeps existing callers compatible.
+-- _note remains the compound memo for existing callers. _transition_note is
+-- the memo for this MRM condition. Nonblank values replace their respective
+-- saved memo; omitted/blank values preserve existing values.
+-- Drop earlier signatures so the API sees one unambiguous function. The
+-- trailing defaults keep existing callers compatible.
 drop function if exists public.register_measured_compound(text, text, text[], text, numeric, numeric, numeric, numeric, text);
 drop function if exists public.register_measured_compound(text, text, text[], text, numeric, numeric, numeric, numeric, text, text);
+drop function if exists public.register_measured_compound(text, text, text[], text, numeric, numeric, numeric, numeric, text, text, text);
 create or replace function public.register_measured_compound(
     _master_pw   text,
     _name        text,
@@ -150,13 +152,15 @@ create or replace function public.register_measured_compound(
     _cv          numeric default null,
     _check_level text default null,
     _shelf       text default 'archive',
-    _note        text default null
+    _note        text default null,
+    _transition_note text default null
 ) returns jsonb
 language plpgsql security definer set search_path = public, extensions
 as $$
 declare
     v_cid uuid; v_tid uuid;
     v_note text := nullif(regexp_replace(_note, '^[[:space:]]+|[[:space:]]+$', '', 'g'), '');
+    v_transition_note text := nullif(regexp_replace(_transition_note, '^[[:space:]]+|[[:space:]]+$', '', 'g'), '');
 begin
     if not public._verify_master_pw(_master_pw) then
         raise exception 'unauthorized' using errcode = '28000';
@@ -165,6 +169,9 @@ begin
     perform pg_advisory_xact_lock(hashtext('public.mrm_compounds.serial_no'));
     if _name is null or length(trim(_name)) = 0 then
         raise exception 'name required';
+    end if;
+    if v_transition_note is not null and _precursor is null and _product is null and _ce is null and _cv is null then
+        raise exception 'Transition Memo requires at least one MRM value (Precursor, Product, CE or CV)' using errcode = '22023';
     end if;
     -- compound: create by name; merge tags; keep existing polarity/level unless empty.
     -- The shelf is set ONLY on insert. A compound already in the library keeps
@@ -184,17 +191,17 @@ begin
     returning id into v_cid;
     -- transition: only when there's at least one real value (avoid all-null rows).
     if _precursor is not null or _product is not null or _ce is not null or _cv is not null then
-        insert into public.mrm_transitions(compound_id, precursor, product, ce, cv)
-             values (v_cid, _precursor, _product, _ce, _cv)
+        insert into public.mrm_transitions(compound_id, precursor, product, ce, cv, note)
+             values (v_cid, _precursor, _product, _ce, _cv, v_transition_note)
         on conflict (compound_id, precursor, product, ce, cv) do update
-             set role = coalesce(mrm_transitions.role, excluded.role)   -- no-op; enables RETURNING
+             set note = coalesce(excluded.note, mrm_transitions.note)
         returning id into v_tid;
     end if;
     return jsonb_build_object('ok', true, 'compound_id', v_cid, 'transition_id', v_tid);
 end
 $$;
 
-grant execute on function public.register_measured_compound(text, text, text[], text, numeric, numeric, numeric, numeric, text, text, text) to anon, authenticated;
+grant execute on function public.register_measured_compound(text, text, text[], text, numeric, numeric, numeric, numeric, text, text, text, text) to anon, authenticated;
 
 -- ---- Ignore / un-ignore a measured compound -------------------------------
 create or replace function public.ignore_measured_compound(_master_pw text, _name text)
@@ -236,6 +243,6 @@ grant execute on function public.unignore_measured_compound(text, text) to anon,
 -- ---------------------------------------------------------------------------
 -- drop function if exists public.unignore_measured_compound(text, text);
 -- drop function if exists public.ignore_measured_compound(text, text);
--- drop function if exists public.register_measured_compound(text, text, text[], text, numeric, numeric, numeric, numeric, text, text, text);
+-- drop function if exists public.register_measured_compound(text, text, text[], text, numeric, numeric, numeric, numeric, text, text, text, text);
 -- drop function if exists public.list_measured_compounds(text);
 -- drop table if exists public.mrm_ignored_compounds;
