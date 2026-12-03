@@ -101,8 +101,195 @@ async function inactiveSessionCleanup() {
  await d.setRecoveryEnabled(false);await d.getProject(p.id,{activate:true});await d.putBlob({id:'release-extra',blob:new Blob(['extra'])});
  await d.releaseProject();await b.listRecoveries();assert.equal(memory.stores.blobs.has('release-extra'),false);
 }
+async function definitivePublishRejections() {
+ const {memory,a,b}=setup();
+ const p=project('rejected');p.publishEditEpoch=6;p.__publishPending=true;
+ p.shareInfo={slug:'brain',serverRevision:8,pendingPublish:{jobId:'original-job',slug:'brain',baseServerRevision:8,
+  publishedEditEpoch:5,args:{sections:[{id:'frozen-old-intent'}]},blobPaths:{original:{path:'unchanged'}}}};
+ await a.putProject(p,{createOnly:true});
+ const newer=await b.getProject(p.id);newer.rois.push({id:'late-roi',vertices:[[1.25,2.5]]});newer.displayName='Newer local edit';await b.putProject(newer);
+ const expected={jobId:'original-job',slug:'brain',baseServerRevision:8};
+ const failure={kind:'server-validation-rejected',reason:'spatial_alignment_downgrade',code:'0A000',stage:'commit',
+  adminPassword:'do not copy',message:'raw request token',details:{secret:'do not copy'}};
+ const before=await a.getProject(p.id),result=await a.recordPublishRejection(p.id,expected,failure);
+ assert.equal(result.applied,true);assert.equal(result.previousStorageRevision,before.storageRevision);
+ const recorded=await a.getProject(p.id),normalized=structuredClone(recorded);
+ const observed=normalized.shareInfo.pendingPublish.lastFailure.observedAt;
+ assert.ok(Number.isFinite(Date.parse(observed)));
+ assert.deepEqual(normalized.shareInfo.pendingPublish.lastFailure,{kind:'server-validation-rejected',reason:'spatial_alignment_downgrade',code:'0A000',stage:'commit',observedAt:observed});
+ delete normalized.shareInfo.pendingPublish.lastFailure;normalized.storageRevision=before.storageRevision;normalized.updatedAt=before.updatedAt;
+ assert.deepEqual(normalized,before,'a rejection patches only the matching durable intent, retaining late edits and epoch');
+ for(const mismatch of [{jobId:'later-job'},{slug:'another-share'},{baseServerRevision:9}]) {
+  assert.equal((await a.recordPublishRejection(p.id,{...expected,...mismatch},failure)).applied,false);
+  assert.deepEqual(await a.getProject(p.id),recorded);
+ }
+ for(const invalid of [{kind:'network-uncertain'},{reason:'authentication_failed'},{code:'42501'},{stage:'upload'}]) {
+  await assert.rejects(()=>a.recordPublishRejection(p.id,expected,{...failure,...invalid}),/Invalid publish rejection/);
+ }
+ memory.failNextCommit=true;
+ await assert.rejects(()=>a.recordPublishRejection(p.id,expected,failure),{name:'QuotaExceededError'});
+ assert.deepEqual(await a.getProject(p.id),recorded,'quota rollback does not manufacture a durable rejection');
+ await b.patchProject(p.id,current=>{current.shareInfo.pendingPublish={...current.shareInfo.pendingPublish,jobId:'replacement-job'};});
+ assert.equal((await a.recordPublishRejection(p.id,expected,failure)).applied,false,'a late response cannot label a newer job rejected');
+ await a.deleteProject(p.id);
+ assert.equal((await a.recordPublishRejection(p.id,expected,failure)).reason,'deleted');
+}
+function alignmentProject() {
+ const p=project('alignment-repair');
+ p.displayName='All four sections';p.publishEditEpoch=7;p.__publishPending=true;
+ p.shareInfo={slug:'four-sections',serverRevision:12,adminPassword:'existing secret',pendingPublish:{jobId:'frozen-job',slug:'four-sections',baseServerRevision:12,args:{sections:[{id:'older-snapshot'}]}}};
+ p.__share={slug:'four-sections'};p.pendingPublish={legacy:true};p.meta.pendingPublish={legacy:true};
+ p.sections=[0,1,2,3].map(index=>({id:'section-'+index,displayName:'Section '+index,
+  images:{TIC:{blobId:'legacy-derived-'+index,filename:'TIC backdrop'}},
+  msiFiles:{raw:{blobId:'source-'+index}},msiSeries:{compound:{blobId:'source-'+index,sourceFileId:'raw',col_x:'X',col_y:'Y'}},
+  meta:{memo:{text:'Memo '+index},spatialGroups:{version:1,groups:[{id:'group-'+index}]},
+   alignment:index?{}:{HE_Stain:{editCounter:2,byGroup:{kept:{T_he_to_msi:[[1,0,2],[0,1,3],[0,0,1]]}}}},
+   world_coords:{origin:[index,2],physicalPitch:40}}}));
+ p.rois=[{id:'local-roi',sectionId:'section-3',vertices:[[1,2],[3,4],[5,6]],meta:{label:'Retake local ROI'}}];
+ return p;
+}
+function alignmentCandidate(p, addImage=false) {
+ const candidate=structuredClone(p),section=candidate.sections[0];
+ section.meta.alignment.HE_Stain.editCounter=4;
+ section.meta.alignment.HE_Stain.byGroup.restored={T_he_to_msi:[[0.00123,0.0004,8.125],[-0.0002,0.0015,-3.25],[0,0,1]],groupId:'group-0',scope:'group'};
+ section.meta.alignmentHeKey='HE_Stain';section.meta.alignmentFrameVersion='msi-alignment-frame-v2';
+ section.meta.world_coords.T_he_to_msi=structuredClone(section.meta.alignment.HE_Stain.byGroup.restored.T_he_to_msi);
+ if(addImage)section.images.HE_Stain={blobId:'downloaded-he',alignmentImageReference:'cloud:immutable-he',filename:'HE.tif'};
+ return candidate;
+}
+async function alignmentRepairTransactions() {
+ const {memory,a,b}=setup(lockManager()),p=alignmentProject();await a.putProject(p,{createOnly:true});
+ for(let i=0;i<4;i++)await a.putBlob({id:'source-'+i,blob:new Blob(['original source '+i])});
+ await a.putBlob({id:'photo',blob:new Blob(['original ROI photo'])});
+ // Legacy derived-image placeholders may be absent. Exact alignment recovery
+ // must not replace them or block because unrelated cached bytes are missing.
+ await a.setRecoveryEnabled(false);
+ const original=await a.getProject(p.id,{activate:true}),candidate=alignmentCandidate(original,true);
+ const lease=await a.beginBlobLease({kind:'cloud-import',projectId:p.id});
+ await a.putBlob({id:'downloaded-he',blob:new Blob(['immutable HE bytes'])},{lease});
+ await a.pinBlobs('other-active-job',['source-3'],{kind:'zip-export'});
+ const otherPin=structuredClone(memory.stores.blob_pins.get('other-active-job'));
+ const baseline={expectedRevision:original.storageRevision,expectedEditEpoch:7,expectedSlug:'four-sections',sourceRevision:12,blobLease:lease};
+ const snapshot=()=>structuredClone({projects:[...memory.stores.projects],index:[...memory.stores.project_index],pins:[...memory.stores.blob_pins],recovery:[...memory.stores.project_recovery]});
+ const before=snapshot(),input=structuredClone(candidate);
+ memory.failNextCommit=true;
+ await assert.rejects(()=>a.repairProjectAlignment(p.id,candidate,baseline),{name:'QuotaExceededError'});
+ assert.deepEqual(snapshot(),before,'quota rolls back backup, repair, indexes, pins and lease closure together');
+ assert.deepEqual(candidate,input,'failed repair does not advance the caller token');
+ let guardChecks=0;
+ await assert.rejects(()=>a.repairProjectAlignment(p.id,candidate,{...baseline,assertCurrent(){if(++guardChecks===4)throw new Error('preview changed');}}),/preview changed/);
+ assert.deepEqual(snapshot(),before,'a final preview guard aborts every staged write and keeps the lease usable');
+ await assert.rejects(()=>a.repairProjectAlignment(p.id,candidate,{...baseline,assertCurrent:async()=>{}}),/synchronous/);
+ for(const mutate of [
+  value=>{value.sections[3].meta.memo.text='overwritten';},value=>{value.rois=[];},value=>{value.sections.reverse();},
+  value=>{value.sections[0].msiSeries.compound.col_x='different';},value=>{value.sections[0].images.TIC.blobId='replaced';},
+  value=>{delete value.sections[0].images.TIC;},value=>{value.shareInfo.serverRevision=13;},
+  value=>{value.shareInfo.pendingPublish.args.sections=[];},value=>{value.sections[0].meta.spatialGroups.groups=[];},
+  value=>{value.sections[0].meta.alignment.HE_Stain.byGroup.kept.T_he_to_msi[0][2]=100;},
+  value=>{value.sections[0].meta.alignment.HE_Stain.editCounter=1;},value=>{value.sections[0].meta.world_coords.physicalPitch=20;}
+ ]) {
+  const bad=structuredClone(candidate);mutate(bad);
+  await assert.rejects(()=>a.repairProjectAlignment(p.id,bad,baseline),/Invalid alignment repair/);
+  assert.deepEqual(snapshot(),before,'prohibited field changes never create a backup or replace local data');
+ }
+ for(const setting of [{expectedRevision:99},{expectedEditEpoch:8},{expectedSlug:'wrong'}]) {
+  await assert.rejects(()=>a.repairProjectAlignment(p.id,candidate,{...baseline,...setting}),{code:'LOCAL_PROJECT_CONFLICT'});
+  assert.deepEqual(snapshot(),before);
+ }
+ await assert.rejects(()=>a.repairProjectAlignment(p.id,candidate,{...baseline,blobLease:undefined}),/blob lease/);
+ await assert.rejects(()=>b.repairProjectAlignment(p.id,candidate,baseline),{code:'BLOB_LEASE_OWNER'});
+ const missing=structuredClone(candidate);missing.sections[0].images.HE_Stain.blobId='not-pinned';
+ await assert.rejects(()=>a.repairProjectAlignment(p.id,missing,baseline),{code:'BLOB_LEASE_OWNER'});
+ const heRecord=memory.stores.blobs.get('downloaded-he');memory.stores.blobs.delete('downloaded-he');
+ await assert.rejects(()=>a.repairProjectAlignment(p.id,candidate,baseline),/original is missing/);
+ assert.deepEqual(snapshot(),before,'missing HE bytes do not close the valid lease or create a partial backup');
+ memory.stores.blobs.set('downloaded-he',heRecord);
+ for(const settings of [{kind:'share-view',projectId:p.id},{kind:'cloud-import',projectId:'another-project'}]) {
+  const wrongLease=await a.beginBlobLease(settings);await a.pinBlobLease(wrongLease,['downloaded-he']);
+  await assert.rejects(()=>a.repairProjectAlignment(p.id,candidate,{...baseline,blobLease:wrongLease}),/cloud-import blob lease/);
+  await a.finishBlobLease(wrongLease);assert.deepEqual(snapshot(),before);
+ }
+ const repaired=await a.repairProjectAlignment(p.id,candidate,baseline);
+ assert.equal(repaired.previousStorageRevision,original.storageRevision);assert.equal(repaired.storageRevision,original.storageRevision+1);
+ const current=await a.getProject(p.id);assert.deepEqual(current,repaired.project);
+ assert.equal(current.publishEditEpoch,8);assert.equal(current.__publishPending,true);
+ const reviewedShare=structuredClone(current.shareInfo);delete reviewedShare.alignmentRepairReview;
+ assert.deepEqual(reviewedShare,original.shareInfo,'repair retains the old immutable request and actual server revision');
+ assert.deepEqual(current.shareInfo.alignmentRepairReview,{sourceRevision:12,repairedAt:current.updatedAt,repairedEditEpoch:8});
+ assert.deepEqual(current.sections.slice(1),original.sections.slice(1));assert.deepEqual(current.rois,original.rois);
+ assert.deepEqual(candidate,input,'a successful repair also leaves the preview snapshot untouched');
+ const backup=repaired.backupProject;assert.notEqual(backup.id,p.id);assert.equal(backup.sections.length,4);
+ for(const key of ['shareInfo','__share','__publishPending','publishEditEpoch','pendingPublish'])assert.equal(backup[key],undefined,'backup is detached: '+key);
+ assert.equal(backup.meta.pendingPublish,undefined);assert.deepEqual(backup.sections,original.sections);assert.deepEqual(backup.rois,original.rois);
+ assert.ok(memory.stores.project_index.has(backup.id));assert.equal(memory.stores.project_index.get(p.id).storageRevision,current.storageRevision);
+ assert.equal(memory.stores.blob_pins.has(lease.id),false);assert.deepEqual(memory.stores.blob_pins.get('other-active-job'),otherPin);
+ const session=[...memory.stores.blob_pins.values()].find(row=>row.kind==='editing-session');
+ assert.ok(session.blobIds.includes('downloaded-he'));assert.equal(session.recoveryDisabled,true);
+ assert.equal(memory.stores.project_recovery.size,0,'explicit independent backup does not depend on automatic recovery');
+ assert.equal(await memory.stores.blobs.get('downloaded-he').blob.text(),'immutable HE bytes');
+ await a.deleteProject(p.id);assert.equal(await b.deleteBlob('source-0'),false,'the detached backup protects the originals');
+ assert.equal(await memory.stores.blobs.get('source-0').blob.text(),'original source 0');
+ // A stale or deleted project cannot be revived from a repair preview.
+ const staleCandidate=alignmentCandidate(backup);staleCandidate.id=backup.id;
+ const staleSettings={expectedRevision:backup.storageRevision,expectedEditEpoch:0,expectedSlug:'four-sections',sourceRevision:12};
+ await assert.rejects(()=>a.repairProjectAlignment(backup.id,staleCandidate,staleSettings),{code:'LOCAL_PROJECT_CONFLICT'});
+ await assert.rejects(()=>a.repairProjectAlignment(p.id,candidate,{...baseline,blobLease:undefined}),{code:'LOCAL_PROJECT_CONFLICT'});
+ // An alignment-only repair needs no load lease, and a live editing snapshot
+ // records the committed revision when recovery is enabled.
+ const q=alignmentProject();q.id='alignment-only';delete q.shareInfo.pendingPublish;delete q.pendingPublish;delete q.__publishPending;
+ await a.putProject(q,{createOnly:true});await a.setRecoveryEnabled(true);
+ const qRead=await a.getProject(q.id,{activate:true});
+ const qResult=await a.repairProjectAlignment(q.id,alignmentCandidate(qRead),{expectedRevision:qRead.storageRevision,expectedEditEpoch:7,expectedSlug:'four-sections',sourceRevision:12});
+ const qSession=[...memory.stores.blob_pins.values()].find(row=>row.kind==='editing-session'&&row.projectId===q.id);
+ assert.equal(qSession.savedRevision,qResult.storageRevision);assert.deepEqual(qSession.project,qResult.project);
+ assert.equal(qResult.project.shareInfo.alignmentRepairReview.repairedEditEpoch,8,'repair without an old pending request still waits for explicit review');
+ await a.recordPublishReceipt(q.id,{slug:'four-sections',baseServerRevision:12,serverRevision:13,publishedEditEpoch:7,jobId:'pre-repair'});
+ assert.equal((await a.getProject(q.id)).shareInfo.alignmentRepairReview.repairedEditEpoch,8,'late pre-repair receipt cannot dismiss the review gate');
+ await a.recordPublishReceipt(q.id,{slug:'four-sections',baseServerRevision:13,serverRevision:14,publishedEditEpoch:8,jobId:'reviewed-repair'});
+ assert.equal((await a.getProject(q.id)).shareInfo.alignmentRepairReview,undefined,'receipt containing the repair clears its review gate');
+ const racing=alignmentProject();racing.id='racing-repair';await a.putProject(racing,{createOnly:true});
+ const racingRead=await a.getProject(racing.id),racingCandidate=alignmentCandidate(racingRead);
+ const update=b.patchProject(racing.id,value=>{value.sections[3].meta.memo.text='Saved by another tab';value.publishEditEpoch++;});
+ const interrupted=a.repairProjectAlignment(racing.id,racingCandidate,{expectedRevision:racingRead.storageRevision,expectedEditEpoch:7,expectedSlug:'four-sections',sourceRevision:12});
+ await update;await assert.rejects(()=>interrupted,{code:'LOCAL_PROJECT_CONFLICT'});
+ assert.equal((await a.getProject(racing.id)).sections[3].meta.memo.text,'Saved by another tab');
+ const latest=await a.getProject(racing.id),frozenCandidate=alignmentCandidate(latest);
+ const freeze=a.repairProjectAlignment(racing.id,frozenCandidate,{expectedRevision:latest.storageRevision,expectedEditEpoch:8,expectedSlug:'four-sections',sourceRevision:12});
+ frozenCandidate.sections[3].meta.memo.text='Unsaved after clicking repair';
+ assert.equal((await freeze).project.sections[3].meta.memo.text,'Saved by another tab','candidate is frozen before waiting for a transaction');
+}
+async function recoveryModuleStoreContract() {
+ const Recovery=require('../viewer/alignment-recovery.js'),{fixture}=require('./alignment_recovery_regression.cjs');
+ for(const missingImage of [false,true]) {
+  const {memory,a}=setup(),{project:p,doc}=fixture();
+  if(missingImage)delete p.sections[0].images.HE_Stain;
+  await a.putProject(p,{createOnly:true});const stored=await a.getProject(p.id),editor=structuredClone(stored);
+  editor.updatedAt='2026-01-01T00:00:00Z';
+  editor.rois.push({id:'collaborator-overlay',_collab:true,polysBySection:{'retake-positive':[[8,9],[9,10],[10,9]]}});
+  const plan=Recovery.plan(editor,doc);
+  assert.equal(plan.canApply,true);let lease;const resolvedImages=new Map();
+  if(plan.requiredImages.length)lease=await a.beginBlobLease({kind:'cloud-import',projectId:p.id});
+  for(const required of plan.requiredImages) {
+   const blobId='recovered-image-'+required.sectionId;
+   await a.putBlob({id:blobId,blob:new Blob(['HE image original'])},{lease});
+   resolvedImages.set(required.key,{blobId,alignmentImageReference:required.identity,
+    storagePath:required.ref.storagePath||required.ref.path,mime:required.ref.mime,filename:required.ref.filename});
+  }
+  const candidate=Recovery.apply(editor,plan,{resolvedImages});
+  const result=await a.repairProjectAlignment(p.id,candidate,{expectedRevision:stored.storageRevision,
+   expectedEditEpoch:stored.publishEditEpoch,expectedSlug:plan.slug,sourceRevision:plan.sourceRevision,blobLease:lease});
+  assert.deepEqual(result.project.sections[0].meta.world_coords.T_he_to_msi,doc.sections[0].meta.world_coords.T_he_to_msi);
+  assert.deepEqual(result.project.sections[0].meta.alignment,doc.sections[0].meta.alignment);
+  assert.deepEqual(result.project.sections.slice(2),stored.sections.slice(2),'actual module candidate keeps both local retakes');
+  assert.deepEqual(result.backupProject.sections,stored.sections);assert.deepEqual(result.project.rois,stored.rois);
+  assert.deepEqual(result.backupProject.rois,stored.rois,'detached backup contains the durable owned ROI set');
+  assert.ok(candidate.rois.some(row=>row._collab),'normalization does not delete the active editor overlay');
+  assert.ok(Object.prototype.hasOwnProperty.call(result.project.meta,'untouched'),'undefined metadata survives the module-to-store boundary');
+  assert.equal(memory.stores.projects.size,2);
+ }
+}
 async function main(){
- await recoveryPreferences();await inactiveSessionCleanup();
+ await recoveryPreferences();await inactiveSessionCleanup();await definitivePublishRejections();await alignmentRepairTransactions();await recoveryModuleStoreContract();
  const {memory,a,b,make}=setup();
  // Legacy records acquire a read token without silently writing a new baseline.
  memory.stores.projects.set('p',project());
@@ -204,6 +391,6 @@ async function main(){
  const context=vm.createContext({window:{},Map,Set,ProjectStorage:{listSummaries:async()=>[
   {id:'pos',displayName:'Same',shareInfo:{slug:'same'}},{id:'both',displayName:'Same',shareInfo:{slug:'same'}},{id:'unlinked',displayName:'Same'}]},serverRowsCache:[{slug:'same',display_name:'Same'}]});
  vm.runInContext(html.slice(start,end),context);const rows=await context.buildRows();assert.equal(rows.length,3);assert.equal(rows.find(r=>r.local.id==='unlinked').kind,'local-only');
- console.log('Project store safety regression: PASS (CAS, recovery preference/rollback, inactive pins, immutable originals, receipt and lists)');
+ console.log('Project store safety regression: PASS (CAS, atomic alignment recovery and review marker, definitive rejection identity, recovery preference/rollback, inactive pins, immutable originals, receipts and lists)');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

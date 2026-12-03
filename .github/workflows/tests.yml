@@ -139,6 +139,8 @@ jobs:
         run: node tests/archive_browser_regression.cjs
       - name: Publish snapshots and local receipts in the real viewer
         run: node tests/publish_browser_regression.cjs
+      - name: Protected alignments and explicit publication recovery
+        run: node tests/alignment_recovery_browser_regression.cjs
       - name: Build online distribution
         run: node tools/build.cjs --mode web --out dist/web
       - name: Fetch and verify pinned Windows runtime

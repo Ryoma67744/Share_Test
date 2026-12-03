@@ -23,6 +23,18 @@ v6 はブラウザー単位の `preferences` を追加します。回復用下�
 
 DB を旧版に戻したり削除したりしないでください。アプリを戻す場合も v6 の共有保存モジュール、下書き設定と CAS 境界を保持したビルドが必要です。旧版コードをそのまま再配布するとローカル DB を開けなくなります。サーバ側 publish CAS / legacy writer 遮断は別の SQL 移行であり、このローカル DB 更新だけでは代替できません。v6 の下書き設定に追加のサーバ SQL は不要です。
 
+## 公開時の位置合わせ欠落の復旧（v2026-12-03.1）
+
+通常のローカル編集画面には、共有先専用の master／共有の位置合わせ切替を表示しません。共有用の控えがない状態で切替が実行されても、ローカルの位置合わせを消さないようにしています。
+
+「位置合わせの復旧が必要」と表示された場合は、**未公開の変更**を開きます。公開版・現在の内容・前回の送信内容を別々に比較します。現在の内容に欠落がある場合、原本の識別情報、切片ID、座標グループ、変換の互換性を確認できたものに **欠落した位置合わせを復元** が表示されます。
+
+復元はローカルの全切片・ROI・Memo・現在の画像を保持し、不足する位置合わせと必要なHE/IF原本だけを補います。復元前のプロジェクトは共有先から切り離した独立コピーとしてProjectsに残します。コピー作成と修復を同じ保存処理で確定するため、容量不足や別タブの編集があれば両方とも反映しません。異なるHE/IF原本、新しいローカル位置合わせ、未確認の座標系などがある場合は、自動補完を止めて理由を示します。
+
+復元後は **位置合わせ復元済み・公開の確認待ち** になります。クリックして公開版と比較し、内容を確認してから公開してください。復元だけでは公開版番号を進めません。古い送信の成功結果を先に確認した上で、新しい要求IDと現在の内容を使って公開します。別PCで公開版が変わった場合は再比較が必要です。
+
+サーバーが位置合わせ欠落を確定して拒否した送信内容は、自動・手動の通常再送から除外します。通信断で結果が分からない場合は、同じ要求IDの完了記録を照会する従来の処理を維持します。今回の変更に追加のDB移行・SQLの適用は不要です。
+
 ## English operational notes
 
 Finish saving in old tabs, export important projects with originals, close the old tabs, and then load the new build. The additive v6 upgrade keeps existing project and original records intact. Legacy projects receive a read-only revision-zero token; their first successful save advances the revision atomically. Do not erase browser data when an old fixed-v4/v5 page reports a version error: update/reload the page.

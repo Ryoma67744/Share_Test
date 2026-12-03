@@ -20,7 +20,7 @@ const VIEWER_FILES = [
   'roi-media-model.js', 'roi-media-msi.js', 'roi-media-service.js',
   'roi-media-viewer.css', 'roi-media-viewer.js', 'section-visibility.js',
   'project-archive.js', 'shared-collection.js', 'shared-collection-app.js',
-  'project-report-app.js', 'project-report-data.js', 'project-report-deck.js', 'publish-safety.js', 'share-refresh.js',
+  'project-report-app.js', 'project-report-data.js', 'project-report-deck.js', 'publish-safety.js', 'alignment-recovery.js', 'share-refresh.js',
 ].map(file => 'viewer/' + file);
 const MRM_FILES = ['exp-core.mjs', 'exp-editor.mjs', 'exp-editor.css', 'exp-library-import.mjs']
   .map(file => 'mrm/' + file);

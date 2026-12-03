@@ -51,6 +51,88 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
     function conflict(message, details) {
         return Object.assign(new Error(message), {name: 'ProjectConflictError', code: 'LOCAL_PROJECT_CONFLICT'}, details);
     }
+    const repairMetaKeys = ['alignment','alignmentMsiKey','alignmentSourceMode','perSourceAlign','alignmentFrameVersion','alignmentHeKey'];
+    const repairWorldKeys = ['T_he_to_msi','T_he_to_msi_by_source','msi_um_per_px','alignment_raster_basis'];
+    const plainObject = value => !!value && typeof value === 'object' && !Array.isArray(value)
+        && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+    function sameValue(left, right, seen = new Map()) {
+        if (Object.is(left,right)) return true;
+        if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+        if (seen.has(left)) return seen.get(left) === right;
+        seen.set(left,right);
+        if (left instanceof Date || right instanceof Date) return left instanceof Date && right instanceof Date && Object.is(left.getTime(),right.getTime());
+        if (left instanceof ArrayBuffer || right instanceof ArrayBuffer || ArrayBuffer.isView(left) || ArrayBuffer.isView(right)) {
+            if (Object.prototype.toString.call(left) !== Object.prototype.toString.call(right)) return false;
+            const bytes = value => value instanceof ArrayBuffer ? new Uint8Array(value) : new Uint8Array(value.buffer,value.byteOffset,value.byteLength);
+            const a = bytes(left), b = bytes(right);
+            return a.length === b.length && a.every((value,index) => value === b[index]);
+        }
+        if (Array.isArray(left) !== Array.isArray(right)) return false;
+        if (!Array.isArray(left) && (!plainObject(left) || !plainObject(right))) return false;
+        const keys = Object.keys(left), other = Object.keys(right);
+        return keys.length === other.length && (!Array.isArray(left) || left.length === right.length)
+            && keys.every(key => Object.prototype.hasOwnProperty.call(right,key) && sameValue(left[key],right[key],seen));
+    }
+    function preservesAlignment(before, after, key) {
+        if (sameValue(before,after) || before == null) return true;
+        if (plainObject(before) && !Object.keys(before).length) return true;
+        if (key === 'editCounter' && Number.isSafeInteger(before) && before >= 0
+            && Number.isSafeInteger(after) && after >= before) return true;
+        if (!plainObject(before) || !plainObject(after)) return false;
+        return Object.keys(before).every(name => preservesAlignment(before[name],after[name],name));
+    }
+    function repairScope(current, candidate) {
+        const invalid = () => new Error('Invalid alignment repair: changes outside missing alignment and image data');
+        if (!plainObject(candidate) || candidate.__summary || candidate.__importFailures
+            || !Array.isArray(current.sections) || !Array.isArray(candidate.sections)
+            || current.sections.length !== candidate.sections.length) throw invalid();
+        const before = clone(current), after = clone(candidate), addedImages = [];
+        // A legacy getProject read adds revision zero without writing it.
+        before.storageRevision = revision(before.storageRevision);
+        after.storageRevision = revision(after.storageRevision);
+        // putProject advances this durable timestamp without rewriting the
+        // editor object's timestamp. It is not an editable scientific field.
+        delete before.updatedAt; delete after.updatedAt;
+        const hasRepair = !sameValue(before,after);
+        for (let index = 0; index < current.sections.length; index++) {
+            const oldSection = current.sections[index], newSection = candidate.sections[index];
+            if (!plainObject(oldSection) || !plainObject(newSection) || oldSection.id !== newSection.id) throw invalid();
+            const oldMeta = oldSection.meta, newMeta = newSection.meta;
+            if (oldMeta != null && !plainObject(oldMeta) || newMeta != null && !plainObject(newMeta)) throw invalid();
+            for (const key of repairMetaKeys) if (!preservesAlignment(oldMeta?.[key],newMeta?.[key],key)) throw invalid();
+            const oldWorld = oldMeta?.world_coords, newWorld = newMeta?.world_coords;
+            if (oldWorld != null && !plainObject(oldWorld) || newWorld != null && !plainObject(newWorld)) throw invalid();
+            for (const key of repairWorldKeys) if (!preservesAlignment(oldWorld?.[key],newWorld?.[key],key)) throw invalid();
+            // Only the alignment subset of meta.world_coords may change;
+            // section geometry, pitch, origin and unrelated meta stay exact.
+            for (const record of [before.sections[index],after.sections[index]]) {
+                const meta = record.meta;
+                if (meta != null) {
+                    for (const key of repairMetaKeys) delete meta[key];
+                    if (meta.world_coords != null) {
+                        for (const key of repairWorldKeys) delete meta.world_coords[key];
+                        if (!Object.keys(meta.world_coords).length) delete meta.world_coords;
+                    } else delete meta.world_coords;
+                    if (!Object.keys(meta).length) delete record.meta;
+                } else delete record.meta;
+            }
+            const oldImages = oldSection.images, newImages = newSection.images;
+            if (oldImages != null && !plainObject(oldImages) || newImages != null && !plainObject(newImages)) throw invalid();
+            for (const key of Object.keys(oldImages || {})) {
+                if (!newImages || !Object.prototype.hasOwnProperty.call(newImages,key)
+                    || !sameValue(oldImages[key],newImages[key])) throw invalid();
+            }
+            for (const [key,value] of Object.entries(newImages || {})) {
+                if (oldImages && Object.prototype.hasOwnProperty.call(oldImages,key)) continue;
+                if (!plainObject(value) || typeof value.blobId !== 'string' || !value.blobId) throw invalid();
+                addedImages.push({sectionId:newSection.id,layer:key,blobId:value.blobId});
+            }
+            delete before.sections[index].images; delete after.sections[index].images;
+        }
+        if (!sameValue(before,after)) throw invalid();
+        if (!hasRepair) throw new Error('Invalid alignment repair: nothing to restore');
+        return addedImages;
+    }
     function create(options) {
         const transaction = options.transaction;
         const uid = options.uid || (prefix => prefix + '_' + globalThis.crypto.randomUUID());
@@ -401,6 +483,78 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
             closeLease(load);
             return result;
         }
+        async function repairProjectAlignment(id, repairedProject, settings = {}) {
+            const guard = settings.assertCurrent;
+            const assertCurrent = () => {
+                if (!guard) return;
+                const checked = guard();
+                if (checked && typeof checked.then === 'function') throw new Error('Alignment repair guard must be synchronous');
+                if (checked === false) throw conflict('Alignment repair preview is no longer current', {projectId:id,reason:'stale-preview'});
+            };
+            assertCurrent();
+            if (!id || !repairedProject || repairedProject.id !== id || repairedProject.__summary
+                || !Array.isArray(repairedProject.sections)) throw new Error('A complete local alignment repair is required');
+            // Keep both the candidate and CAS tokens fixed while IDB waits for
+            // other tabs. A repair never adopts server publication bookkeeping.
+            const record = clone(repairedProject), expected = settings.expectedRevision;
+            // Read-only collaborator overlays are never local owned ROIs;
+            // apply the same persistence normalization as putProject.
+            if (Array.isArray(record.rois)) record.rois = record.rois.filter(row => !(row && row._collab));
+            const expectedEpoch = settings.expectedEditEpoch, expectedSlug = settings.expectedSlug;
+            const sourceRevision = settings.sourceRevision;
+            const handle = settings.blobLease, load = handle && ownedLease(handle);
+            if (!Number.isSafeInteger(expected) || expected < 0 || expected >= Number.MAX_SAFE_INTEGER
+                || !Number.isSafeInteger(expectedEpoch) || expectedEpoch < 0 || expectedEpoch >= Number.MAX_SAFE_INTEGER
+                || !Number.isSafeInteger(sourceRevision) || sourceRevision < 0
+                || typeof expectedSlug !== 'string' || !expectedSlug) throw conflict('Invalid alignment repair baseline', {projectId:id});
+            if (load) load.closing = true;
+            let result;
+            try {
+                result = await run([...referenceStores,'project_index','blobs','preferences'], 'readwrite', async tx => {
+                    const projects = tx.objectStore('projects');
+                    const lease = load && await leaseRow(tx,handle);
+                    if (lease && (lease.purpose !== 'cloud-import' || lease.projectId != null && lease.projectId !== id)) {
+                        throw new Error('Alignment repair requires this project\'s cloud-import blob lease');
+                    }
+                    const current = await request(projects.get(id));
+                    const actual = current ? revision(current.storageRevision) : null;
+                    assertCurrent();
+                    if (!current || actual !== expected || revision(current.publishEditEpoch) !== expectedEpoch
+                        || current.shareInfo?.slug !== expectedSlug) throw conflict('Alignment repair baseline changed or was deleted',
+                            {projectId:id,expectedRevision:expected,actualRevision:actual,reason:'repair-baseline-changed'});
+                    const addedImages = repairScope(current,record);
+                    if (addedImages.length && !lease) throw new Error('New alignment images require a cloud-import blob lease');
+                    for (const image of addedImages) {
+                        if (!Array.isArray(lease.blobIds) || !lease.blobIds.includes(image.blobId)) throw leaseError();
+                        const original = await request(tx.objectStore('blobs').get(image.blobId));
+                        if (!original || !original.blob) throw new Error('Alignment repair image original is missing: ' + image.blobId);
+                    }
+                    // Existing data, pending requests, credentials, server
+                    // revision and image identities were compared unchanged.
+                    // The independently listed copy pins every pre-repair
+                    // original, even with automatic recovery disabled.
+                    const stamp = now(), backup = detach(clone(current));
+                    do { backup.id = uid('proj'); } while (await request(projects.get(backup.id)));
+                    delete backup.pendingPublish;
+                    if (backup.meta) delete backup.meta.pendingPublish;
+                    backup.displayName = (backup.displayName || 'Project') + ' (位置合わせ復旧前 ' + stamp + ')';
+                    backup.storageRevision = 1; backup.createdAt = stamp; backup.updatedAt = stamp;
+                    record.storageRevision = actual + 1; record.updatedAt = stamp;
+                    record.publishEditEpoch = expectedEpoch + 1; record.__publishPending = true;
+                    record.shareInfo.alignmentRepairReview = {sourceRevision,repairedAt:stamp,repairedEditEpoch:record.publishEditEpoch};
+                    assertCurrent();
+                    await request(projects.add(backup));
+                    await request(tx.objectStore('project_index').put(options.indexRowFor(backup)));
+                    await saveRecord(tx,record);
+                    if (activeProjectId === id) await writeSession(tx,record,[],true);
+                    if (lease) await removeLeaseRow(tx,lease,true);
+                    assertCurrent();
+                    return {project:record,backupProject:backup,previousStorageRevision:actual,storageRevision:record.storageRevision};
+                });
+            } catch (error) { if (load) load.closing = false; throw error; }
+            if (load) closeLease(load);
+            return result;
+        }
         async function recordPublishReceipt(id, receipt) {
             const nextRevision = receipt.serverRevision;
             const baseRevision = receipt.baseServerRevision;
@@ -419,6 +573,15 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
                 const previous = share.serverRevision;
                 if (!targetChanged && Number.isSafeInteger(previous) && previous >= nextRevision) return false;
                 project.shareInfo = targetChanged ? {} : Object.assign({}, share);
+                // An older in-flight request can finish after the local repair.
+                // Its receipt must not dismiss the repair's explicit review.
+                if (share.alignmentRepairReview) {
+                    const review = share.alignmentRepairReview;
+                    if (Number.isSafeInteger(review.repairedEditEpoch) && review.repairedEditEpoch >= 0
+                        && receipt.publishedEditEpoch >= review.repairedEditEpoch
+                        && receipt.publishedEditEpoch <= (project.publishEditEpoch || 0)) delete project.shareInfo.alignmentRepairReview;
+                    else project.shareInfo.alignmentRepairReview = clone(review);
+                }
                 for (const key of ['slug', 'serverRevision', 'url', 'isPublic', 'uploadedPaths', 'jobId', 'viewerPassword', 'adminPassword', 'blobPaths']) {
                     if (receipt[key] !== undefined) project.shareInfo[key] = clone(receipt[key]);
                 }
@@ -427,6 +590,25 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
                 if (!project.shareInfo.publishedAt && receipt.publishedAt) project.shareInfo.publishedAt = receipt.publishedAt;
                 if ((project.publishEditEpoch || 0) === receipt.publishedEditEpoch) delete project.__publishPending;
                 else project.__publishPending = true;
+            });
+        }
+        async function recordPublishRejection(id, expected, failure) {
+            // Only a definitive commit-stage validation response is evidence
+            // that this durable request did not publish. Never persist a raw
+            // transport error: it may contain credentials or response bodies.
+            if (!id || !expected || typeof expected.jobId !== 'string' || !expected.jobId
+                || typeof expected.slug !== 'string' || !expected.slug
+                || !Number.isSafeInteger(expected.baseServerRevision) || expected.baseServerRevision < 0
+                || !failure || failure.kind !== 'server-validation-rejected'
+                || failure.reason !== 'spatial_alignment_downgrade' || failure.code !== '0A000'
+                || failure.stage !== 'commit') throw new Error('Invalid publish rejection');
+            const identity = {jobId:expected.jobId,slug:expected.slug,baseServerRevision:expected.baseServerRevision};
+            return patchProject(id, project => {
+                const pending = project.shareInfo && project.shareInfo.pendingPublish;
+                if (!pending || pending.jobId !== identity.jobId || pending.slug !== identity.slug
+                    || pending.baseServerRevision !== identity.baseServerRevision) return false;
+                pending.lastFailure = {kind:'server-validation-rejected',reason:'spatial_alignment_downgrade',
+                    code:'0A000',stage:'commit',observedAt:now()};
             });
         }
         async function listRecoveries() {
@@ -598,7 +780,7 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
         const putArchiveJob = job => run(['archive_jobs'], 'readwrite', tx => request(tx.objectStore('archive_jobs').put(clone(job))));
         const getArchiveJobs = () => run(['archive_jobs'], 'readonly', tx => request(tx.objectStore('archive_jobs').getAll()));
         const deleteArchiveJob = id => run(['archive_jobs'], 'readwrite', tx => request(tx.objectStore('archive_jobs').delete(id)));
-        return {getProject, releaseProject, putProject, patchProject, replaceProjectFromServer, recordPublishReceipt, listRecoveries, restoreRecovery, discardRecovery,
+        return {getProject, releaseProject, putProject, patchProject, replaceProjectFromServer, repairProjectAlignment, recordPublishReceipt, recordPublishRejection, listRecoveries, restoreRecovery, discardRecovery,
             getRecoveryEnabled,setRecoveryEnabled,
             deleteProject, putBlob, renameBlob, deleteBlob, pruneShareOrphans, pinBlobs, releaseBlobPins, putArchiveJob, getArchiveJobs, deleteArchiveJob,
             beginBlobLease,pinBlobLease,getBlobWithLease,finishBlobLease,reclaimInactiveBlobLeases};
