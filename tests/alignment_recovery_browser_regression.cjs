@@ -240,7 +240,9 @@ async function main(){
   assert.equal(published.project.shareInfo.alignmentRepairReview,undefined);assert.equal(published.project.__publishPending,undefined);
   assert.equal(published.paused,false);assert.equal(published.state,'synced');
   assert.equal(request._meta.memo.freeNote,before.project.memo.freeNote);
-  for(let i=0;i<2;i++)assert.deepEqual(request._sections[i].meta.alignment,recoveryFixture().doc.sections[i].meta.alignment);
+  // JSON publication represents both signed zero values as 0. Compare the
+  // transport contract while the local assertions above retain exact records.
+  for(let i=0;i<2;i++)assert.deepEqual(request._sections[i].meta.alignment,JSON.parse(JSON.stringify(recoveryFixture().doc.sections[i].meta.alignment)));
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
   console.log('Alignment recovery browser regression: PASS (master controls, shared snapshots, stale review, local backup and image recovery, paused retry, fresh manual publication)');
  }finally{if(browser)await browser.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
