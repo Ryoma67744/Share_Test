@@ -15,6 +15,10 @@
  const revision=value=>Number.isSafeInteger(value)&&value>=0;
  const error=(code,message)=>Object.assign(new Error(message),{code});
   const isConflict=e=>!!e&&(e.code==='PT409'||e.code==='40001');
+ const serverAlignmentRejection=e=>e?.code==='0A000'&&String(e.message||'').includes('spatial_alignment_downgrade');
+ const isAlignmentRejection=e=>e?.code==='ALIGNMENT_REPAIR_REQUIRED'||serverAlignmentRejection(e);
+ const needsAlignmentRepair=pending=>pending?.lastFailure?.kind==='server-validation-rejected'
+   &&pending.lastFailure.reason==='spatial_alignment_downgrade';
  const uuid=()=>globalThis.crypto.randomUUID();
  function baseline(project,slug){
    const info=project.shareInfo||{};
@@ -67,6 +71,17 @@
    const oldPending=snapshot.shareInfo&&snapshot.shareInfo.pendingPublish;
    if(overwrite&&oldPending&&oldPending.slug!==job.slug)
      throw error('PUBLISH_PENDING_CONFLICT',_uiT("別の共有URLへの公開処理が未確認です。その処理を確認してから上書きしてください。"));
+   const commit=async args=>{
+     try{return await hooks.commit(args);}catch(e){
+       // A completed validation rejection is distinct from a lost response.
+       // Record only the exact submitted job, without changing its retry document.
+       if(serverAlignmentRejection(e)&&hooks.rejected){
+         try{await hooks.rejected({jobId:args._request_id,slug:args._slug,baseServerRevision:args._expected_revision},e);}
+         catch(persistenceError){try{e.rejectionPersistenceError=persistenceError;}catch(_){}}
+       }
+       throw e;
+     }
+   };
    hooks.freezeSources(snapshot);
    if(snapshot.meta && snapshot.meta.msiRatios!=null){
      const model=typeof module==='object'&&module.exports?require('./msi-ratio-model.js'):root.MsiRatioModel;
@@ -85,9 +100,22 @@
      // A fresh overwrite must never publish an older pending document first.
      // Its original receipt may be reconciled; an uncommitted intent is then
      // superseded by a new request bound to the explicitly approved revision.
-     if(!overwrite&&!previousReceipt&&oldPending.commitArgs){
-       const ticket=await hooks.session(oldPending);
-       previousReceipt=ticket.receipt||await hooks.commit({...oldPending.commitArgs,_publish_token:ticket.token});
+     if(!overwrite&&!previousReceipt){
+       if(needsAlignmentRepair(oldPending))throw error('ALIGNMENT_REPAIR_REQUIRED',
+         _uiT("公開版にある位置合わせが今回の保存内容から抜けています。")+'\n'
+         +_uiT("未公開の変更を開いて、公開版との差分を確認してください。"));
+       if(oldPending.commitArgs){
+         const ticket=await hooks.session(oldPending);
+         previousReceipt=ticket.receipt;
+         if(!previousReceipt){
+           // The session may have reconciled a late successful commit. Only an
+           // unresolved request needs its actual saved sections checked again.
+           if(hooks.preflight)await hooks.preflight(snapshot,{slug:oldPending.slug,
+             baseServerRevision:oldPending.baseServerRevision,create:!!oldPending.create,submittedSections:oldPending.commitArgs._sections,
+             pending:oldPending,confirmedOverwrite:false});
+           previousReceipt=await commit({...oldPending.commitArgs,_publish_token:ticket.token});
+         }
+       }
      }
      if(previousReceipt){
        assertReceipt(previousReceipt,oldPending);
@@ -102,6 +130,8 @@
        throw error('PT409',_uiT("比較後に公開版が更新されています。もう一度共有版を確認してください。"));
    }
    const base=overwrite||(resumedCreate?{create:true,revision:0}:baseline(snapshot,job.slug));job.create=base.create;job.baseServerRevision=base.revision;
+   if(hooks.preflight)await hooks.preflight(snapshot,{slug:job.slug,baseServerRevision:job.baseServerRevision,
+     create:job.create,confirmedOverwrite:!!overwrite});
    const session=await hooks.session(job);
    if(!session||session.protocol!==2||!session.token||session.object_prefix!==job.slug+'/publish-v2/'+job.jobId+'/')
      throw error('PUBLISH_PROTOCOL_REQUIRED',_uiT("サーバの公開APIをv2へ更新してから、アプリを再読み込みしてください。"));
@@ -182,11 +212,11 @@
      const commitArgs={...args};delete commitArgs._publish_token;
      await hooks.intent({...intent,...assets,commitArgs});hooks.assertActive();
      let server;
-     try{server=await hooks.commit(args);}catch(e){
+     try{server=await commit(args);}catch(e){
        // The exact same immutable request is retried. SQL returns its receipt
        // if the first commit succeeded, and never runs a legacy writer.
        if(isConflict(e)||e.code==='0A000'||e.code==='22023'||e.code==='28000'||e.code==='PGRST202'||e.cancelled)throw e;
-       server=await hooks.commit(args);
+       server=await commit(args);
      }
      assertReceipt(server,job);
      const receipt=localReceipt(server,job,settings,assets,hooks.url(job.slug));await hooks.receipt(receipt);return receipt;
@@ -433,5 +463,5 @@
    const priority = row => row.protectedAlignment ? 0 : row.kind === 'unverified' ? 2 : 1;
    return rows.sort((a,b) => priority(a) - priority(b));
  }
- return {run,baseline,summary,changeDetails,missingAlignmentGroups,missingPublishedAlignmentSections,parallel,ownedRois,isConflict};
+ return {run,baseline,summary,changeDetails,missingAlignmentGroups,missingPublishedAlignmentSections,parallel,ownedRois,isConflict,isAlignmentRejection,needsAlignmentRepair};
 });

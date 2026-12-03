@@ -53,19 +53,32 @@ async function main(){
    // their own scheduler regression and must not consume the synthetic ticket.
     window.fixtureRealScheduleAutoPublish=App._scheduleAutoPublish;
     App._scheduleAutoPublish=()=>{};
-   window.fixturePublish={hold:true,revisions:{},requests:[],receipts:{},release:null};
+   window.fixturePublish={hold:true,revisions:{},docs:{},tokens:{},requests:[],receipts:{},release:null};
    Object.assign(SupabaseClient,{
     configured:()=>true,
+    unlockProjectMaster:async(slug,pw)=>{
+     if(pw!=='synthetic-only')throw new Error('Unexpected initial fixture master credential');
+     const token='fixture-read-'+slug;fixturePublish.tokens[token]=slug;return {token,role:'viewer'};
+    },
+    fetchProjectDoc:async token=>{
+     const slug=fixturePublish.tokens[token],doc=fixturePublish.docs[slug];
+     if(!doc)throw new Error('Unexpected initial fixture read token');
+     return structuredClone(doc);
+    },
     requestPublishSessionV2:async(_pw,job)=>{
      const current=fixturePublish.revisions[job.slug];
      if(job.create?current!==undefined:current!==job.baseServerRevision)throw Object.assign(new Error('publish_conflict'),{code:'40001'});
      return {protocol:2,token:'synthetic-ticket',object_prefix:job.slug+'/publish-v2/'+job.jobId+'/'};
     },
-    getPublishStateV2:async(_pw,slug,id)=>({protocol:2,exists:fixturePublish.revisions[slug]!==undefined,receipt:fixturePublish.receipts[id]}),
+    getPublishStateV2:async(_pw,slug,id)=>({protocol:2,exists:fixturePublish.revisions[slug]!==undefined,server_revision:fixturePublish.revisions[slug],receipt:fixturePublish.receipts[id]}),
     publishProjectDocV2:async args=>{
      fixturePublish.requests.push(structuredClone(args));
      if(fixturePublish.hold)await new Promise(resolve=>{fixturePublish.release=resolve;});
      const revision=(fixturePublish.revisions[args._slug]||0)+1;fixturePublish.revisions[args._slug]=revision;
+     fixturePublish.docs[args._slug]={publish_revision:revision,
+      meta:{project_slug:args._slug,display_name:args._display_name,project_meta:structuredClone(args._meta)},
+      sections:args._sections.map(section=>({id:'server-'+section.id,ordinal:section.ordinal,display_name:section.displayName,
+       meta:{...structuredClone(section.meta),client_id:section.id},storage_paths:structuredClone(section.storagePaths)}))};
      return fixturePublish.receipts[args._request_id]={ok:true,protocol:2,slug:args._slug,request_id:args._request_id,server_revision:revision,committed_at:new Date().toISOString()};
     }
    });
@@ -166,7 +179,7 @@ async function main(){
     App.queueSave(60000);await App._flushSave();
     f.revisions[slug]=revision;
     f.docs[slug]={id:'remote-'+slug,slug,is_public:true,publish_revision:revision,
-     meta:{display_name:'Remote '+slug,project_meta:{memo:{freeNote:'Remote memo'}}},anatomy_palette:{},rois:[],
+     meta:{project_slug:slug,display_name:'Remote '+slug,project_meta:{memo:{freeNote:'Remote memo'}}},anatomy_palette:{},rois:[],
      sections:[{id:'server-section-'+slug,ordinal:1,display_name:'Remote section',meta:{client_id:sectionId},storage_paths:{images:{},msiSeries:{},msiFiles:{}}}]};
     f.projectId=project.id;f.slug=slug;f.done=false;f.error=null;f.hold=false;f.release=null;
     return project.id;

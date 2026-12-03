@@ -6,9 +6,9 @@
 <script src="../app-i18n.js"></script>
 <script src="../app-i18n-common.js"></script>
 <script src="../app-i18n-storage.js"></script>
-<script src="../app-i18n-viewer.js"></script>
+<script src="../app-i18n-viewer.js?v=alignment-recovery-1"></script>
 <script src="../app-i18n-viewer-modules.js"></script>
-<script src="../project-store-safety.js"></script>
+<script src="../project-store-safety.js?v=alignment-recovery-1"></script>
 <script src="../project-navigation.js?v=unpublished-1"></script>
 <script src="share-refresh.js"></script>
 <script src="source-loader.js?v=20261127b"></script>
@@ -125,8 +125,8 @@ body.share-mode #tb-del-section { display:none !important; }
    master が登録した位置合わせは sections.meta に残ったまま (共有先の結果は
    share_alignments へ置く)。どちらを見るかは下の #tb-align-choice-group で
    切り替える。 */
-#tb-align-choice-group { display:none; }
-body.share-mode #tb-align-choice-group { display:inline-flex; }
+#section-toolbar #tb-align-choice-group { display:none; }
+body.share-mode #section-toolbar #tb-align-choice-group { display:inline-flex; }
 /* Global HE/IF grayscale toggle: share-view only (master uses the per-layer gear). */
 #tb-he-mono-group { display:none; }
 body.share-mode #tb-he-mono-group { display:inline-flex; }
@@ -153,6 +153,8 @@ body.share-mode:not(.share-admin) #btn-share-admin-login { display:inline-flex; 
 .sync-status.sync-uploading       { background:#dbeafe; color:#1d4ed8; }
 .sync-status.sync-synced          { background:#dcfce7; color:#166534; }
 .sync-status.sync-conflict        { background:#fee2e2; color:#b91c1c; }
+.sync-status.sync-needs-alignment-repair { background:#fee2e2; color:#b91c1c; }
+.sync-status.sync-alignment-repaired { background:#fef3c7; color:#92400e; }
 .sync-status.sync-needs-master-pw { background:#ede9fe; color:#6d28d9; }
 .sync-status.sync-needs-share-pw  { background:#ede9fe; color:#6d28d9; }
 .sync-status.sync-error           { background:#fee2e2; color:#b91c1c; }
@@ -1195,7 +1197,8 @@ body.offline-mode > div > header > div:first-child { flex:1 1 580px; }
 <div id="toast-host" class="toast-host"></div>
 
 <script src="section-visibility.js"></script>
-<script src="publish-safety.js?v=change-details-1"></script>
+<script src="publish-safety.js?v=alignment-recovery-1"></script>
+<script src="alignment-recovery.js?v=1"></script>
 <script src="alignment-transform.js"></script>
 <script src="alignment-session.js"></script>
 <script src="alignment-workspace.js"></script>
@@ -3358,6 +3361,8 @@ const ProjectStorage = (() => {
 
     const patchProject = (...args) => storeSafety().patchProject(...args);
     const recordPublishReceipt = (...args) => storeSafety().recordPublishReceipt(...args);
+    const recordPublishRejection = (...args) => storeSafety().recordPublishRejection(...args);
+    const repairProjectAlignment = (...args) => storeSafety().repairProjectAlignment(...args);
     const replaceProjectFromServer = (...args) => storeSafety().replaceProjectFromServer(...args);
     const listRecoveries = (...args) => storeSafety().listRecoveries(...args);
     const getRecoveryEnabled = (...args) => storeSafety().getRecoveryEnabled(...args);
@@ -3376,7 +3381,7 @@ const ProjectStorage = (() => {
     const finishBlobLease = (...args) => storeSafety().finishBlobLease(...args);
     const reclaimInactiveBlobLeases = (...args) => storeSafety().reclaimInactiveBlobLeases(...args);
     return { open, listProjects, getProject, putProject, deleteProject, putBlob, getBlob, renameBlob, deleteBlob, pruneShareOrphans,
-             patchProject, recordPublishReceipt, replaceProjectFromServer, listRecoveries, getRecoveryEnabled, setRecoveryEnabled, restoreRecovery, discardRecovery, releaseProject, pinBlobs, releaseBlobPins, putArchiveJob, getArchiveJobs, deleteArchiveJob,
+             patchProject, recordPublishReceipt, recordPublishRejection, repairProjectAlignment, replaceProjectFromServer, listRecoveries, getRecoveryEnabled, setRecoveryEnabled, restoreRecovery, discardRecovery, releaseProject, pinBlobs, releaseBlobPins, putArchiveJob, getArchiveJobs, deleteArchiveJob,
              beginBlobLease, pinBlobLease, getBlobWithLease, finishBlobLease, reclaimInactiveBlobLeases, getPqIndex, putPqIndex, deletePqIndex };
 })();
 
@@ -14594,13 +14599,17 @@ function isShareAlignMode() {
 // いま選ばれている組を全切片の meta へ書き込み、描き直す。
 // 共有の組が無い切片は master の組のまま (合わせ直した切片だけ差し替わる)。
 function applyAlignChoiceToSections(opts) {
+    if (!isShareAlignMode()) return;
     const project = App && App.project;
     if (!project) return;
     const useShared = (App.alignChoice === 'shared');
     for (const sec of (project.sections || [])) {
         const master = (sec.meta && sec.meta.__alignMaster) || null;
         const rec = useShared ? _shareAlignBySection.get(sec.id) : null;
-        applySectionAlignment(sec, (rec && rec.payload) || master);
+        // A missing hydration snapshot is not an instruction to erase alignment.
+        // An explicitly captured empty object remains a valid unaligned master.
+        const payload = (rec && rec.payload) || master;
+        if (payload && typeof payload === 'object') applySectionAlignment(sec, payload);
     }
     // 共有先が登録した HE/IF は「共有」のときだけ載せる。取り込みは Storage 往復が
     // あるので非同期 — 待たずに進め、載ったら中で描き直す。
@@ -14813,6 +14822,7 @@ function applyServerShareImages(list) {
 // 選ばれている組に合わせて、共有先の画像レイヤーを載せる / 降ろす。
 // 'master' のときは 1 枚も載せない (master が公開したとおりの絵に戻す)。
 async function syncShareImageLayers() {
+    if (!isShareAlignMode()) return false;
     const project = App && App.project;
     if (!project) return false;
     const useShared = (App.alignChoice === 'shared');
@@ -14836,6 +14846,7 @@ async function syncShareImageLayers() {
             if (cur && cur.__shareImage === r.id) continue;
             try {
                 const blobId = await _ensureShareImageBlob(r, project);
+                if(App.project!==project || !isShareAlignMode() || (App.alignChoice==='shared')!==useShared)return touched;
                 if (!blobId) continue;
                 sec.images = sec.images || {};
                 sec.images[r.layerKey] = {
@@ -19926,6 +19937,25 @@ async function _readRejectedPublishGroups(attempt, masterPw, current, network) {
     }
 }
 
+async function _preflightPublishAlignment(snapshot, context, masterPw, network) {
+    if (context.create) return;
+    const raw = await SupabaseClient.unlockProjectMaster(context.slug, masterPw, network);
+    const session = Array.isArray(raw) ? raw[0] : raw;
+    if (!session?.token) throw new Error(_changeText('共有版を確認する認証を取得できませんでした。'));
+    const doc = await SupabaseClient.fetchProjectDoc(session.token, network);
+    if (!doc || doc.meta?.project_slug !== context.slug)
+        throw new Error(_changeText('共有先が一致しません。既存プロジェクトは更新していません。'));
+    if (doc.publish_revision !== context.baseServerRevision)
+        throw Object.assign(new Error(_changeText('比較後に公開版が更新されています。もう一度共有版を確認してください。')), {code:'PT409'});
+    // A pending request is an immutable earlier snapshot. Validate that exact
+    // payload, not the current editor which may already have been repaired.
+    const missing = PublishSafety.missingPublishedAlignmentSections(doc, context.submittedSections || snapshot.sections || []);
+    if (missing.length) {
+        const message = _spatialPublishWarning(missing);
+        throw Object.assign(new Error(message), {code:'ALIGNMENT_REPAIR_REQUIRED', userMessage:message, alignmentMissing:missing});
+    }
+}
+
 function _publishContext(project, slug) {
     const key = JSON.stringify([project.id, slug || (project.shareInfo && project.shareInfo.slug) || '']);
     if (!_publishContexts.has(key)) _publishContexts.set(key, {timer:0,inflight:false,paused:false,state:'local-saved'});
@@ -19934,15 +19964,19 @@ function _publishContext(project, slug) {
 function _publishStatus(project, slug, state, a, b) {
     const ctx=_publishContext(project, slug);
     ctx.state = state;
-    if(state==='conflict'){
+    if(['conflict','needs-alignment-repair','alignment-repaired'].includes(state)){
         ctx.paused=true;
         if(ctx.timer){clearTimeout(ctx.timer);ctx.timer=0;}
-    }else if(state==='synced'||state==='local-saved')ctx.paused=false;
+    }else if(state==='synced'||state==='local-saved'){
+        ctx.paused=!!project.shareInfo?.alignmentRepairReview || PublishSafety.needsAlignmentRepair(project.shareInfo?.pendingPublish);
+        if(ctx.paused)ctx.state=state=project.shareInfo?.alignmentRepairReview?'alignment-repaired':'needs-alignment-repair';
+    }
     if (App.project === project && (!project.shareInfo || project.shareInfo.slug === slug)) App._setSyncStatus(state,a,b);
 }
 function _adoptPublishPatch(project, patch) {
     if (!patch || !patch.applied || !patch.project || (project.storageRevision || 0) !== patch.previousStorageRevision) return false;
     project.storageRevision = patch.storageRevision;
+    if(patch.project.updatedAt!=null)project.updatedAt=patch.project.updatedAt;
     project.shareInfo = JSON.parse(JSON.stringify(patch.project.shareInfo || {}));
     if (patch.project.__publishPending || (project.publishEditEpoch || 0) !== (patch.project.publishEditEpoch || 0)) project.__publishPending = true; else delete project.__publishPending;
     if (App.project === project) App._publishDirty = !!project.__publishPending;
@@ -19981,6 +20015,16 @@ async function _publishCoreInner(project, meta, masterPw, opts) {
             imageIdentity:alignmentImageIdentity,viewerOverlay:isViewerOverlay,encodeRoi:encodeRoiPolygon,
             url:slug=>location.origin+location.pathname+'#share='+encodeURIComponent(slug),
             state:(slug,id)=>SupabaseClient.getPublishStateV2(masterPw,slug,id),
+            preflight:async(snapshot,details)=>{
+                ensureRunning();
+                await _preflightPublishAlignment(snapshot,details,masterPw,{signal:abort.signal,timeoutMs:15000});
+                ensureRunning();
+            },
+            rejected:async(identity,error)=>{
+                const patch=await ProjectStorage.recordPublishRejection(project.id,identity,{
+                    kind:'server-validation-rejected',reason:'spatial_alignment_downgrade',code:error.code,stage:'commit'});
+                _adoptPublishPatch(project,patch);
+            },
             session:job=>SupabaseClient.requestPublishSessionV2(masterPw,job),
             commit:args=>{
                 // Keep the actual submitted sections, including any resumed publish intent.
@@ -20019,6 +20063,7 @@ async function _publishCoreInner(project, meta, masterPw, opts) {
             ...(Object.prototype.hasOwnProperty.call(opts,'confirmedOverwrite')?{confirmedOverwrite:opts.confirmedOverwrite}:{})});
     } catch(e) {
         if(cancelled){e.cancelled=true;}
+        if(!cancelled&&PublishSafety.isAlignmentRejection(e))_publishStatus(project,meta.slug,'needs-alignment-repair');
         if (!cancelled && String(e?.message || '').includes('spatial_alignment_downgrade')) {
             const reported = _spatialErrorDetail(e);
             const current = () => App.project === project && project.shareInfo?.slug === sourceSlug;
@@ -20031,6 +20076,101 @@ async function _publishCoreInner(project, meta, masterPw, opts) {
         throw e;
     } finally {if(progress)progress.close();}
 }
+function _alignmentRecoveryReview(project, doc) {
+    if (typeof AlignmentRecovery === 'undefined') return {plan:null, html:''};
+    const pending = project.shareInfo?.pendingPublish;
+    const pendingSections = pending?.slug === project.shareInfo?.slug ? pending.commitArgs?._sections : undefined;
+    const plan = AlignmentRecovery.plan(project, doc, {
+        pendingSections,
+        validateRecord:({record,frame,imageIdentity})=>alignmentRecordProblem(record,frame,imageIdentity,false),
+        validateResult:candidate=>{ ProjectArchive.validateAlignmentContracts(candidate); return true; },
+    });
+    if (!plan.rows.length && !project.shareInfo?.alignmentRepairReview && !PublishSafety.needsAlignmentRepair(pending)) return {plan,html:''};
+    const escape = value => String(value ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    const text = key => escape(_changeText(key));
+    const rows = plan.rows.map(row=>'<tr><td>'+escape(row.sectionName)+'<br>'+escape(row.layer)+'<br>'+escape(row.groupId)
+        +'</td><td>'+text('あり')+'</td><td>'+text(row.currentMissing?'欠落':'あり')+'</td><td>'
+        +(pendingSections?text(row.pendingMissing?'欠落':'あり'):text('なし'))+'</td></tr>').join('');
+    const problems = plan.blocked.map(item=>'<li>'+escape([item.sectionName,item.layer].filter(Boolean).join(' / '))
+        +(item.sectionName||item.layer?'：':'')+escape(item.message)+'</li>').join('');
+    return {plan,html:'<section data-alignment-review><h3>'+text('位置合わせの復旧')+'</h3>'
+        +'<p>'+text('公開版・現在の内容・前回の送信内容を照合しています。')+'</p>'
+        +(rows?'<div class="publish-change-scroll"><table class="publish-comparison"><thead><tr><th>'+text('場所')+'</th><th>'
+            +text('公開版')+'</th><th>'+text('現在の内容')+'</th><th>'+text('前回の送信内容')+'</th></tr></thead><tbody>'+rows+'</tbody></table></div>':'')
+        +(plan.currentMissing.length?'<p>'+text('復元前のコピーをProjectsに保存し、対応を確認できた位置合わせと不足するHE/IF画像だけを補います。追加切片・ROI・Memoは保持します。')+'</p>'
+            :'<p>'+text('現在の内容に位置合わせの欠落はありません。公開版と比較して、現在の内容で公開をやり直せます。')+'</p>')
+        +(problems?'<ul role="status">'+problems+'</ul>':'')+'</section>'};
+}
+
+async function _repairPublishedAlignment(project, doc, session, plan, options = {}) {
+    if (!plan?.canApply || !session?.token) throw new Error(_changeText('補完計画を確認できません。比較をやり直してください。'));
+    const slug=plan.slug, ctx=_publishContext(project,slug), abort=new AbortController();
+    const saveRevision=App._saveRevision;
+    const cancel=()=>abort.abort(); options.signal?.addEventListener('abort',cancel,{once:true});
+    if(options.signal?.aborted)abort.abort();
+    const assertCurrent=()=>{
+        ShareRefresh.assertActive(abort.signal); options.assertCurrent?.();
+        if(App.project!==project || project.shareInfo?.slug!==slug || project.storageRevision!==plan.localRevision
+            || (project.publishEditEpoch||0)!==plan.localEpoch || App._saveRevision!==saveRevision)
+            throw new Error(_changeText('比較後にローカル版が変わりました。現在の編集を保持し、比較をやり直してください。'));
+    };
+    assertCurrent();
+    _publishStatus(project,slug,'needs-alignment-repair');
+    const wasRefreshing=ctx.refreshing;ctx.refreshing=true;
+    let lease,progress,committed=false;
+    try {
+        progress=openPublishProgressModal(Math.max(1,plan.requiredImages.length),{
+            title:_changeText('位置合わせを復元中…'),unit:_changeText('画像'),cancelLabel:_changeText('中断'),
+            subtitle:_changeText('復元前のコピーを残し、欠落した位置合わせを補います。')});
+        progress.setCancelHandler(cancel);
+        const resolvedImages=new Map();
+        if(plan.requiredImages.length)lease=await ProjectStorage.beginBlobLease({kind:'cloud-import',projectId:project.id});
+        for(const required of plan.requiredImages){
+            assertCurrent();
+            const path=required.ref.storagePath||required.ref.path;
+            const url=SupabaseClient.publicUrl('atlases',path);
+            if(!url)throw new Error(_changeText('公開版のHE/IF原本参照を確認できません。'));
+            const blob=await ShareRefresh.fetchBlob(url,{signal:abort.signal});
+            if(!blob.size)throw new Error(_changeText('復旧対象のHE/IF原本を完全に取得してから補完してください。'));
+            assertCurrent();
+            const blobId=uid('blob'),mime=required.ref.mime||blob.type,filename=required.ref.filename||path.split('/').pop();
+            await ProjectStorage.putBlob({id:blobId,blob,mime,filename},{lease});
+            resolvedImages.set(required.key,{blobId,mime,filename,storagePath:path,alignmentImageReference:required.identity});
+            progress.update(resolvedImages.size,Math.max(1,plan.requiredImages.length));
+        }
+        assertCurrent();
+        const latest=await SupabaseClient.fetchProjectDoc(session.token,{signal:abort.signal});
+        if(latest?.publish_revision!==plan.sourceRevision || (latest?.meta?.project_slug||latest?.slug)!==slug)
+            throw new Error(_changeText('取得中に共有版が更新されました。既存プロジェクトは変更していません。もう一度確認してください。'));
+        assertCurrent();
+        const candidate=AlignmentRecovery.apply(project,plan,{resolvedImages});
+        progress.beginCommit();
+        const result=await ProjectStorage.repairProjectAlignment(project.id,candidate,{
+            expectedRevision:plan.localRevision,expectedEditEpoch:plan.localEpoch,expectedSlug:slug,
+            sourceRevision:plan.sourceRevision,blobLease:lease,assertCurrent});
+        committed=true;
+        // The atomic transaction guards the editor until its final write. A
+        // later edit must not be replaced by this completed snapshot either.
+        if(App.project!==project || project.storageRevision!==plan.localRevision || (project.publishEditEpoch||0)!==plan.localEpoch || App._saveRevision!==saveRevision){
+            App._showSaveError(_changeText('復元内容は保存しました。画面の編集を保持しているため、Projectsから復元済みの版と更新前コピーを確認してください。'),'alignment-recovery');
+            return result;
+        }
+        App.project=result.project;App._publishDirty=true;
+        if(App._shareRefreshOperation?.project===project)App._shareRefreshOperation.finished=true;
+        _publishStatus(result.project,slug,'alignment-repaired');
+        App._hydratingServerProjectId=project.id;
+        try{await App.openProject(project.id);}finally{App._hydratingServerProjectId=null;}
+        if(App.project?.id===project.id&&App.project.shareInfo?.slug===slug)_publishStatus(App.project,slug,'alignment-repaired');
+        showToast(_changeText('欠落した位置合わせを復元しました。更新前コピーはProjectsにあります。公開版と比較してから公開してください。'),9000);
+        return result;
+    } finally {
+        options.signal?.removeEventListener('abort',cancel);
+        if(progress)progress.close();
+        if(lease&&!committed)try{await ProjectStorage.finishBlobLease(lease,{discard:true});}catch(error){console.warn('alignment recovery cleanup failed',error);}
+        ctx.refreshing=wasRefreshing;
+    }
+}
+
 async function _comparePublishedProject(project, slug, masterPw, options = {}) {
     const ctx=_publishContext(project,slug),wasInflight=ctx.inflight;
     if(ctx.timer){clearTimeout(ctx.timer);ctx.timer=0;}
@@ -20040,6 +20180,8 @@ async function _comparePublishedProject(project, slug, masterPw, options = {}) {
         &&(project.publishEditEpoch||0)===compared.epoch&&project.shareInfo?.slug===compared.slug;
     const suppliedMeta=options.meta?JSON.parse(JSON.stringify(options.meta)):null;
     try {
+    if(await App._flushSave()===false)return;
+    if(!unchanged())return;
     const raw=await SupabaseClient.unlockProjectMaster(slug,masterPw),session=Array.isArray(raw)?raw[0]:raw;
     if(!session||!session.token)throw new Error((globalThis.AppI18n ? AppI18n.t("共有版を確認する認証を取得できませんでした。") : '共有版を確認する認証を取得できませんでした。'));
     const doc=await SupabaseClient.fetchProjectDoc(session.token);
@@ -20053,6 +20195,7 @@ async function _comparePublishedProject(project, slug, masterPw, options = {}) {
     const memoEqual=JSON.stringify(project.memo||{})===JSON.stringify(doc.meta?.project_meta?.memo||{});
     const revision=doc.publish_revision,localRevision=project.shareInfo?.serverRevision;
     const validRevision=Number.isSafeInteger(revision)&&revision>=0;
+    const recovery=typeof _alignmentRecoveryReview==='function'?_alignmentRecoveryReview(project,doc):{plan:null,html:''};
     const safe=value=>String(value==null?'':value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     const ids=new Set((project.sections||[]).map(s=>String(s.id)));
     const removed=(doc.sections||[]).filter(s=>!ids.has(String(s.meta?.client_id||s.id)));
@@ -20060,22 +20203,29 @@ async function _comparePublishedProject(project, slug, masterPw, options = {}) {
     const removedRois=doc.rois.filter(r=>removedIds.has(r.section_id||r.sectionId)).length;
     const blocked=project.__importFailures>0?(globalThis.AppI18n ? AppI18n.t("このローカル版には取り込み失敗の記録があります。完全に取得した版から更新してください。") : 'このローカル版には取り込み失敗の記録があります。完全に取得した版から更新してください。')
         :compared.slug!==slug?(globalThis.AppI18n ? AppI18n.t("このローカル版に登録された共有URLと異なるため、ここからは上書きできません。") : 'このローカル版に登録された共有URLと異なるため、ここからは上書きできません。')
-        :!validRevision?(globalThis.AppI18n ? AppI18n.t("共有の公開番号を確認できないため、上書きできません。") : '共有の公開番号を確認できないため、上書きできません。'):'';
+        :!validRevision?(globalThis.AppI18n ? AppI18n.t("共有の公開番号を確認できないため、上書きできません。") : '共有の公開番号を確認できないため、上書きできません。')
+        :recovery.plan?.currentMissing.length?_changeText('欠落した位置合わせを確認・復元してから公開してください。'):'';
     const p=openModal("<h2 data-i18n=\"ローカル版と共有版の比較\">ローカル版と共有版の比較</h2><p><span data-i18n=\"共有URL:\">共有URL:</span> <strong>"+safe(slug)+'</strong></p>'+
         "<p><span data-i18n=\"ローカルの基準公開版:\">ローカルの基準公開版:</span> "+(Number.isSafeInteger(localRevision)&&localRevision>=0?localRevision:(globalThis.AppI18n ? AppI18n.t("未記録") : '未記録'))+(globalThis.AppI18n ? AppI18n.t(" ／ 共有の公開版: ") : ' ／ 共有の公開版: ')+(validRevision?revision:(globalThis.AppI18n ? AppI18n.t("未確認") : '未確認'))+'</p>'+
         "<p data-i18n=\"現在のROIを含むローカル版で、同じ共有URLの内容を置き換えられます。元のローカル版は保持します。\">現在のROIを含むローカル版で、同じ共有URLの内容を置き換えられます。元のローカル版は保持します。</p>"+
         "<table class=\"publish-comparison\"><thead><tr><th></th><th data-i18n=\"ローカル\">ローカル</th><th data-i18n=\"共有\">共有</th></tr></thead><tbody>"+rows+'</tbody></table>'+
-        _publishChangeDetailsHtml(project,doc)+
+        recovery.html+_publishChangeDetailsHtml(project,doc)+
         '<p>Memo: '+(memoEqual?(globalThis.AppI18n ? AppI18n.t("同じ記録") : '同じ記録'):(globalThis.AppI18n ? AppI18n.t("差があります") : '差があります'))+"</p><p style=\"font-size:11px\" data-i18n=\"原本参照の識別数はファイル内容の比較ではありません。件数が同じでも内容の一致は保証しません。\">原本参照の識別数はファイル内容の比較ではありません。件数が同じでも内容の一致は保証しません。</p>"+
         "<p data-i18n=\"上書きすると、共有側の切片・画像・分子データ・masterのROI・Memoはこのローカル版の内容になります。\">上書きすると、共有側の切片・画像・分子データ・masterのROI・Memoはこのローカル版の内容になります。</p>"+
         (removed.length?"<p style=\"color:#b91c1c\"><span data-i18n=\"共有側だけの切片\">共有側だけの切片</span> "+removed.length+(globalThis.AppI18n ? AppI18n.t(" 件を削除します: ") : ' 件を削除します: ')+removed.slice(0,10).map(s=>safe(s.display_name||s.displayName||s.id)).join('、')+(removed.length>10?'…':'')+(globalThis.AppI18n ? AppI18n.t("。これらに属するROI ") : '。これらに属するROI ')+removedRois+" <span data-i18n=\"件や共同編集の画像・位置合わせも削除されます。\">件や共同編集の画像・位置合わせも削除されます。</span></p>":'')+
         (blocked?'<p style="color:#b91c1c">'+blocked+'</p>':'')+
         "<form><div class=\"modal-actions\" style=\"display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap;margin-top:14px\"><button type=\"button\" class=\"btn\" data-modal-cancel data-i18n=\"閉じる\">閉じる</button><button type=\"submit\" class=\"btn\" data-modal-ok data-i18n=\"共有版を別コピーで取得\">共有版を別コピーで取得</button>"+
+        (recovery.plan?.canApply?'<button type="button" class="btn" data-alignment-repair data-i18n="欠落した位置合わせを復元">欠落した位置合わせを復元</button>':'')+
         '<button type="button" class="btn primary" data-publish-overwrite'+(blocked?' disabled':'')+"><span data-i18n=\"このローカル版で共有を上書き\">このローカル版で共有を上書き</span></button></div></form>");
     const card=openModal._card;
     card._collect=()=> 'import';
     card.querySelector('[data-publish-overwrite]').addEventListener('click',()=>{if(!blocked)card._close('overwrite');});
+    card.querySelector('[data-alignment-repair]')?.addEventListener('click',()=>card._close('repair'));
     const action=await p;
+    if(action==='repair'){
+        await _repairPublishedAlignment(project,doc,session,recovery.plan);
+        return;
+    }
     if(action==='import'){const id=await App._importProjectFromServer(slug);if(id&&App.project===project)await App.openProject(id);return;}
     if(action!=='overwrite'||blocked)return;
     const assertUnchanged=()=>{if(!unchanged())throw Object.assign(new Error((globalThis.AppI18n ? AppI18n.t("比較後にローカル版が変わりました。もう一度比較してください。") : '比較後にローカル版が変わりました。もう一度比較してください。')),{code:'PUBLISH_LOCAL_CHANGED'});};
@@ -20097,7 +20247,7 @@ async function _comparePublishedProject(project, slug, masterPw, options = {}) {
             _publishStatus(project,slug,'conflict');
             showToast((PublishSafety.isConflict(e) ? (globalThis.AppI18n ? AppI18n.t("比較後に共有版が更新されました。もう一度比較してから上書きしてください。") : '比較後に共有版が更新されました。もう一度比較してから上書きしてください。') : e.message),8000);
         }else if(e.cancelled){showToast((globalThis.AppI18n ? AppI18n.t("公開を中断しました。ローカルの編集は保持されています。") : '公開を中断しました。ローカルの編集は保持されています。'));}
-        else{_publishStatus(project,slug,'error',e.userMessage||e.message);alert(e.userMessage||e.message||String(e));}
+        else{_publishStatus(project,slug,PublishSafety.isAlignmentRejection(e)?'needs-alignment-repair':'error',e.userMessage||e.message);alert(e.userMessage||e.message||String(e));}
     }
     } finally {
         ctx.inflight=wasInflight;
@@ -20116,6 +20266,7 @@ async function publishProjectToShare() {
     if(ctx.timer){clearTimeout(ctx.timer);ctx.timer=0;}ctx.paused=false;ctx.inflight=true;
     try{
         if(App.project===project&&await App._flushSave()===false)return;
+        if(project.shareInfo?.alignmentRepairReview){await _comparePublishedProject(project,meta.slug,masterPw,{meta});return;}
         const receipt=await _publishCore(project,meta,masterPw,{silent:false});_saveCachedMasterPw(masterPw);
         if(App.project===project){App.refreshShareInfoButton();await openShareInfoModal(Object.assign({},project.shareInfo,receipt),{titleSuccess:true});}
     }catch(e){
@@ -20125,6 +20276,9 @@ async function publishProjectToShare() {
             showToast((PublishSafety.isConflict(e) ? (project.shareInfo?.slug===meta.slug ? (globalThis.AppI18n ? AppI18n.t("共有版が更新されています。同期表示の「公開版の比較が必要」をクリックして確認してください。") : '共有版が更新されています。同期表示の「公開版の比較が必要」をクリックして確認してください。') : (globalThis.AppI18n ? AppI18n.t("公開先URLはすでに使われています。Publish to share で別のURLを指定してください。") : '公開先URLはすでに使われています。Publish to share で別のURLを指定してください。')) : e.message),8000);
         }else if(e.code==='PUBLISH_BASELINE_UNKNOWN'){
             _publishStatus(project,meta.slug,'conflict');
+            try{await _comparePublishedProject(project,meta.slug,masterPw,{meta});}catch(c){alert(c.message||String(c));}
+        }else if(PublishSafety.isAlignmentRejection(e)){
+            _publishStatus(project,meta.slug,'needs-alignment-repair');
             try{await _comparePublishedProject(project,meta.slug,masterPw,{meta});}catch(c){alert(c.message||String(c));}
         }else{_publishStatus(project,meta.slug,'error',e.userMessage||e.message);alert(e.userMessage||e.message||String(e));}
     }finally{
@@ -23171,6 +23325,7 @@ const Toolbar = {
         // 共有先: master が登録した位置合わせと、共有先が合わせ直した位置合わせを
         // 行き来する。どちらを見るかは**この端末の選択**なので localStorage。
         if (this.alignChoiceSel) this.alignChoiceSel.addEventListener('change', () => {
+            if (!isShareAlignMode()) { this.refreshAlignChoice(); return; }
             const v = this.alignChoiceSel.value === 'shared' ? 'shared' : 'master';
             App.alignChoice = v;
             saveShareAlignChoice(v);
@@ -23590,6 +23745,7 @@ const Toolbar = {
     refreshAlignChoice() {
         if (!this.alignChoiceSel) return;
         const on = isShareAlignMode();
+        this.alignChoiceSel.disabled = !on;
         const shared = _shareAlignBySection.size;
         this.alignChoiceSel.value = (App.alignChoice === 'shared') ? 'shared' : 'master';
         // 「共有」の選択肢に件数を出す。0 件なら、切り替えても何も変わらないことが
@@ -26114,8 +26270,25 @@ const App = {
                 assertCurrent();
             }
             if (reviewOnly) {
-                await openModal('<h2 data-i18n="公開版との差分">公開版との差分</h2>' + changeDetails
-                    + '<div class="actions"><button type="button" class="btn" data-modal-cancel data-i18n="閉じる">閉じる</button></div>');
+                const recovery=_alignmentRecoveryReview(project,doc);
+                const modal=openModal('<h2 data-i18n="公開版との差分">公開版との差分</h2>' + recovery.html + changeDetails
+                    + '<div class="actions"><button type="button" class="btn" data-modal-cancel data-i18n="閉じる">閉じる</button>'
+                    + (recovery.plan?.canApply?'<button type="button" class="btn primary" data-alignment-repair data-i18n="欠落した位置合わせを復元">欠落した位置合わせを復元</button>':'')
+                    + (recovery.html?'<button type="button" class="btn" data-alignment-publish data-i18n="現在の内容で公開を確認">現在の内容で公開を確認</button>':'')+'</div>');
+                const card=openModal._card;
+                card.querySelector('[data-alignment-repair]')?.addEventListener('click',()=>card._close('repair'));
+                card.querySelector('[data-alignment-publish]')?.addEventListener('click',()=>card._close('publish'));
+                const action=await modal;
+                if(action==='repair'){
+                    assertCurrent();
+                    await _repairPublishedAlignment(project,doc,session,recovery.plan,{signal,assertCurrent});
+                    finished=true;operation.finished=true;
+                }else if(action==='publish'){
+                    assertCurrent();
+                    let pw=_readCachedMasterPw();
+                    if(!pw)pw=(prompt(_changeText('Master password を入力してください'))||'').trim();
+                    if(pw)await _comparePublishedProject(project,slug,pw);
+                }
                 return;
             }
             const safe=value=>String(value==null?'':value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -27180,8 +27353,10 @@ const App = {
         if(!slug){this._setSyncStatus('local-only');return;}
         const context=_publishContext(project,slug);
         if(context.inflight){this._setSyncStatus('uploading');return;}
+        if(project.shareInfo?.alignmentRepairReview){_publishStatus(project,slug,'alignment-repaired');return;}
+        if(PublishSafety.needsAlignmentRepair(project.shareInfo?.pendingPublish)){_publishStatus(project,slug,'needs-alignment-repair');return;}
         try{PublishSafety.baseline(project,slug);}catch(e){this._setSyncStatus('needs-baseline');return;}
-        if(['conflict','error','needs-master-pw','needs-share-pw','no-server'].includes(context.state))this._setSyncStatus(context.state);
+        if(['conflict','error','needs-master-pw','needs-share-pw','no-server','needs-alignment-repair','alignment-repaired'].includes(context.state))this._setSyncStatus(context.state);
         else this._setSyncStatus(project.__publishPending||context.paused?'local-saved':'synced');
     },
 
@@ -29021,6 +29196,9 @@ const App = {
         const project=this.project;
         if(this.offline||this.shareMode||!project||project.__share||!project.shareInfo?.slug||!project.__publishPending)return;
         const ctx=_publishContext(project);
+        if(project.shareInfo?.alignmentRepairReview || PublishSafety.needsAlignmentRepair(project.shareInfo?.pendingPublish)){
+            _publishStatus(project,project.shareInfo.slug,project.shareInfo.alignmentRepairReview?'alignment-repaired':'needs-alignment-repair');return;
+        }
         // Opening the manager's read-only review must not publish the pending
         // snapshot when hydration or a derived-statistics save finishes.
         if(ctx.refreshing || this._reviewOpeningId === project.id || ctx.reviewedEpoch === (project.publishEditEpoch || 0))return;
@@ -29034,6 +29212,9 @@ const App = {
     async autoPublishProject() {
         const project=this.project;
         if(this.offline||this.shareMode||!project||project.__share||!project.shareInfo?.slug)return;
+        if(project.shareInfo?.alignmentRepairReview || PublishSafety.needsAlignmentRepair(project.shareInfo?.pendingPublish)){
+            _publishStatus(project,project.shareInfo.slug,project.shareInfo.alignmentRepairReview?'alignment-repaired':'needs-alignment-repair');return;
+        }
         const slug=project.shareInfo.slug,ctx=_publishContext(project,slug);if(ctx.inflight||ctx.paused||ctx.refreshing)return;
         try{PublishSafety.baseline(project,slug);}catch(e){_publishStatus(project,slug,'needs-baseline');return;}
         if(!SupabaseClient.configured()){_publishStatus(project,slug,'no-server');return;}
@@ -29046,7 +29227,8 @@ const App = {
                 adminPassword:project.shareInfo.adminPassword},masterPw,{silent:true,onProgress:(a,b)=>_publishStatus(project,slug,'uploading',a,b)});
         }catch(e){
             const message=e.userMessage||e.message||String(e);
-            if(PublishSafety.isConflict(e)||e.code==='PUBLISH_BASELINE_UNKNOWN'||e.code==='PUBLISH_RECEIPT_LOCAL_CONFLICT')_publishStatus(project,slug,'conflict');
+            if(PublishSafety.isAlignmentRejection(e))_publishStatus(project,slug,'needs-alignment-repair');
+            else if(PublishSafety.isConflict(e)||e.code==='PUBLISH_BASELINE_UNKNOWN'||e.code==='PUBLISH_RECEIPT_LOCAL_CONFLICT')_publishStatus(project,slug,'conflict');
             else if(e.code==='28000'||/unauthorized/i.test(message))_publishStatus(project,slug,'needs-master-pw');
             else _publishStatus(project,slug,'error',message);
         }finally{
@@ -29089,7 +29271,7 @@ const App = {
             || this.project.__share;
         const changesButton = document.getElementById('btn-publish-changes');
         if (changesButton) changesButton.style.display = !hidden && state !== 'uploading' && (this.project.__publishPending || this.project.shareInfo?.pendingPublish
-            || ['local-only','local-saved','conflict','error','needs-baseline'].includes(state)) ? '' : 'none';
+            || ['local-only','local-saved','conflict','error','needs-baseline','needs-alignment-repair','alignment-repaired'].includes(state)) ? '' : 'none';
         if (hidden) { el.style.display = 'none'; return; }
         el.className = 'sync-status sync-' + state;
         let text = '';
@@ -29103,6 +29285,8 @@ const App = {
                 break;
             }
             case 'conflict':        text = (globalThis.AppI18n ? AppI18n.t("⚠ 公開版の比較が必要") : '⚠ 公開版の比較が必要'); break;
+            case 'needs-alignment-repair': text = _changeText('⚠ 位置合わせの復旧が必要'); break;
+            case 'alignment-repaired': text = _changeText('位置合わせ復元済み・公開の確認待ち'); break;
             case 'needs-baseline':  text = (globalThis.AppI18n ? AppI18n.t("公開版が未確認") : '公開版が未確認'); break;
             case 'needs-master-pw': text = (globalThis.AppI18n ? AppI18n.t("🔑 Master pw 期限切れ") : '🔑 Master pw 期限切れ'); break;
             // 取り込んだプロジェクト: viewer / admin パスワードが引き継がれて
@@ -29120,12 +29304,14 @@ const App = {
                        + AppI18n.t("（この変更はこの端末にだけ保存されています。クリックで再試行）"))})) : (el.title = (serverUnavailableReason() || 'サーバに接続できないため公開できていません')
                        + '（この変更はこの端末にだけ保存されています。クリックで再試行）')) : (state === 'synced' ? (globalThis.AppI18n ? AppI18n.setAttribute(el, "title", "このPCが確認した公開版です。他PCの変更は「共有の最新版を確認」から取得します。クリックするとこのPCの内容を再公開します。") : (el.title = 'このPCが確認した公開版です。他PCの変更は「共有の最新版を確認」から取得します。クリックするとこのPCの内容を再公開します。')) : (state === 'local-only' ? (globalThis.AppI18n ? AppI18n.setAttribute(el, "title", "このPCのブラウザにだけ保存されています。クリックしてPublish to shareで公開すると、別PCから取得できます。Googleアカウントによる自動同期はありません。") : (el.title = 'このPCのブラウザにだけ保存されています。クリックしてPublish to shareで公開すると、別PCから取得できます。Googleアカウントによる自動同期はありません。')) : (globalThis.AppI18n ? AppI18n.setAttribute(el, "title", "{value}", {value:('')}) : (el.title = '')))))))));
         el.style.display = 'inline-flex';
+        if(state==='needs-alignment-repair'||state==='alignment-repaired')el.title=_changeText('クリックして公開版と比較し、欠落の復元または現在の内容での公開を確認します。');
     },
 
     // Click on sync indicator: state-aware recovery actions.
     async _handleSyncStatusClick() {
         const state = this._syncState;
         if(state==='local-only'){await publishProjectToShare();return;}
+        if(state==='needs-alignment-repair'){await this.refreshFromShare({reviewOnly:true});return;}
         // これはユーザーが明示的に「今すぐ同期して」と押した操作。内容が
         // 変わっていなくても送る (それが強制再同期の目的) ので、内容依存の
         // ガード (_scheduleAutoPublish の _publishDirty 判定) を通す印を立てる。
@@ -29166,7 +29352,7 @@ const App = {
             showToast(serverUnavailableReason() || 'サーバに接続できません', 5200);
             return;
         }
-        if (state === 'conflict' || state === 'needs-baseline') {
+        if (state === 'conflict' || state === 'needs-baseline' || state === 'alignment-repaired') {
             const project=this.project,slug=project&&project.shareInfo&&project.shareInfo.slug;if(!slug)return;
             let pw=_readCachedMasterPw();if(!pw)pw=(prompt((globalThis.AppI18n ? AppI18n.t("Master password を入力してください") : 'Master password を入力してください'))||'').trim();if(!pw)return;
             try{await _comparePublishedProject(project,slug,pw);}catch(e){alert(e.message||String(e));}

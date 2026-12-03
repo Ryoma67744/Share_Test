@@ -100,8 +100,154 @@ async function overwriteChecks(previous){
  assert.equal(attempts,2);assert.deepEqual(network.logs.commits[0],network.logs.commits[1]);assert.equal(network.logs.receipts.length,1);checks+=3;
  return checks;
 }
+async function alignmentRecoveryChecks(){
+ let checks=0;
+ const rejection=()=>Object.assign(new Error('spatial_alignment_downgrade: reload the current application'),{code:'0A000'});
+ const failure={kind:'server-validation-rejected',stage:'commit',reason:'spatial_alignment_downgrade',code:'0A000'};
+ const repair=()=>Object.assign(new Error('Compare and repair the missing published alignment'),{code:'ALIGNMENT_REPAIR_REQUIRED'});
+ const oldId='00000000-0000-4000-8000-000000009999';
+ const pendingFixture=()=>{
+  const f=setup();f.project.sections[0].meta={alignment:{HE:{byGroup:{g:{scope:'group',groupId:'g'}}}}};
+  f.project.shareInfo={slug:f.meta.slug,serverRevision:4,pendingPublish:{jobId:oldId,slug:f.meta.slug,baseServerRevision:4,
+   create:false,publishedEditEpoch:1,sourceStorageRevision:3,settings:clone(f.meta),
+   commitArgs:{_slug:f.meta.slug,_request_id:oldId,_expected_revision:4,_sections:[{id:'s',meta:{alignment:{}}}]}}};
+  f.hooks.state=async(...args)=>{f.logs.states.push(args);return {protocol:2,exists:true,server_revision:4,receipt:null};};
+  return f;
+ };
+ const oldReceipt=f=>({ok:true,protocol:2,slug:f.meta.slug,request_id:oldId,server_revision:5});
+ assert.equal(Safety.isAlignmentRejection(rejection()),true);assert.equal(Safety.isAlignmentRejection(repair()),true);
+ for(const value of [null,new Error('spatial_alignment_downgrade'),{code:'0A000',message:'alignment_upgrade_required'},
+  {code:'22023',message:'spatial_alignment_downgrade'},new Error('response lost')])assert.equal(Safety.isAlignmentRejection(value),false);
+ assert.equal(Safety.needsAlignmentRepair({lastFailure:failure}),true);
+ assert.equal(Safety.needsAlignmentRepair({lastFailure:{...failure,kind:'network-error'}}),false);
+ assert.equal(Safety.needsAlignmentRepair({lastFailure:{...failure,reason:'different-validation'}}),false);checks+=10;
+ // A candidate is inspected before a new session, source work or durable intent.
+ const fresh=setup(),freshBefore=clone(fresh.project);let inspected=0;
+ fresh.hooks.preflight=async(snapshot,context)=>{
+  inspected++;assert.notEqual(snapshot,fresh.project);assert.deepEqual(snapshot,freshBefore);
+  assert.deepEqual(context,{slug:fresh.meta.slug,baseServerRevision:0,create:true,confirmedOverwrite:false});throw repair();
+ };
+ await assert.rejects(()=>Safety.run(fresh.project,fresh.meta,fresh.hooks),{code:'ALIGNMENT_REPAIR_REQUIRED'});
+ assert.equal(inspected,1);assert.deepEqual(fresh.project,freshBefore);
+ for(const key of ['uploads','intents','pins','commits','sessions'])assert.equal(fresh.logs[key].length,0);checks+=9;
+ const zero=setup();zero.project.shareInfo={slug:zero.meta.slug,serverRevision:0};
+ zero.hooks.preflight=async(_snapshot,context)=>{
+  assert.equal(context.baseServerRevision,0);assert.equal(context.create,false,'revision zero can identify an existing legacy publication');throw repair();
+ };
+ await assert.rejects(()=>Safety.run(zero.project,zero.meta,zero.hooks),{code:'ALIGNMENT_REPAIR_REQUIRED'});checks+=3;
+ // A rejected fresh request is recorded once; an unrelated failure remains retryable.
+ for(const firstUnknown of [false,true]){
+  const f=setup(),recorded=[],denied=rejection();let attempts=0;
+  f.hooks.rejected=async(identity,e)=>{recorded.push(identity);assert.equal(e,denied);};
+  f.hooks.commit=async args=>{f.logs.commits.push(clone(args));if(firstUnknown&&++attempts===1)throw new Error('response lost');throw denied;};
+  await assert.rejects(()=>Safety.run(f.project,f.meta,f.hooks),e=>e===denied);
+  assert.equal(f.logs.commits.length,firstUnknown?2:1);assert.equal(recorded.length,1);
+  const sent=f.logs.commits[0];assert.deepEqual(recorded[0],{jobId:sent._request_id,slug:sent._slug,baseServerRevision:sent._expected_revision});
+  const stored=clone(f.logs.intents.at(-1).commitArgs),submitted=clone(sent);delete submitted._publish_token;
+  assert.deepEqual(stored,submitted,'rejection never edits the immutable pending request');
+  if(firstUnknown)assert.deepEqual(f.logs.commits[1],sent,'a lost response retries the identical request');checks+=6;
+ }
+ // Persisting the diagnostic is best effort and must not replace the real error.
+ const persistence=setup(),denied=rejection(),diskError=new Error('IDB failed');
+ persistence.hooks.commit=async()=>{throw denied;};persistence.hooks.rejected=async()=>{throw diskError;};
+ await assert.rejects(()=>Safety.run(persistence.project,persistence.meta,persistence.hooks),e=>e===denied);
+ assert.equal(denied.rejectionPersistenceError,diskError);checks+=2;
+ // The current local alignment is healthy, while the old immutable request is not.
+ const stale=pendingFixture(),staleBefore=clone(stale.project);let pendingChecks=0;
+ stale.hooks.preflight=async(snapshot,context)=>{
+  pendingChecks++;assert.equal(snapshot.sections[0].meta.alignment.HE.byGroup.g.groupId,'g');
+  assert.equal(context.pending.jobId,oldId);assert.deepEqual(context.submittedSections,staleBefore.shareInfo.pendingPublish.commitArgs._sections);
+  assert.equal(context.baseServerRevision,4);assert.equal(context.create,false);assert.equal(context.confirmedOverwrite,false);throw repair();
+ };
+ await assert.rejects(()=>Safety.run(stale.project,stale.meta,stale.hooks),{code:'ALIGNMENT_REPAIR_REQUIRED'});
+ assert.equal(pendingChecks,1);assert.equal(stale.logs.commits.length,0);assert.equal(stale.logs.uploads.length,0);
+ assert.equal(stale.logs.intents.length,0);assert.deepEqual(stale.project,staleBefore);checks+=11;
+ // A server rejection during resume belongs to the old request, not the fresh UUID.
+ const resumed=pendingFixture(),resumeBefore=clone(resumed.project),resumedRejections=[];
+ resumed.hooks.commit=async args=>{resumed.logs.commits.push(clone(args));throw rejection();};
+ resumed.hooks.rejected=async identity=>resumedRejections.push(identity);
+ await assert.rejects(()=>Safety.run(resumed.project,resumed.meta,resumed.hooks),{code:'0A000'});
+ assert.deepEqual(resumedRejections,[{jobId:oldId,slug:resumed.meta.slug,baseServerRevision:4}]);
+ assert.equal(resumed.logs.commits.length,1);assert.equal(resumed.logs.uploads.length,0);assert.deepEqual(resumed.project,resumeBefore);checks+=5;
+ // A persisted validation rejection blocks resend, but never hides a real receipt.
+ const marked=pendingFixture();marked.project.shareInfo.pendingPublish.lastFailure=clone(failure);
+ marked.hooks.preflight=async()=>assert.fail('A marked pending request needs explicit recovery');
+ await assert.rejects(()=>Safety.run(marked.project,marked.meta,marked.hooks),{code:'ALIGNMENT_REPAIR_REQUIRED'});
+ assert.equal(marked.logs.states.length,1);assert.equal(marked.logs.sessions.length,0);assert.equal(marked.logs.commits.length,0);
+ marked.project.shareInfo.pendingPublish.publishedEditEpoch=marked.project.publishEditEpoch;
+ marked.hooks.state=async()=>({protocol:2,exists:true,server_revision:5,receipt:oldReceipt(marked)});
+ const completed=await Safety.run(marked.project,marked.meta,marked.hooks);
+ assert.equal(completed.serverRevision,5);assert.equal(marked.logs.receipts.length,1);
+ assert.deepEqual(marked.logs.releases,[oldId]);checks+=7;
+ // A receipt can appear between the initial state read and the session request.
+ const late=pendingFixture();late.project.shareInfo.pendingPublish.publishedEditEpoch=late.project.publishEditEpoch;
+ late.hooks.session=async()=>({protocol:2,committed:true,receipt:oldReceipt(late)});
+ late.hooks.preflight=async()=>assert.fail('The session already reconciled this request');
+ await Safety.run(late.project,late.meta,late.hooks);assert.equal(late.logs.commits.length,0);
+ assert.equal(late.logs.receipts.length,1);checks+=2;
+ // Explicit comparison supersedes the rejected snapshot with a new immutable job.
+ const replaced=pendingFixture();replaced.project.shareInfo.pendingPublish.lastFailure=clone(failure);
+ let freshChecks=0;replaced.hooks.preflight=async(snapshot,context)=>{
+  freshChecks++;assert.equal(context.pending,undefined);assert.equal(context.submittedSections,undefined);
+  assert.equal(context.confirmedOverwrite,true);assert.equal(context.baseServerRevision,4);assert.equal(context.create,false);
+  assert.equal(snapshot.sections[0].meta.alignment.HE.byGroup.g.groupId,'g');
+ };
+ await Safety.run(replaced.project,replaced.meta,replaced.hooks,{confirmedOverwrite:{slug:replaced.meta.slug,serverRevision:4}});
+ assert.equal(freshChecks,1);assert.equal(replaced.logs.commits.length,1);assert.notEqual(replaced.logs.commits[0]._request_id,oldId);
+ assert.equal(replaced.logs.commits[0]._sections[0].meta.alignment.HE.byGroup.g.groupId,'g');
+ assert.equal(replaced.logs.intents[0].replacesJobId,oldId);assert.equal(replaced.logs.intents[0].lastFailure,undefined);
+ assert.ok(!replaced.logs.releases.includes(oldId),'superseding an unconfirmed job must not release another writer\'s pins');checks+=13;
+ const changed=pendingFixture();changed.project.shareInfo.pendingPublish.lastFailure=clone(failure);
+ changed.hooks.state=async()=>({protocol:2,exists:true,server_revision:5,receipt:null});
+ changed.hooks.preflight=async()=>assert.fail('A changed revision requires a new comparison first');
+ await assert.rejects(()=>Safety.run(changed.project,changed.meta,changed.hooks,{confirmedOverwrite:{slug:changed.meta.slug,serverRevision:4}}),{code:'PT409'});
+ assert.equal(changed.logs.sessions.length,0);assert.equal(changed.logs.commits.length,0);checks+=3;
+ // Unknown network outcomes stay on the original idempotent receipt path.
+ const unknown=setup();let rejections=0;unknown.hooks.rejected=async()=>{rejections++;};
+ unknown.hooks.commit=async args=>{unknown.logs.commits.push(clone(args));throw new Error('response lost');};
+ await assert.rejects(()=>Safety.run(unknown.project,unknown.meta,unknown.hooks),/response lost/);
+ assert.equal(rejections,0);assert.equal(unknown.logs.commits.length,2);
+ assert.deepEqual(unknown.logs.commits[0],unknown.logs.commits[1]);
+ const intent=unknown.logs.intents.at(-1);unknown.project.shareInfo={slug:unknown.meta.slug,serverRevision:0,pendingPublish:clone(intent)};
+ unknown.hooks.state=async()=>({protocol:2,exists:true,server_revision:1,receipt:{ok:true,protocol:2,slug:intent.slug,request_id:intent.jobId,server_revision:1}});
+ unknown.hooks.preflight=async()=>assert.fail('Recover the real receipt before inspecting a new publication');
+ await Safety.run(unknown.project,unknown.meta,unknown.hooks);assert.equal(unknown.logs.commits.length,2);
+ assert.equal(unknown.logs.receipts.length,1);checks+=6;
+ return checks;
+}
+async function preflightIntegrationChecks(){
+ const html=fs.readFileSync(require('node:path').join(__dirname,'../viewer/index.html'),'utf8');
+ const start=html.indexOf('async function _preflightPublishAlignment('),end=html.indexOf('\n}',start)+2;
+ assert.ok(start>=0&&end>start);
+ const calls=[],frame={scope:'group',groupId:'g'},doc={meta:{project_slug:'s'},publish_revision:4,
+  sections:[{id:'server-s',meta:{client_id:'local-s',alignment:{HE:{byGroup:{g:frame}}}}}]};
+ const snapshot={sections:[{id:'local-s',meta:{alignment:{HE:{byGroup:{g:frame}}}}}]};
+ const context=vm.createContext({PublishSafety:Safety,_changeText:value=>value,_spatialPublishWarning:missing=>'missing '+missing.length,
+  SupabaseClient:{unlockProjectMaster:async(...args)=>{calls.push(['unlock',...args]);return [{token:'read-s'}];},
+   fetchProjectDoc:async(...args)=>{calls.push(['read',...args]);return clone(doc);}}});
+ vm.runInContext(html.slice(start,end),context);
+ const network={signal:new AbortController().signal,timeoutMs:15000},details={slug:'s',baseServerRevision:4,create:false};
+ await context._preflightPublishAlignment(snapshot,{...details,create:true},'synthetic',network);
+ assert.deepEqual(calls,[],'a new slug does not require an existing public document');
+ await context._preflightPublishAlignment(snapshot,details,'synthetic',network);
+ assert.equal(calls.length,2);assert.deepEqual(calls[0],['unlock','s','synthetic',network]);assert.deepEqual(calls[1],['read','read-s',network]);
+ await assert.rejects(()=>context._preflightPublishAlignment(snapshot,{...details,submittedSections:[{id:'local-s',meta:{}}]},'synthetic',network),
+  error=>error.code==='ALIGNMENT_REPAIR_REQUIRED'&&error.alignmentMissing.length===1&&error.userMessage==='missing 1');
+ doc.publish_revision=5;
+ await assert.rejects(()=>context._preflightPublishAlignment(snapshot,details,'synthetic',network),{code:'PT409'});
+ doc.publish_revision=4;doc.meta.project_slug='another-slug';
+ await assert.rejects(()=>context._preflightPublishAlignment(snapshot,details,'synthetic',network),/共有先が一致しません/);
+ doc.meta.project_slug='s';doc.publish_revision=0;
+ await context._preflightPublishAlignment(snapshot,{...details,baseServerRevision:0},'synthetic',network);
+ assert.equal(calls.at(-1)[0],'read','an existing legacy revision zero is authenticated and checked');
+ context.SupabaseClient.unlockProjectMaster=async()=>({});
+ await assert.rejects(()=>context._preflightPublishAlignment(snapshot,details,'synthetic',network),/認証を取得できません/);
+ return 10;
+}
 async function main(){
  let checks=0;
+ checks+=await alignmentRecoveryChecks();
+ checks+=await preflightIntegrationChecks();
  const a=setup(),before=clone(a.project);let sessionRelease;
  const oldSession=a.hooks.session;a.hooks.session=job=>new Promise(resolve=>{sessionRelease=()=>resolve(oldSession(job));});
  const run=Safety.run(a.project,a.meta,a.hooks);
@@ -223,10 +369,10 @@ async function main(){
  assert.equal(Safety.summary({rois:[{polysBySection:{s1:[],s2:[]}}]}).rois,2);
  assert.equal(Safety.summary({rois:[{section_id:'s1'},{section_id:'s2'}]}).rois,2);
  const calls=[],comparisonProject={id:'comparison',sections:[],rois:[],shareInfo:{slug:'s'}},comparisonContext={inflight:false};
- const cmp=vm.createContext({PublishSafety:Safety,_publishChangeDetailsHtml:()=>'',App:{project:comparisonProject},_publishContext:()=>comparisonContext,showToast:()=>assert.fail('Unchanged comparison cannot be rejected'),
+ const cmp=vm.createContext({PublishSafety:Safety,_publishChangeDetailsHtml:()=>'',App:{project:comparisonProject,_flushSave:async()=>{calls.push('flush');return true;}},_publishContext:()=>comparisonContext,showToast:()=>assert.fail('Unchanged comparison cannot be rejected'),
   SupabaseClient:{unlockProjectMaster:async()=>({token:'read'}),fetchProjectDoc:async()=>({publish_revision:1,sections:[{id:'s1'},{id:'s2'}]}),listRois:async(token,id)=>{calls.push(id);return [{section_id:id}];}},openModal:()=>Promise.resolve(false)});
  cmp.openModal._card={querySelector:()=>({addEventListener(){}})};const compareAt=html.indexOf('async function _comparePublishedProject(');vm.runInContext(html.slice(compareAt,html.indexOf('\n}',compareAt)+2),cmp);
- await cmp._comparePublishedProject(comparisonProject,'s','synthetic');assert.deepEqual(calls,['s1','s2']);assert.equal(comparisonContext.inflight,false);checks+=4;
+ await cmp._comparePublishedProject(comparisonProject,'s','synthetic');assert.deepEqual(calls,['flush','s1','s2']);assert.equal(comparisonContext.inflight,false);checks+=4;
  assert.equal(before.memo.text,'before');console.log(`Publish snapshot regression: PASS (${checks} checks)`);
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

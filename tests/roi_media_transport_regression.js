@@ -65,6 +65,8 @@ function context(extra = {}) {
     },
     App: { project: project(), _setSyncStatus() {}, panels: new Map(), openProject: async () => {}, queueSave() {} },
     SupabaseClient: { configured: () => true, requestPublishSessionV2: async (_pw,job) => ({ protocol:2,token:'test',object_prefix:job.slug+'/publish-v2/'+job.jobId+'/' }),
+      unlockProjectMaster: async slug => ({token:slug}),
+      fetchProjectDoc: async slug => ({publish_revision:ctx.App.project.shareInfo?.serverRevision,meta:{project_slug:slug},sections:[]}),
       headObject: async () => false, uploadBlob: async (_bucket, path, blob) => { ctx.uploads.push({ path, blob }); },
       publishProjectDocV2: async args => { ctx.published = copy(args); return { ok:true,protocol:2,slug:args._slug,request_id:args._request_id,server_revision:args._expected_revision+1,committed_at:'2026-11-04T00:00:00Z' }; },
       publicUrl: (_bucket, path) => 'https://test.invalid/' + path },
@@ -72,7 +74,7 @@ function context(extra = {}) {
   });
   require('./archive_test_support.cjs').install(ctx);
   const names = ['sanitizeStorageKeySegment', 'storageExtOf', 'roiMediaForTransport', 'roiMediaReadOriginal',
-    'roiMediaPublicItem', 'roiMediaRegistryFromDoc', 'exportProjectAsZip', 'importZipFile', '_publishContext', '_publishStatus', '_adoptPublishPatch', '_publishCoreInner'];
+    'roiMediaPublicItem', 'roiMediaRegistryFromDoc', 'exportProjectAsZip', 'importZipFile', '_changeText', '_preflightPublishAlignment', '_publishContext', '_publishStatus', '_adoptPublishPatch', '_publishCoreInner'];
   vm.runInContext('let _exportInProgress = false; const _publishContexts = new Map();\n' + names.map(n => fn(n)).join('\n'), ctx);
   return ctx;
 }
