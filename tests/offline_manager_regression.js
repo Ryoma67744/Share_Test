@@ -105,6 +105,46 @@ async function verifyOnlineGateAndRouting(file) {
     assert.deepEqual(plain(await vm.runInContext('tryServerUnlock("anything")', unconfigured)), { ok: false, transient: true });
     assert.equal(unconfigured.sessionStorage.getItem('desi:masterUnlocked'), null);
 }
+async function verifyMeasuredMemoStorage() {
+    const ls = storage();
+    const api = context(ls).DesiLocalMrm;
+    const row = { _name: 'Memo fixture', _tags: ['first'], _polarity: '+', _check_level: 'std', _shelf: 'main',
+        _precursor: 205.1, _product: 188.1, _ce: 12, _cv: 22, _note: '  標準品, lot A <literal>  ' };
+    const first = await api.rpc('register_measured_compound', row);
+    let saved = (await api.rpc('list_mrm_library'))[0];
+    assert.equal(saved.note, '標準品, lot A <literal>');
+    assert.equal(saved.transitions[0].note, undefined, 'compound memo does not become a transition note');
+    await api.rpc('update_transition', { _id: first.transition_id, _precursor: 205.1, _product: 188.1,
+        _ce: 12, _cv: 22, _role: '確認', _is_recommended: true, _intensity_note: 'keep intensity', _note: 'keep transition' });
+    const repeated = await api.rpc('register_measured_compound', { ...row, _tags: ['second'], _shelf: 'archive', _note: ' 改訂メモ ' });
+    assert.equal(repeated.compound_id, first.compound_id);
+    assert.equal(repeated.transition_id, first.transition_id);
+    saved = (await api.rpc('list_mrm_library'))[0];
+    assert.equal(saved.note, '改訂メモ');
+    assert.equal(saved.shelf, 'main');
+    assert.deepEqual(plain(saved.tags), ['first', 'second']);
+    assert.equal(saved.transitions.length, 1);
+    assert.equal(saved.transitions[0].role, '確認');
+    assert.equal(saved.transitions[0].is_recommended, true);
+    assert.equal(saved.transitions[0].intensity_note, 'keep intensity');
+    assert.equal(saved.transitions[0].note, 'keep transition');
+    for (const note of [undefined, null, '', ' \t\n ']) {
+        const args = { ...row, _note: note };
+        if (note === undefined) delete args._note; // old caller, with no memo argument
+        await api.rpc('register_measured_compound', args);
+        assert.equal((await api.rpc('list_mrm_library'))[0].note, '改訂メモ', 'blank/omitted memo keeps the saved value');
+    }
+    await api.rpc('register_measured_compound', { ...row, _ce: 15, _note: '' });
+    saved = (await context(ls).DesiLocalMrm.rpc('list_mrm_library'))[0];
+    assert.equal(saved.note, '改訂メモ', 'memo survives a new page/session');
+    assert.deepEqual(plain(saved.transitions.map(t => [t.precursor, t.product, t.ce, t.cv])),
+        [[205.1, 188.1, 12, 22], [205.1, 188.1, 15, 22]], 'numeric fields stay in their original columns');
+    const before = api.exportDocument();
+    await assert.rejects(api.rpc('register_measured_compound', { ...row, _ce: 'bad numeric value', _note: 'must not persist' }), /MRM 数値/);
+    assert.deepEqual(plain(api.exportDocument()), plain(before), 'failed numeric input cannot partially overwrite a memo');
+    const blank = await api.rpc('register_measured_compound', { _name: 'Blank memo', _note: ' \t\n ' });
+    assert.equal((await api.rpc('list_mrm_library')).find(c => c.id === blank.compound_id).note, null);
+}
 async function main() {
     // Relative assets support repository-subpath hosting as well as loopback.
     for (const file of ['index.html', 'mrm.html']) {
@@ -119,6 +159,7 @@ async function main() {
         assert.doesNotMatch(source, /window\.SUPABASE_(?:URL|ANON_KEY)\s*=/, 'runtime config must remain authoritative');
         await verifyOnlineGateAndRouting(file);
     }
+    await verifyMeasuredMemoStorage();
     const ls = storage(); let c = context(ls); let api = c.DesiLocalMrm;
     assert.equal(context(storage(), false).DesiLocalMrm, undefined, 'offline adapter must never install in online mode');
     const rpc = (name, args) => api.rpc(name, args);

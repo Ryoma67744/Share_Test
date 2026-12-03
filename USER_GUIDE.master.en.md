@@ -897,27 +897,30 @@ The toolbar's **`一括登録`** (bulk register) button opens a dialog with two 
 
 #### Grid / paste
 
-The grid is **editable like a spreadsheet**. Columns, left to right: **compound name / Precursor / Product / CV / CE / tag / polarity / check level / destination shelf**.
+The grid is **editable like a spreadsheet**. Columns, left to right: **compound name / Precursor / Product / CV / CE / Memo / tag / polarity / check level / destination shelf**.
 
 To bring rows over from Excel, **select the range, copy, and paste onto the first cell you want it in**. A multi-cell paste spills right and down, and **rows are added automatically** when there are not enough.
 
 ```
-NAD-POS	664.1	428	20	26
-NADH	666.1	649	20	17
+CompoundName	Precursor	Product	CV	CE	Memo	Tags
+NAD-POS	664.1	428	20	26	Standard run	Cofactor
+NADH	666.1	649	20	17	Remeasurement planned	Cofactor
 ```
 
 - The **4th column is CV (cone voltage) and the 5th is CE (collision energy)**. **Check which column each number landed in** — both are small integers, so a swap still looks plausible.
 - If you **paste a header row along with the data, the columns are mapped by name**, so `CE` before `CV` still lands correctly. Aliases such as `Compound` / `Q1` / `Q3` / `タグ` are understood too.
-- Pasting onto a cell partway across (e.g. the `CV` column) spills rightward from there. Paste six columns and the **tag column is filled as well**.
+- Memo headers can be `Memo`, `Note`, or `メモ`. **Include the header row when pasting an existing table without a Memo column**, so tags are mapped to their own column.
+- Pasting onto a cell partway across (e.g. the `CV` column) spills rightward from there. Without headers, the current column order applies: the **6th column is Memo and the 7th is tag**.
 - Besides tabs, commas and runs of two or more spaces work as separators. Blank lines do not become rows.
 - **Polarity, tag, check level and destination shelf are set per row.** NEG and POS, Amino acid and Lipid, validated and archived entries can all be registered together in one go.
 - Polarity **`— 自動`** infers from `NEG` / `POS` in the compound name (`NAD-POS` → `+`).
 - Tags are **comma-separated** (`Amino acid, Lipid`). They are not split on spaces, so a two-word tag like `Amino acid` stays intact.
+- **Memo is optional** and is saved as the compound's note. A nonblank Memo updates the note of an existing compound; a blank cell preserves it. If multiple rows have the same compound name and different memos, the last nonblank Memo is saved.
 - Fill in the **一括設定** (bulk settings) row and press **`全行に適用`** to overwrite every row at once. Fields left on "そのまま" (leave as-is) are not touched.
 - Rows missing a compound name or any m/z are **shown in red and skipped**. Empty rows are ignored, so there is no need to delete them.
 - Press **`登録する`** to register.
 
-> **Nothing existing is clobbered.** For a compound that is already registered the **tags are merged** (not replaced), and its **★ recommended flag, role (quantifier/qualifier), intensity note and note are left alone**. An existing polarity also wins over the inferred one. Entering the same rows again never creates duplicates.
+> For a compound that is already registered the **tags are merged** (not replaced), and its **★ recommended flag, role (quantifier/qualifier), and intensity note are left alone**. An existing polarity also wins over the inferred one. The compound note is updated only when Memo is nonblank. Entering the same rows again never creates duplicates.
 >
 > **The check level defaults to "leave unchanged"**, so an existing 標準品✓ is never quietly written back to 未確認. It is only overwritten when you pick a level explicitly.
 >

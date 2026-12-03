@@ -1,5 +1,7 @@
 # Supabase setup (Phase 1)
 
+> **MRM一括登録のMemo欄:** 新しい画面の配信前に、更新した [`mrm_reconcile.sql`](./mrm_reconcile.sql) を適用してください。`register_measured_compound` に任意の末尾引数 `_note` を追加し、既存の化合物メモへ保存します。Memoが空欄・未指定の場合は既存のメモを保持し、旧画面からの呼び出しも引き続き受け付けます。追加のテーブルや列は不要です。オフライン版は同じ保存規則をローカルMRMへ適用します。
+
 > **確認したプロジェクトをフォルダー共有する更新:** この更新の配信前に [`migrations/20261127230508_folder_share_selected_checked.sql`](./migrations/20261127230508_folder_share_selected_checked.sql) を適用してください。既存の workspace / folder share 関数と、先行する [`migrations/20261127114758_folder_share_checked.sql`](./migrations/20261127114758_folder_share_checked.sql) が前提です。先行 migration が未適用なら、先行版→今回版の順に適用します。既に適用した先行版の再実行は不要です。
 >
 > 新しい `publish_folder_share_selected_checked` RPC は、マスターパスワードを検証し、画面で確認した公開済みプロジェクトの slug 集合を受け取ります。確認時の workspace と現在の配置の一致、その集合に限定した共有階層・順序と index の一致、選んだプロジェクトの全件実在を確認し、共有一覧と workspace を同じトランザクションで保存します。確認した対象の消失や配置の同時変更は `PT409` で全体を取り消し、対象を減らした成功結果に置き換えません。

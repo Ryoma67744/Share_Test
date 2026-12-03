@@ -46,7 +46,7 @@
   .row textarea { font-family:ui-monospace, SFMono-Regular, monospace; min-height:54px; }
   /* Editable import grid. Cells look like plain text until hovered/focused so a
      dense table stays readable, but every cell is a real input. */
-  .pgrid { width:100%; border-collapse:collapse; font-size:12px; }
+  .pgrid { width:100%; min-width:1040px; border-collapse:collapse; font-size:12px; }
   .pgrid th { background:#f8fafc; font-weight:600; color:#475569; padding:5px 4px; text-align:left;
       border-bottom:1px solid #e5e7eb; position:sticky; top:0; z-index:1; white-space:nowrap; }
   .pgrid td { border-bottom:1px solid #f1f5f9; padding:1px 2px; }
@@ -308,6 +308,7 @@ const SupabaseClient = (() => {
                 _precursor: m.precursor, _product: m.product, _ce: m.ce, _cv: m.cv,
                 _check_level: m.check_level || null,
                 _shelf: m.shelf || null,
+                _note: m.note || null,
             });
         },
         ignoreMeasuredCompound(pw, name) { return rpc('ignore_measured_compound', { _master_pw: pw, _name: name }); },
@@ -1298,7 +1299,7 @@ function _parseSheetBlocks(aoa, sheetName) {
 
 // ---- Paste / cell-entry import --------------------------------------------
 // The bulk-import dialog is an editable grid rather than a text box: every MRM
-// needs its own polarity, tag, check level and shelf, which one bulk setting
+// needs its own memo, polarity, tag, check level and shelf, which one bulk setting
 // could not express. Cells still take a paste straight out of Excel — a
 // multi-cell paste spills right and down from the cell it lands in, growing the
 // grid as needed, so copying a block from a sheet fills the table in one go.
@@ -1306,19 +1307,20 @@ function _parseSheetBlocks(aoa, sheetName) {
 // CV and CE are both small integers, so a swapped pair produces a library that
 // looks plausible and is silently wrong. Hence the explicit column labels.
 const PASTE_COLS = [
-    { key: 'name',        label: "化合物名",    kind: 'text',   width: '16%' },
-    { key: 'precursor',   label: 'Precursor',   kind: 'num',    width: '9%'  },
-    { key: 'product',     label: 'Product',     kind: 'num',    width: '9%'  },
-    { key: 'cv',          label: "CV (コーン)", kind: 'num',    width: '9%'  },
-    { key: 'ce',          label: "CE (衝突)",   kind: 'num',    width: '9%'  },
-    { key: 'tags',        label: "タグ (分類)", kind: 'text',   width: '18%' },
-    { key: 'polarity',    label: "極性",        kind: 'select', width: '10%' },
-    { key: 'check_level', label: "確認レベル",  kind: 'select', width: '10%' },
-    { key: 'shelf',       label: "登録先",      kind: 'select', width: '10%' },
+    { key: 'name',        label: "化合物名",    kind: 'text',   width: '14%' },
+    { key: 'precursor',   label: 'Precursor',   kind: 'num',    width: '8%'  },
+    { key: 'product',     label: 'Product',     kind: 'num',    width: '8%'  },
+    { key: 'cv',          label: "CV (コーン)", kind: 'num',    width: '8%'  },
+    { key: 'ce',          label: "CE (衝突)",   kind: 'num',    width: '8%'  },
+    { key: 'note',        label: 'Memo',        kind: 'text',   width: '16%' },
+    { key: 'tags',        label: "タグ (分類)", kind: 'text',   width: '14%' },
+    { key: 'polarity',    label: "極性",        kind: 'select', width: '8%'  },
+    { key: 'check_level', label: "確認レベル",  kind: 'select', width: '8%'  },
+    { key: 'shelf',       label: "登録先",      kind: 'select', width: '8%'  },
 ];
 // Only the text/number columns take part in a spill — a <select> cannot hold
-// arbitrary pasted text. 'tags' therefore sits before the selects, so pasting
-// six columns fills the tag column too.
+// arbitrary pasted text. Memo and tags sit before the selects, so a complete
+// seven-column block includes both. Headerless blocks follow the visible order.
 const PASTE_SPILL_COLS = PASTE_COLS.filter(c => c.kind !== 'select').length;
 const PASTE_MIN_ROWS = 4;
 
@@ -1379,15 +1381,14 @@ function parsePastedGrid(text) {
     let colMap = null;
     if ((cells[0] || []).some(c => _mrmField(c) === 'name')) {
         colMap = cells[0].map(c => {
-            const f = _mrmField(c);
-            if (f === 'name') return 0;
-            if (f === 'precursor') return 1;
-            if (f === 'product') return 2;
-            if (f === 'cv') return 3;
-            if (f === 'ce') return 4;
-            const n = _normHeader(c);
-            if (n === 'tag' || n === 'tags' || n === 'category' || n === 'タグ' || n === '分類') return 5;
-            return null;
+            let field = _mrmField(c);
+            const n = _normHeader(c).replace(/[()（）]/g, '');
+            if (['memo', 'note', 'notes', 'メモ', '備考'].includes(n)) field = 'note';
+            if (['tag', 'tags', 'category', 'タグ', '分類', 'タグ分類', 'tagscategory'].includes(n)) field = 'tags';
+            if (n === 'cvコーン') field = 'cv';
+            if (n === 'ce衝突') field = 'ce';
+            const index = PASTE_COLS.findIndex(col => col.key === field);
+            return index < 0 ? null : index;
         });
         cells.shift();
     }
@@ -1593,13 +1594,14 @@ function _pasteReadGrid(card) {
             product: _toNum(get('product')),
             cv: _toNum(get('cv')),
             ce: _toNum(get('ce')),
+            note: get('note') || null,
             tags: _pasteParseTags(get('tags')),
             polarity: get('polarity') || null,
             check_level: get('check_level') || null,
             shelf: get('shelf') === 'archive' ? 'archive' : 'main',
         };
         r.blank = !r.name && r.precursor == null && r.product == null
-               && r.cv == null && r.ce == null && !r.tags.length;
+               && r.cv == null && r.ce == null && !r.note && !r.tags.length;
         // Same rule as the Excel route: a name with no m/z at all is a stray
         // title, not a transition.
         r.valid = !!r.name && (r.precursor != null || r.product != null);
@@ -1677,6 +1679,7 @@ function openBulkImportModal() {
       </div>
       <div data-bulk-panel="grid">
         <p class="muted" style="font-size:12px;margin:10px 0 6px;"><span data-i18n="セルに直接入力するか、Excel で範囲を選んでコピーし、貼り付けたい先頭のセルに貼り付けてください。">セルに直接入力するか、Excel で範囲を選んでコピーし、貼り付けたい先頭のセルに貼り付けてください。</span><b><span data-i18n="複数セルはそのまま右下へ流し込まれます">複数セルはそのまま右下へ流し込まれます</span></b><span data-i18n="（行は自動で足ります）。">（行は自動で足ります）。</span><br><b style="color:#b45309;"><span data-i18n="CV はコーン電圧、CE は衝突エネルギー">CV はコーン電圧、CE は衝突エネルギー</span></b><span data-i18n="です。1 行目にヘッダ行ごと貼り付けた場合は、列名から対応を自動判別します（CE と CV が逆順でも正しく入ります）。">です。1 行目にヘッダ行ごと貼り付けた場合は、列名から対応を自動判別します（CE と CV が逆順でも正しく入ります）。</span><br><span data-i18n="タグはカンマ区切りで複数指定できます。極性の">タグはカンマ区切りで複数指定できます。極性の</span> <b><span data-i18n="「— 自動」">「— 自動」</span></b> <span data-i18n="は化合物名の">は化合物名の</span> <code>NEG</code> / <code>POS</code> <span data-i18n="から判定します。">から判定します。</span></p>
+        <p class="muted" style="font-size:11px;margin:6px 0;"><span data-i18n="貼り付け順: 化合物名 / Precursor / Product / CV / CE / Memo / タグ。既存の表はヘッダ行も含めて貼り付けると、列名で対応します。">貼り付け順: 化合物名 / Precursor / Product / CV / CE / Memo / タグ。既存の表はヘッダ行も含めて貼り付けると、列名で対応します。</span></p>
         <div style="max-height:44vh;overflow:auto;border:1px solid #e5e7eb;border-radius:6px;">
           <table class="pgrid">
             <thead><tr>
@@ -1702,6 +1705,7 @@ function openBulkImportModal() {
           <button type="button" class="btn mini" data-bulk-apply><span data-i18n="全行に適用">全行に適用</span></button>
         </div>
         <p class="muted" style="font-size:11px;margin:6px 2px 0;"><span data-i18n="既に登録済みの化合物はタグが">既に登録済みの化合物はタグが</span><b><span data-i18n="追記">追記</span></b><span data-i18n="され、★推奨・役割・強度メモはそのまま残ります。同じ内容を入れ直しても重複しません。">され、★推奨・役割・強度メモはそのまま残ります。同じ内容を入れ直しても重複しません。</span><b><span data-i18n="登録先">登録先</span></b><span data-i18n="は新規に作られる化合物にのみ適用され、確認レベルは「変更しない」なら既存の値を保ちます。">は新規に作られる化合物にのみ適用され、確認レベルは「変更しない」なら既存の値を保ちます。</span></p>
+        <p class="muted" style="font-size:11px;margin:6px 2px 0;"><span data-i18n="Memo は化合物のメモとして保存します。同名の化合物では、入力があれば更新し、空欄なら既存のメモを保持します。">Memo は化合物のメモとして保存します。同名の化合物では、入力があれば更新し、空欄なら既存のメモを保持します。</span></p>
       </div>
       <div data-bulk-panel="excel" style="display:none;">
         <p class="muted" style="font-size:12px;margin:10px 0;"><span data-i18n="既存の MRM リスト (.xlsx / .xls) をシートごと解析して取り込みます。カテゴリ見出しがタグになり、複数のブロックが縦横に並んでいてもまとめて検出します。">既存の MRM リスト (.xlsx / .xls) をシートごと解析して取り込みます。カテゴリ見出しがタグになり、複数のブロックが縦横に並んでいてもまとめて検出します。</span></p>
@@ -1837,6 +1841,7 @@ async function runPasteImport(rows) {
                 precursor: r.precursor, product: r.product, ce: r.ce, cv: r.cv,
                 check_level: r.check_level || null,
                 shelf: r.shelf || 'main',
+                note: r.note || null,
             });
             okBy[r.shelf === 'archive' ? 'archive' : 'main']++;
         } catch (e) {
