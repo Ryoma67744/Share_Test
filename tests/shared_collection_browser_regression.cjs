@@ -27,7 +27,7 @@ async function setup() {
         poly_msi:{version:'msi-roi-polygon-v1',vertices:f.rois[0].polysBySection.server,geometry:f.rois[0].geometryBySection.server}}]};
     const assets=['app-i18n.js','app-i18n-common.js','app-i18n-viewer.js','app-i18n-viewer-modules.js','viewer/source-loader.js',
         'viewer/share-refresh.js','viewer/msi-ratio-model.js','viewer/alignment-transform.js','viewer/roi-media-model.js',
-        'viewer/project-archive.js','viewer/shared-collection.js','viewer/shared-collection-app.js'];
+        'viewer/project-archive.js','viewer/project-archive-guide.js','viewer/shared-collection.js','viewer/shared-collection-app.js'];
     const page='<!doctype html><meta charset="utf-8"><style>.btn{padding:6px 10px;border:1px solid #cbd5e1;border-radius:5px;background:white;cursor:pointer}.btn:disabled{opacity:.4}</style>'
         +assets.map(asset=>'<script src="/'+asset+'"></script>').join('')+'<body><script>\n'
         +'const data='+JSON.stringify(data)+';\nconst DEFAULT_ANATOMY_PALETTE={};const ensureMemoShape=value=>value||{};\n'
@@ -169,6 +169,12 @@ async function main() {
             const inner=await JSZip.loadAsync(await outer.file(name).async('uint8array'),{checkCRC32:true});
             const manifestName=Object.keys(inner.files).find(name=>/^[^/]+\.json$/.test(name));
             const project=JSON.parse(await inner.file(manifestName).async('string'));
+            assert.ok(inner.file('README_FOR_AI.md'),'each shared project ZIP includes the AI-readable guide');
+            assert.ok(inner.file('Documentation/FILE_INDEX.json'),'each shared project ZIP includes its machine-readable inventory');
+            const guide=JSON.parse(await inner.file('Documentation/FILE_INDEX.json').async('string'));
+            assert.equal(guide.manifestPath,manifestName);assert.ok(inner.file(guide.manifestPath));
+            assert.deepEqual(guide.files.map(file=>file.path).sort(),Object.keys(inner.files).filter(name=>!inner.files[name].dir).sort(),
+                'shared export guide lists every actual inner ZIP file exactly once');
             assert.equal(project.format,'desi_data_share_v3');assert.equal(project.sections[0].originalSeries.MSI_PQ.kind,'parquet');
             assert.equal(project.exportMode,'shared-saved-originals');assert.equal(project.offlineSettings.overlays.length,2);
             const section=project.sections[0],image=section.images.HE_STAIN_shared;

@@ -241,6 +241,7 @@ async function testOriginalZipBytes() {
   const source = bytes('x,y,v\n2,0,10\n0,0,\n2,0,30\n');
   const originalHash = hash(source), files = new Map();
   class TestZip {
+    get files() { return Object.fromEntries([...files.keys()].map(name => [name, {dir:false}])); }
     static async loadAsync() {
       return { files: Object.fromEntries([...files.keys()].map(name => [name, {}])),
         file(name) { if (!files.has(name)) return null; return { async: async type => {

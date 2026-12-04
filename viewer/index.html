@@ -54,7 +54,8 @@
     <script defer src="roi-media-viewer.js"></script>
     <script defer src="roi-media-app.js"></script>
     <script defer src="project-archive.js?v=20261127b"></script>
-    <script defer src="shared-collection.js?v=20261127d"></script>
+    <script defer src="project-archive-guide.js?v=20261204a"></script>
+    <script defer src="shared-collection.js?v=20261204a"></script>
     <script defer src="shared-collection-app.js?v=20261127d"></script>
     <script defer src="project-report-app.js?v=ppt-20261110-1"></script>
 <script>
@@ -19382,9 +19383,15 @@ async function exportProjectAsZip() {
 
         exportSession.assertCurrent();
         ProjectArchive.verifyExport(zip, manifest);
-        zip.file(projSafe + '.json', JSON.stringify(manifest, null, 2));
+        const manifestPath = projSafe + '.json';
+        zip.file(manifestPath, JSON.stringify(manifest, null, 2));
+        const exportedAt = new Date().toISOString();
+        const guide = ProjectArchiveGuide.createDocuments({manifest, manifestPath,
+            entryPaths: Object.keys(zip.files).filter(path => !zip.files[path].dir),
+            exportedAt, appVersion: globalThis.APP_VERSION || null, exportMode: 'project-export'});
+        for (const file of guide.files) zip.file(file.path, file.text);
         const blob = await zip.generateAsync({ type: 'blob' });
-        const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        const ts = exportedAt.replace(/[:.]/g, '-').slice(0, 19);
         exportSession.assertCurrent();
         downloadAsFile(blob, projSafe + '_' + ts + '.zip');
         showToast('Export ready');
