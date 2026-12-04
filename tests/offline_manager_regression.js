@@ -197,6 +197,199 @@ async function verifyMeasuredTransitionMemoStorage() {
     const nameOnly = (await api.rpc('list_mrm_library')).find(c => c.id === blank.compound_id);
     assert.equal(nameOnly.note, 'name-only compound memo'); assert.equal(nameOnly.transitions.length, 0);
 }
+// Callback-shaped IndexedDB fixture: records are actual manager project
+// documents, with no usage-table or blob-store substitute for their metadata.
+function projectDatabase(records, settings = {}) {
+    const operations = [];
+    const indexedDB = { open(name, version) {
+        operations.push(['open', name, version]);
+        assert.equal(name, 'desi-projects'); assert.equal(version, undefined, 'lookup must not upgrade the database');
+        const request = {};
+        setImmediate(() => {
+            if (settings.openError) { request.error = new Error('project database denied'); request.onerror(); return; }
+            if (settings.absent) {
+                request.transaction = { abort() {
+                    operations.push(['abort-create']); request.error = new Error('creation aborted');
+                    setImmediate(() => request.onerror());
+                } };
+                request.onupgradeneeded(); return;
+            }
+            request.result = {
+                close() { operations.push(['close']); },
+                transaction(store, mode) {
+                    operations.push(['transaction', store, mode]);
+                    assert.equal(store, 'projects'); assert.equal(mode, 'readonly', 'lookup cannot write project state');
+                    if (settings.missingStore) throw new Error('projects store is missing');
+                    let stopped = false;
+                    const tx = { abort() { stopped = true; tx.error ||= new Error('project read aborted'); tx.onabort(); },
+                        objectStore(storeName) {
+                            assert.equal(storeName, 'projects', 'lookup must never open blobs or recovery stores');
+                            return { openCursor() {
+                                operations.push(['cursor', storeName]);
+                                const cursorRequest = {}; let index = 0;
+                                const step = () => setImmediate(() => {
+                                    if (stopped) return;
+                                    if (settings.readError && index === 1) {
+                                        stopped = true; tx.error = new Error('project cursor failed'); tx.onerror(); return;
+                                    }
+                                    const record = records[index++];
+                                    cursorRequest.result = record === undefined ? null : { value: structuredClone(record), continue: step };
+                                    cursorRequest.onsuccess();
+                                    if (record === undefined) setImmediate(() => {
+                                        if (settings.abortAtEnd) { tx.error = new Error('project transaction aborted'); tx.onabort(); }
+                                        else tx.oncomplete();
+                                    });
+                                });
+                                step(); return cursorRequest;
+                            } };
+                        } };
+                    return tx;
+                },
+            };
+            request.onsuccess();
+        });
+        return request;
+    } };
+    return { indexedDB, operations };
+}
+async function verifyMrmProjectLookup() {
+    const ls = storage(), c = context(ls), api = c.DesiLocalMrm;
+    const transition = (id, compoundId, values) => ({ id, compound_id: compoundId,
+        precursor: 76.1, product: 30.1, ce: 6, cv: 26, usages: [], ...values });
+    const document = { format: 'desi-offline-mrm', version: 1, sets: [], template: null, ignored: [], compounds: [
+        { id: 'known', name: 'opt_Glycine', tags: [], polarity: '+', note: 'not a lookup key', transitions: [
+            transition('condition-a', 'known', { note: 'Glycine2', usages: [{ id: 'stale-usage', sample_types: [],
+                project_local_id: 'only-in-usage', project_name: 'Old usage without saved MRM' }] }),
+            transition('condition-b', 'known', { ce: 3, cv: 15, note: 'Glycine1' }),
+            transition('incomplete', 'known', { ce: 3, cv: null }),
+        ] },
+        { id: 'unknown', name: 'NEG_name_does_not_set_polarity', tags: [], polarity: null,
+            transitions: [transition('unknown-a', 'unknown')] },
+        { id: 'negative', name: 'POS_name_does_not_override_polarity', tags: [], polarity: ' negative ',
+            transitions: [transition('negative-a', 'negative')] },
+        { id: 'zero', name: 'Zero is a value', tags: [], polarity: '+', transitions: [
+            transition('zero-a', 'zero', { precursor: 0, product: 1, ce: -6, cv: 26 }),
+        ] },
+        { id: 'empty', name: 'No registered condition', tags: [], transitions: [] },
+    ] };
+    await api.importDocument(document);
+    const meta = (values = {}) => ({ name: 'Measured alias', precursor: 76.1, product: 30.1, ce: 6, cv: 26, polarity: '+', ...values });
+    const entry = values => ({ kind: 'txt', blobId: 'do-not-load-image-bytes', compoundMeta: meta(values) });
+    const invalid = [null, '', ' \t ', 'NaN', 'Infinity', '26 volts', '0x1a', true, [], {}, '1e999999', '1e-16384'];
+    const malformedLayers = Object.fromEntries(invalid.map((cv, i) => ['MSI_invalid_' + i, entry({ cv })]));
+    const records = [
+        { id: 'mixed', displayName: 'A mixed evidence', shareInfo: { slug: 'stale-cloud-slug', is_public: true }, sections: [
+            { id: 'first', msiSeries: {
+                MSI_alias_a: entry({ name: 'Measured alias A', precursor: ' 7.610e1 ', product: '3.01e1', ce: '6.00', cv: ' +2.6e1 ', polarity: ' POS ', note: 'unrelated memo' }),
+                MSI_alias_b: entry({ name: ' ', base: 'Measured alias B' }),
+                MSI_unknown_same: entry({ name: 'Suppressed uncertainty', polarity: null }),
+                MSI_unknown_other: entry({ name: 'Other condition', ce: 3, cv: 15, polarity: '?' }),
+                MSI_known_opposite: entry({ name: 'Opposite condition', ce: 3, cv: 15, polarity: '-' }),
+            } },
+            { id: 'second', msiSeries: { MSI_duplicate: entry({ name: 'Measured alias A' }) } },
+        ] },
+        { id: 'same-name-wrong-mrm', displayName: 'B same name, different MRM', sections: [{ msiSeries: {
+            MSI_wrong_precursor: entry({ name: 'opt_Glycine', precursor: 76.2 }),
+            MSI_wrong_product: entry({ name: 'opt_Glycine', product: 30.2 }),
+            MSI_wrong_ce: entry({ name: 'opt_Glycine', ce: 6.01 }),
+            MSI_wrong_cv: entry({ name: 'opt_Glycine', cv: 26.01 }),
+            MSI_near_decimal: entry({ name: 'opt_Glycine', precursor: '76.1000000000000001' }),
+        } }] },
+        { id: 'unknown-project', displayName: 'C unknown polarity', sections: [{ msiSeries: {
+            MSI_POS_name_is_not_evidence: entry({ name: 'NEG_alias', polarity: null }),
+            MSI_missing_polarity: entry({ name: null, base: 'Missing polarity', polarity: 'unsupported' }),
+        } }] },
+        { id: 'opposite', displayName: 'D opposite polarity', sections: [{ msiSeries: {
+            MSI_opposite: entry({ name: 'Explicit negative', polarity: ' NEG ' }),
+        } }] },
+        { id: 'malformed', displayName: 'E incomplete metadata', sections: [{ msiSeries: {
+            ...malformedLayers,
+            MSI_split_mz: { compoundMeta: { precursor: 76.1, product: 30.1 } },
+            MSI_split_energy: { compoundMeta: { ce: 6, cv: 26 } },
+            MSI_bad_entry: null,
+            MSI_bad_meta: { compoundMeta: [] },
+            MSI_ratio: { kind: 'ratio', compoundMeta: { name: 'Derived layer without MRM' } },
+            TIC: entry(), msi_lowercase: entry(),
+        } }, { msiSeries: [] }, { msiSeries: 'invalid container' }, null] },
+        { id: 'zero-project', displayName: 'F zero and signed decimals', sections: [{ msiSeries: {
+            MSI_zero: entry({ name: '', base: '', precursor: '-0.00', product: '.1e1', ce: '-6.0', cv: '26.', polarity: 'positive' }),
+        } }] },
+    ];
+    const database = projectDatabase(records); c.indexedDB = database.indexedDB;
+    const lookup = args => api.rpc('search_projects_by_mrm_master', { _compound_id: 'known', ...args }).then(plain);
+    const beforeLibrary = ls.getItem(api.storageKey), beforeProjects = structuredClone(records);
+    ls.setItem = () => { throw new Error('lookup must not write localStorage'); };
+    const skipped = invalid.length + 5;
+    const result = await lookup();
+    assert.equal(result.query_status, 'partial');
+    assert.deepEqual(result.queried_transition_ids, ['condition-a', 'condition-b']);
+    assert.deepEqual(result.incomplete_transition_ids, ['incomplete']);
+    assert.equal(result.skipped_measured_layers, skipped, 'each identifiable incomplete MSI layer is counted once');
+    assert.deepEqual(result.projects, [{ slug: 'mixed', display_name: 'A mixed evidence', is_public: false,
+        compounds: ['Measured alias A', 'Measured alias B'], matched_transition_ids: ['condition-a'] }]);
+    assert.deepEqual(result.unconfirmed_projects, [
+        { slug: 'mixed', display_name: 'A mixed evidence', is_public: false, compounds: ['Other condition'], matched_transition_ids: ['condition-b'] },
+        { slug: 'unknown-project', display_name: 'C unknown polarity', is_public: false, compounds: ['Missing polarity', 'NEG_alias'], matched_transition_ids: ['condition-a'] },
+    ], 'confirmed evidence suppresses uncertainty only for the same project and transition');
+    assert.ok(!JSON.stringify(result).includes('only-in-usage'), 'saved project metadata, not manually recorded usage, determines measured projects');
+    assert.deepEqual(plain(await api.rpc('search_projects_by_compound_master', { _query: 'opt_Glycine' })), [
+        { slug: 'only-in-usage', display_name: 'Old usage without saved MRM', is_public: false },
+    ], 'legacy name lookup remains compatible');
+
+    const exact = await lookup({ _transition_id: 'condition-a' });
+    assert.equal(exact.query_status, 'complete'); assert.deepEqual(exact.queried_transition_ids, ['condition-a']);
+    assert.deepEqual(exact.incomplete_transition_ids, []);
+    assert.deepEqual(exact.projects, result.projects);
+    assert.deepEqual(exact.unconfirmed_projects, [result.unconfirmed_projects[1]], 'one-row lookup must not borrow another row\'s matches');
+    const incomplete = await lookup({ _transition_id: 'incomplete' });
+    assert.equal(incomplete.query_status, 'incomplete'); assert.deepEqual(incomplete.queried_transition_ids, []);
+    assert.deepEqual(incomplete.incomplete_transition_ids, ['incomplete']);
+    assert.deepEqual(incomplete.projects, []); assert.deepEqual(incomplete.unconfirmed_projects, []);
+    assert.equal(incomplete.skipped_measured_layers, skipped);
+    const empty = await lookup({ _compound_id: 'empty' });
+    assert.equal(empty.query_status, 'incomplete'); assert.deepEqual(empty.queried_transition_ids, []);
+    assert.deepEqual(empty.incomplete_transition_ids, []); assert.equal(empty.skipped_measured_layers, skipped);
+
+    const unknown = await lookup({ _compound_id: 'unknown' });
+    assert.equal(unknown.query_status, 'complete', 'unknown polarity is distinct from missing MRM numbers');
+    assert.deepEqual(unknown.projects, []);
+    assert.deepEqual(unknown.unconfirmed_projects.map(project => project.slug), ['mixed', 'unknown-project', 'opposite']);
+    assert.deepEqual(unknown.unconfirmed_projects[0].compounds, ['Measured alias A', 'Measured alias B', 'Suppressed uncertainty']);
+    assert.ok(unknown.unconfirmed_projects.every(project => project.matched_transition_ids.join() === 'unknown-a'));
+    const negative = await lookup({ _compound_id: 'negative' });
+    assert.deepEqual(negative.projects.map(project => project.slug), ['opposite']);
+    assert.deepEqual(negative.unconfirmed_projects.map(project => project.slug), ['mixed', 'unknown-project']);
+    const zero = await lookup({ _compound_id: 'zero' });
+    assert.deepEqual(zero.projects, [{ slug: 'zero-project', display_name: 'F zero and signed decimals', is_public: false,
+        compounds: ['zero'], matched_transition_ids: ['zero-a'] }], 'zero, signs, decimals and exponents retain exact numeric meaning');
+    const opensBeforePrivateFilter = database.operations.length;
+    const privateExcluded = await lookup({ _include_private: false });
+    assert.deepEqual(privateExcluded.projects, []); assert.deepEqual(privateExcluded.unconfirmed_projects, []);
+    assert.equal(privateExcluded.skipped_measured_layers, 0); assert.equal(database.operations.length, opensBeforePrivateFilter);
+    assert.deepEqual(await lookup({ _include_private: null }), result, 'null retains the default private-project scope');
+    for (const args of [{ _compound_id: 'missing' }, { _transition_id: 'unknown-a' }, { _transition_id: 'missing' }]) {
+        await assert.rejects(lookup(args), error => error.code === '22023');
+    }
+    assert.equal(ls.getItem(api.storageKey), beforeLibrary, 'lookup leaves MRM library and usages unchanged');
+    assert.deepEqual(records, beforeProjects, 'lookup leaves saved project documents unchanged');
+    assert.equal(database.operations.filter(operation => operation[0] === 'open').length,
+        database.operations.filter(operation => operation[0] === 'close').length, 'each successful lookup closes its read connection');
+    records[0].sections[0].msiSeries.MSI_unknown_other.compoundMeta.ce = 99;
+    assert.deepEqual((await lookup()).unconfirmed_projects.map(project => project.slug), ['unknown-project'], 'lookup rereads current saved metadata');
+
+    const absent = projectDatabase([], { absent: true }); c.indexedDB = absent.indexedDB;
+    const noDatabase = await lookup({ _transition_id: 'condition-a' });
+    assert.equal(noDatabase.query_status, 'complete'); assert.equal(noDatabase.skipped_measured_layers, 0);
+    assert.deepEqual(noDatabase.projects, []); assert.deepEqual(noDatabase.unconfirmed_projects, []);
+    assert.deepEqual(absent.operations, [['open', 'desi-projects', undefined], ['abort-create']], 'an absent database is not created');
+    for (const [settings, message] of [[{ openError: true }, /database denied/], [{ missingStore: true }, /store is missing/],
+        [{ readError: true }, /cursor failed/], [{ abortAtEnd: true }, /transaction aborted/]]) {
+        const failed = projectDatabase(records, settings); c.indexedDB = failed.indexedDB;
+        await assert.rejects(lookup(), message, 'storage failures cannot masquerade as a successful empty or partial result');
+    }
+    c.indexedDB = undefined;
+    await assert.rejects(lookup(), /storage is unavailable/);
+}
 async function main() {
     // Relative assets support repository-subpath hosting as well as loopback.
     for (const file of ['index.html', 'mrm.html']) {
@@ -213,6 +406,7 @@ async function main() {
     }
     await verifyMeasuredMemoStorage();
     await verifyMeasuredTransitionMemoStorage();
+    await verifyMrmProjectLookup();
     const ls = storage(); let c = context(ls); let api = c.DesiLocalMrm;
     assert.equal(context(storage(), false).DesiLocalMrm, undefined, 'offline adapter must never install in online mode');
     const rpc = (name, args) => api.rpc(name, args);
