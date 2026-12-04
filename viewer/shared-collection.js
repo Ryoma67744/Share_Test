@@ -10,6 +10,7 @@
     const t = (source, params) => root.AppI18n ? root.AppI18n.t(source, params)
         : source.replace(/\{(\w+)\}/g, (_, key) => params?.[key] ?? '');
     const archive = () => typeof module === 'object' && module.exports ? require('./project-archive.js') : root.ProjectArchive;
+    const archiveGuide = () => typeof module === 'object' && module.exports ? require('./project-archive-guide.js') : root.ProjectArchiveGuide;
     const loader = () => typeof module === 'object' && module.exports ? require('./source-loader.js') : root.SourceLoader;
     const ratios = () => typeof module === 'object' && module.exports ? require('./msi-ratio-model.js') : root.MsiRatioModel;
     function check(signal) {
@@ -396,8 +397,14 @@
             // Existing Import ZIP restores every originalSeries selector and
             // re-derives HE/IF overlays from originals + alignment metadata.
             Archive.verifyExport({file:path => files.some(file => file.path === path)}, manifest);
-            files.push({path:safeName(project.displayName) + '.json',blob:new Blob([JSON.stringify(manifest,null,2)],{type:'application/json'})});
-            const blob = await storedZip(files, {signal, onProgress:(loaded,total) => options.onProgress?.({stage:'archive',loaded,total})});
+            const manifestPath = safeName(project.displayName) + '.json';
+            files.push({path:manifestPath,blob:new Blob([JSON.stringify(manifest,null,2)],{type:'application/json'})});
+            const exportedAt = (options.date || new Date()).toISOString();
+            const guide = archiveGuide().createDocuments({manifest,manifestPath,
+                entryPaths:files.map(file => file.path),exportedAt,
+                appVersion:options.appVersion || root.APP_VERSION || null,exportMode:manifest.exportMode});
+            for (const file of guide.files) files.push({path:file.path,blob:new Blob([file.text],{type:file.mime})});
+            const blob = await storedZip(files, {signal,date:new Date(exportedAt), onProgress:(loaded,total) => options.onProgress?.({stage:'archive',loaded,total})});
             return {blob,manifest,originalCount:bundled.size};
         } finally { reader.dispose(); }
     }
@@ -442,7 +449,18 @@
                         + 'Aligned PNGs and numeric CSVs are derivatives: open an imported project and use Export ZIP when needed.\n'
                         + '派生CSV・位置合わせ済みPNGが必要な場合は、復元後のプロジェクトでExport ZIPを実行してください。\n'
                         + 'For completed split exports, the last part contains the final download report.\n'
-                        + '分割出力が最後まで完了した場合、最後のZIPのdownload-results.jsonに全件の結果を記録します。\n'])}
+                        + '分割出力が最後まで完了した場合、最後のZIPのdownload-results.jsonに全件の結果を記録します。\n'
+                        + '\n生成AI・解析担当者向けの読み方 / Reading this collection\n'
+                        + 'この外側ZIPはプロジェクトZIPの入れ物です。以下に列挙した内側ZIPを開き、各ルートのREADME_FOR_AI.mdを最初に読んでください。\n'
+                        + 'Open each project ZIP listed below and read its root README_FOR_AI.md first. Documentation/FILE_INDEX.json is its machine-readable file index.\n'
+                        + 'manifest.json: UTF-8 JSON。プロジェクト名・所属フォルダー・内側ZIPのarchivePath・分割情報・この時点の処理結果。\n'
+                        + 'download-results.json: UTF-8 JSON。対象ごとのstatus、保存パート、code、error。readyでも別パートにあるプロジェクトはこのZIPには含まれません。\n'
+                        + 'ready = 記載されたパートに収録 / included in its recorded part; failed = 失敗またはスキップ（code/errorを確認）; cancelled = 中断。\n'
+                        + 'pending/loading/prepared = このパート出力時点では未完了。finalPartは最終パート、completeは対象全件の成功を表します。\n'
+                        + 'Earlier parts contain a report snapshot. Only a completed export has a final report in its last part; an interrupted run may have no final part.\n'
+                        + '途中パートの結果はその時点の記録です。中断時には最終パートがない場合があります。未完了・失敗・スキップした対象を収録済みと扱わないでください。\n'
+                        + '\nこのZIPに実際に含まれるプロジェクト / Project ZIPs in this part (' + pending.length + '):\n'
+                        + pending.map(item => '- ' + JSON.stringify(item.result.archivePath) + ' : ' + JSON.stringify(item.result.name)).join('\n') + '\n'],{type:'text/plain;charset=utf-8'})}
                 ]), {signal,onProgress:(loaded,total) => emit({stage:'collection',part:number,loaded,bytesTotal:total})});
                 const part = {filename,filenameKind,blob,number,count:pending.length};
                 // The UI may immediately stream/save each part and release its

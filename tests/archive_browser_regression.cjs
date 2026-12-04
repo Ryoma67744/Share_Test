@@ -11,7 +11,7 @@ const storageStart=html.indexOf('const ProjectStorage = (() => {');
 const storageCode=html.slice(storageStart,html.indexOf('\n})();',storageStart)+6);
 const names=['detachOfflineProject','sanitizeStorageKeySegment','guessMimeFromPath','remapRoiGeometry',
  'roiMediaForTransport','roiMediaReadOriginal','roiMediaPublicItem','ratioZipOptions','exportProjectAsZip','importZipFile'];
-const harness=`<!doctype html><meta charset="utf-8"><script src="/store.js"></script><script src="/archive.js"></script>
+const harness=`<!doctype html><meta charset="utf-8"><script src="/store.js"></script><script src="/archive.js"></script><script src="/archive-guide.js"></script>
 <script src="/zip.js"></script><script src="/media.js"></script><script src="/ratio-model.js"></script><script src="/source.js"></script><script>
 const uid=prefix=>prefix+'_'+crypto.randomUUID(),nowIso=()=>new Date().toISOString();
 const ensureMemoShape=value=>value||{},safeName=value=>value,DEFAULT_ANATOMY_PALETTE={};
@@ -54,7 +54,7 @@ async function waitForArchiveOwnerToEnd(page, jobId) {
  },jobId);
 }
 async function main(){
- const assets={'/store.js':'project-store-safety.js','/archive.js':'viewer/project-archive.js','/zip.js':'vendor/jszip.min.js','/media.js':'viewer/roi-media-model.js','/ratio-model.js':'viewer/msi-ratio-model.js','/source.js':'viewer/source-loader.js'};
+ const assets={'/store.js':'project-store-safety.js','/archive.js':'viewer/project-archive.js','/archive-guide.js':'viewer/project-archive-guide.js','/zip.js':'vendor/jszip.min.js','/media.js':'viewer/roi-media-model.js','/ratio-model.js':'viewer/msi-ratio-model.js','/source.js':'viewer/source-loader.js'};
  const server=http.createServer((req,res)=>{if(req.url==='/'){res.setHeader('Content-Type','text/html; charset=utf-8');res.end(harness);return;}
   if(assets[req.url]){res.setHeader('Content-Type','text/javascript');res.end(fs.readFileSync(path.join(root,assets[req.url])));return;}res.writeHead(404);res.end();});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin='http://127.0.0.1:'+server.address().port;let browser;
@@ -73,10 +73,17 @@ async function main(){
   assert.equal(imported.value,'x,y,v\n0,0,0\n1,0,10\n');assert.equal(imported.jobs,0);assert.equal(imported.pins,0);
   const roundtrip=await a.evaluate(async()=>{
    await exportProjectAsZip();if(alerts.length)throw new Error(alerts.join('\n'));
-   const archive=exported;window.DESI_OFFLINE=true;await importZipFile(archive,{review:()=>true});
-   return {count:(await storage.listProjects()).length,id:application.project.id,basis:application.project.sections[0].msiSeries.MSI_A.archiveProvenance.basis};
+   const archive=exported,zip=await JSZip.loadAsync(archive,{checkCRC32:true});
+   if(!zip.file('README_FOR_AI.md')||!zip.file('Documentation/FILE_INDEX.json'))throw new Error('Export ZIP is missing its AI guide');
+   const index=JSON.parse(await zip.file('Documentation/FILE_INDEX.json').async('string'));
+   const guide={manifestPath:index.manifestPath,manifestExists:!!zip.file(index.manifestPath),
+    indexedPaths:index.files.map(file=>file.path).sort(),actualPaths:Object.keys(zip.files).filter(name=>!zip.files[name].dir).sort()};
+   window.DESI_OFFLINE=true;await importZipFile(archive,{review:()=>true});
+   return {count:(await storage.listProjects()).length,id:application.project.id,basis:application.project.sections[0].msiSeries.MSI_A.archiveProvenance.basis,guide};
   });
   assert.equal(roundtrip.count,2);assert.notEqual(roundtrip.id,imported.id);assert.equal(roundtrip.basis,'legacy-v1-file');
+  assert.equal(roundtrip.guide.manifestPath,'Legacy browser.json');assert.equal(roundtrip.guide.manifestExists,true);
+  assert.deepEqual(roundtrip.guide.indexedPaths,roundtrip.guide.actualPaths,'normal export guide lists every actual ZIP file exactly once');
   const failed=await a.evaluate(async()=>{
    exported=null;alerts.length=0;application.project.sections[0].images.HE.blobId='unavailable';await exportProjectAsZip();
    return {download:!!exported,error:alerts[0],jobs:(await readStore('archive_jobs')).length,pins:(await readStore('blob_pins')).length};

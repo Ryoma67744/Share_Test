@@ -6,6 +6,23 @@ Export ZIP captures the registered images, numeric sources, ROI photographs, and
 
 Import ZIP validates file references, sections, and ROI relationships before storing data. The review shows provenance counts. Recovery creates an independent project; it does not overwrite an existing project. Cancel stops at the next checkpoint. Failed or cancelled recovery cleans up only the temporary files created by that recovery operation.
 
+## Archive inventory and AI reading guide
+
+Both ordinary Export ZIP and each project ZIP downloaded from a shared collection automatically include two UTF-8 text files:
+
+| File | Contents |
+|---|---|
+| `README_FOR_AI.md` | A Japanese starting guide with the actual file inventory, section relationships, locations of CSV/MRM/source/image/ROI information, and task-specific reading directions. |
+| `Documentation/FILE_INDEX.json` | A machine-readable index generated from the same information, with exact archive paths and relationships between sections, layers, CSV columns, and source files. |
+
+The guide uses the completed export metadata and the files actually bundled. The project manifest remains `<project name>.json` at the archive root. The supplementary index lives in its own directory to avoid project-name collisions. Older archives without a guide remain importable.
+
+Ordinary numeric CSVs retain registered source values without applying Otsu or other display processing during export. This does not establish upstream preprocessing, unrecorded units, or molecular identity. Follow the guide to `compoundMeta` and source files rather than identifying MRM transitions from a column name alone. Consult the matching `.source-cells.json` for original cell states and the distinction between blanks and zero. The CSV ROI field contains the first matching resolved ROI name; a blank alone does not identify background or normal tissue.
+
+Parquet layers retain their source file and selectors without numeric CSV conversion. Shared-collection project archives also retain saved originals and settings without generating numeric CSVs or aligned PNGs. To generate those derivatives, import the project and use Export ZIP. The outer collection's `README.txt` identifies the project archives included in that part and directs readers to their guides.
+
+The inventory describes data without duplicating or correcting measurements or upgrading unknown provenance. It does not reread large RAW files or per-cell arrays; guide size follows the number of registered files and layers rather than the number of numeric rows.
+
 ## v3 ZIP archives with corrected alignment
 
 Projects containing the corrected HE/IF–MSI rendering contract use `desi_data_share_v3`. Images, numeric sources, and ROIs retain the v2 layout. Alignment keeps its original matrix and coordinate frame; a general affine transform is not replaced with a uniform scale and rotation. Import validates the rendering contract, contract version, coordinate frame, and matrix before writing originals or a project. Unknown contracts and invalid matrices stop recovery.
