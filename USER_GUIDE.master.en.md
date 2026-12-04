@@ -861,6 +861,17 @@ An **admin-only page** for managing compounds, transitions and usage history in 
 - Select rows in the viewer's Method (MRM) table and click **"選択を管理へ登録"** to register them into this library straight from measurement results (with tags / role / sample types).
 - Export selected transitions to a **`.exp`** file (substituted into a Waters template).
 
+#### Find measured projects by MRM conditions
+
+**`📁 Measured projects`** compares the registered **Precursor / Fragment (Product) / CE / CV** against numerical metadata saved with measured project layers. Compound names and Memo are not matching criteria, so name variants do not prevent a match. All four values must match exactly; no rounding or tolerance is applied.
+
+- **Compound header button:** search all registered MRM conditions and show which conditions matched each project.
+- **Individual MRM row button:** search only that row. Conditions with the same mass pair but different CE/CV remain distinct.
+- **Matching projects:** the four values and recorded polarity agree. Missing or unrecognised polarity appears separately under **Polarity unconfirmed**; known opposite polarity is excluded.
+- Registered conditions missing any of the four values are skipped with a count. Measured layers with missing or invalid numerical metadata are also excluded.
+
+The result establishes a **measurement-condition match**, not compound identity: different compounds can share MRM conditions. This search is independent of manually recorded usage history. Offline mode searches projects saved on this computer.
+
 ### 19-2. The two shelves — validated library / used-before archive
 
 The list is split into **two independent shelves**, selected by the tabs at the top of the screen. Only one is on screen at a time, so they never get mixed together.

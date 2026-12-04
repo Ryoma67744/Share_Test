@@ -91,6 +91,136 @@ function uiT(source, params) { const api=globalThis.AppI18n; if(typeof params===
         const u = usage(doc, Object.assign({}, a, { _transition_id: t.id, _source: 'from-result' }));
         return { ok: true, name: c.name, compound_id: c.id, transition_id: t.id, usage_id: u.id };
     }
+    // Match decimal values exactly, including exponent strings, without the
+    // Number() rounding that would equate "76.1000000000000001" with 76.1.
+    // The bounds mirror PostgreSQL's unconstrained numeric representation.
+    function mrmNumberKey(value) {
+        if (typeof value !== 'string' && (typeof value !== 'number' || !Number.isFinite(value))) return null;
+        const match = String(value).trim().match(/^([+-]?)([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE]([+-]?[0-9]+))?$/);
+        if (!match) return null;
+        const parts = match[2].split('.'), fraction = parts[1] || '', exponent = Number(match[3] || 0);
+        if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 1073741823 || fraction.length - exponent > 16383) return null;
+        let digits = (parts[0] + fraction).replace(/^0+/, '');
+        if (!digits) return '0';
+        let power = exponent - fraction.length;
+        if (digits.length + power > 131072) return null;
+        const trimmed = digits.replace(/0+$/, '');
+        power += digits.length - trimmed.length; digits = trimmed;
+        return (match[1] === '-' ? '-' : '') + digits + 'e' + power;
+    }
+    function mrmTupleKey(meta) {
+        const values = ['precursor', 'product', 'ce', 'cv'].map(key => mrmNumberKey(meta && meta[key]));
+        return values.some(value => value === null) ? null : values.join('|');
+    }
+    function mrmPolarity(value) {
+        const text = typeof value === 'string' ? value.trim().toLowerCase() : '';
+        return ['+', 'pos', 'positive'].includes(text) ? '+' : ['-', 'neg', 'negative'].includes(text) ? '-' : null;
+    }
+    function mrmLookupError(message) { return Object.assign(new Error(message), { code: '22023' }); }
+    function isObject(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+    function visitLocalProjects(visit) {
+        // ProjectStorage is private to the manager/viewer pages. Read their
+        // existing projects store directly, at its current schema version.
+        // No upgrade, project activation, blob read or usage backfill is needed.
+        return new Promise((resolve, reject) => {
+            if (!root.indexedDB) { reject(new Error('Local project storage is unavailable')); return; }
+            let db, settled = false, absent = false;
+            const finish = error => {
+                if (settled) return;
+                settled = true;
+                if (db) db.close();
+                if (error) reject(error); else resolve();
+            };
+            let request;
+            try { request = root.indexedDB.open('desi-projects'); }
+            catch (error) { finish(error); return; }
+            request.onupgradeneeded = () => {
+                // Opening an absent DB must not create one as a side effect.
+                absent = true; request.transaction.abort();
+            };
+            request.onblocked = () => finish(new Error('Local project storage is blocked by another tab'));
+            request.onerror = () => finish(absent ? null : request.error || new Error('Unable to open local project storage'));
+            request.onsuccess = () => {
+                db = request.result;
+                if (settled) { db.close(); return; }
+                db.onversionchange = () => db.close();
+                try {
+                    const tx = db.transaction('projects', 'readonly');
+                    tx.oncomplete = () => finish();
+                    tx.onabort = () => finish(tx.error || new Error('Local project lookup was aborted'));
+                    tx.onerror = () => finish(tx.error || new Error('Unable to read local projects'));
+                    const cursorRequest = tx.objectStore('projects').openCursor();
+                    cursorRequest.onerror = () => finish(cursorRequest.error || new Error('Unable to read local projects'));
+                    cursorRequest.onsuccess = () => {
+                        try {
+                            const cursor = cursorRequest.result;
+                            if (cursor) { visit(cursor.value); cursor.continue(); }
+                        } catch (error) {
+                            finish(error);
+                            try { tx.abort(); } catch (_) {}
+                        }
+                    };
+                } catch (error) { finish(error); }
+            };
+        });
+    }
+    async function searchProjectsByMrm(doc, a) {
+        const c = doc.compounds.find(compound => compound.id === a._compound_id);
+        if (!c) throw mrmLookupError('MRM compound not found');
+        if (a._transition_id != null && !c.transitions.some(t => t.id === a._transition_id)) {
+            throw mrmLookupError('MRM transition does not belong to the requested compound');
+        }
+        const response = { query_status: 'incomplete', queried_transition_ids: [], incomplete_transition_ids: [],
+            skipped_measured_layers: 0, projects: [], unconfirmed_projects: [] };
+        const targets = new Map(), polarity = mrmPolarity(c.polarity);
+        for (const t of c.transitions.filter(t => a._transition_id == null || t.id === a._transition_id)) {
+            const key = mrmTupleKey(t);
+            if (key === null) response.incomplete_transition_ids.push(t.id);
+            else {
+                response.queried_transition_ids.push(t.id);
+                if (!targets.has(key)) targets.set(key, []);
+                targets.get(key).push(t.id);
+            }
+        }
+        response.queried_transition_ids.sort(); response.incomplete_transition_ids.sort();
+        if (response.queried_transition_ids.length) response.query_status = response.incomplete_transition_ids.length ? 'partial' : 'complete';
+        // Local records stay private even when they retain old cloud shareInfo.
+        if (a._include_private === false) return response;
+        await visitLocalProjects(project => {
+            if (!isObject(project) || typeof project.id !== 'string' || !project.id || !Array.isArray(project.sections)) return;
+            const confirmed = new Map(), unconfirmed = new Map();
+            for (const section of project.sections) {
+                if (!isObject(section) || !isObject(section.msiSeries)) continue;
+                for (const [layer, entry] of Object.entries(section.msiSeries)) {
+                    if (!layer.startsWith('MSI_')) continue;
+                    const meta = isObject(entry) && isObject(entry.compoundMeta) ? entry.compoundMeta : {};
+                    const key = mrmTupleKey(meta);
+                    if (key === null) { response.skipped_measured_layers++; continue; }
+                    const ids = targets.get(key); if (!ids) continue;
+                    const measuredPolarity = mrmPolarity(meta.polarity);
+                    if (polarity && measuredPolarity && polarity !== measuredPolarity) continue;
+                    const evidence = polarity && measuredPolarity ? confirmed : unconfirmed;
+                    const name = [meta.name, meta.base].find(value => typeof value === 'string' && value.trim());
+                    const label = name ? name.trim() : layer.slice(4) || layer;
+                    for (const id of ids) {
+                        if (!evidence.has(id)) evidence.set(id, new Set());
+                        evidence.get(id).add(label);
+                    }
+                }
+            }
+            // A known match resolves uncertainty only for that same condition.
+            for (const id of confirmed.keys()) unconfirmed.delete(id);
+            for (const [evidence, destination] of [[confirmed, response.projects], [unconfirmed, response.unconfirmed_projects]]) {
+                if (!evidence.size) continue;
+                destination.push({ slug: project.id, display_name: typeof project.displayName === 'string' && project.displayName ? project.displayName : '(untitled)',
+                    is_public: false, compounds: [...new Set([...evidence.values()].flatMap(names => [...names]))].sort(),
+                    matched_transition_ids: [...evidence.keys()].sort() });
+            }
+        });
+        const order = (a, b) => a.display_name < b.display_name ? -1 : a.display_name > b.display_name ? 1 : a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0;
+        response.projects.sort(order); response.unconfirmed_projects.sort(order);
+        return response;
+    }
     function dispatch(doc, name, a) {
         switch (name) {
         case 'verify_master_pw': return true;
@@ -153,6 +283,7 @@ function uiT(source, params) { const api=globalThis.AppI18n; if(typeof params===
     }
     const reads = new Set(['verify_master_pw', 'list_mrm_library', 'get_exp_template', 'list_mrm_sets', 'search_projects_by_compound_master']);
     async function rpc(name, args) {
+        if (name === 'search_projects_by_mrm_master') return searchProjectsByMrm(read(), args || {});
         const operation = () => { const doc = read(); const result = dispatch(doc, name, args || {}); if (!reads.has(name)) save(doc); return result === undefined ? null : copy(result); };
         if (root.navigator && root.navigator.locks) return root.navigator.locks.request(KEY, operation);
         return operation();

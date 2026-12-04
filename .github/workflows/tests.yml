@@ -119,6 +119,8 @@ jobs:
         run: node tests/manager_mrm_online_i18n_browser_regression.cjs
       - name: MRM bulk Memo input and persistence
         run: node tests/mrm_bulk_memo_browser_regression.cjs
+      - name: MRM condition project lookup and row scopes
+        run: node tests/mrm_project_lookup_browser_regression.cjs
       - name: Local persistence and recovery across browser tabs
         run: node tests/project_store_safety_browser_regression.cjs
       - name: Atomic shared-version replacement and preserved local copies

@@ -2,7 +2,8 @@
 -- Reverse lookup: molecule/compound name -> projects that measured it.
 -- ---------------------------------------------------------------------------
 -- Powers the AI connector question "which projects measured Acetylcholine?"
--- AND the MRM管理 UI "📁 測定PJ" popover (which projects used this MRM?).
+-- and older name-search clients. The current MRM管理 "📁 測定PJ" UI uses
+-- project_mrm_search.sql to compare numerical MRM conditions instead.
 --
 -- The measured compound list is ALREADY persisted per section, on every
 -- publish, inside `sections.storage_paths -> 'msiSeries' -> <key> ->
@@ -14,7 +15,7 @@
 --   * search_projects_by_compound(_read_pw, ...)   — read-only MRM password,
 --     used by the connector (which holds that secret).
 --   * search_projects_by_compound_master(_master_pw, ...) — master password,
---     used by mrm.html (the browser holds only ANON_KEY + the master pw the
+--     retained for older mrm.html clients (ANON_KEY + the master pw the
 --     user types; it does NOT have the read-only secret). A master user can
 --     already see every project, so returning private ones here is fine.
 -- Both expose ONLY slug / display_name / is_public / matched compound names —

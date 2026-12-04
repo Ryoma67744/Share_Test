@@ -89,17 +89,22 @@
   .usage-list { margin:4px 0 0; padding-left:0; list-style:none; font-size:11px; color:#475569; }
   .usage-list li { padding:1px 0; }
   .usage-list a { color:#2563eb; text-decoration:underline; cursor:pointer; }
-  /* Floating popover: projects that measured a given compound (📁 測定PJ). */
-  .proj-popover { position:absolute; z-index:1000; min-width:200px; max-width:340px; max-height:280px; overflow:auto;
+  /* Floating popover: projects with matching MRM conditions (📁 測定PJ). */
+  .proj-popover { position:absolute; z-index:1000; min-width:200px; max-width:min(420px, calc(100vw - 16px)); max-height:min(440px, calc(100vh - 16px)); overflow:auto;
                   background:#fff; border:1px solid #cbd5e1; border-radius:6px; box-shadow:0 6px 20px rgba(0,0,0,0.15);
                   padding:8px 10px; font-size:12px; }
   .proj-popover .pp-head { font-weight:600; font-size:11px; color:#334155; margin-bottom:6px; }
   .proj-popover .pp-body { color:#475569; }
   .proj-popover .pp-body.err { color:#b91c1c; }
   .proj-popover .pp-muted { color:#94a3b8; }
+  .proj-popover .pp-scope, .proj-popover .pp-condition { color:#475569; font-size:11px; overflow-wrap:anywhere; }
+  .proj-popover .pp-note { margin:6px 0; color:#64748b; font-size:11px; }
+  .proj-popover .pp-section { margin-top:10px; }
+  .proj-popover .pp-section h3 { margin:0 0 4px; font-size:12px; font-weight:600; color:#334155; }
   .proj-popover .pp-list { list-style:none; margin:0; padding:0; }
-  .proj-popover .pp-list li { padding:2px 0; border-top:1px solid #f1f5f9; display:flex; align-items:center; gap:6px; }
+  .proj-popover .pp-list li { padding:5px 0; border-top:1px solid #f1f5f9; }
   .proj-popover .pp-list li:first-child { border-top:none; }
+  .proj-popover .pp-project-head { display:flex; align-items:center; gap:6px; }
   .proj-popover .pp-link { flex:1; color:#2563eb; text-decoration:underline; cursor:pointer; }
   .proj-popover .pp-badge { font-size:10px; padding:0 5px; border-radius:8px; white-space:nowrap; }
   .proj-popover .pp-badge.pub { background:#dcfce7; color:#166534; }
@@ -303,6 +308,12 @@ const SupabaseClient = (() => {
         searchProjectsByCompound(pw, query, includePrivate) {
             return rpc('search_projects_by_compound_master', {
                 _master_pw: pw, _query: query, _include_private: includePrivate !== false,
+            });
+        },
+        searchProjectsByMrm(pw, compoundId, transitionId) {
+            return rpc('search_projects_by_mrm_master', {
+                _master_pw: pw, _compound_id: compoundId,
+                _transition_id: transitionId || null, _include_private: true,
             });
         },
         // Reconciliation: measured-in-projects compounds + register/ignore.
@@ -520,6 +531,8 @@ function findTransition(tid) {
 }
 
 async function loadLibrary() {
+    _projCache.clear();
+    hideProjPopover();
     const host = document.getElementById('lib');
     if (!SupabaseClient.libraryAvailable()) {
         if (window.DESI_OFFLINE === true) {
@@ -588,6 +601,7 @@ function transitionsHtml(c) {
             + '<td class="l">' + (tr.role === '定量' || tr.role === '確認' ? uiH(tr.role, undefined, 'mrm-role') : safe(tr.role || '')) + ' ' + star + '</td>'
             + '<td class="l">' + intensityNote + '</td>'
             + '<td class="l transition-actions"><div class="transition-action-buttons">'
+            +   '<button class="btn mini" data-action="show-projects" data-cid="' + safe(c.id) + '" data-tid="' + safe(tr.id) + '" title="' + safe(uiT('このMRM条件に一致するプロジェクトを表示')) + '" data-i18n-title="このMRM条件に一致するプロジェクトを表示">' + uiH('📁 測定PJ') + '</button> '
             +   '<button class="btn mini" data-action="add-usage" data-tid="' + safe(tr.id) + "\" title=\"使用履歴を手動追加\" data-i18n-title=\"使用履歴を手動追加\"><span data-i18n=\"+履歴\">+履歴</span></button> "
             +   '<button class="btn mini" data-action="edit-transition" data-tid="' + safe(tr.id) + "\"><span data-i18n=\"編集\">編集</span></button> "
             +   '<button class="btn mini danger" data-action="del-transition" data-tid="' + safe(tr.id) + "\"><span data-i18n=\"削除\">削除</span></button>"
@@ -751,7 +765,7 @@ function compoundActions(c) {
         + ' title="' + safe(uiT(toArchive ? '使用実績アーカイブへ移す (検証済みライブラリから外す)' : '検証済みライブラリへ移す (そのまま使えるMRMとして扱う)')) + '" data-i18n-title="' + safe(toArchive ? '使用実績アーカイブへ移す (検証済みライブラリから外す)' : '検証済みライブラリへ移す (そのまま使えるMRMとして扱う)') + '">'
         + (toArchive ? uiH("→ アーカイブ") : uiH("↑ 本登録へ昇格")) + '</button> ';
     return ''
-        + '<button class="btn mini" data-action="show-projects" data-cname="' + safe(c.name) + "\" title=\"この化合物を測定したプロジェクトを表示\" data-i18n-title=\"この化合物を測定したプロジェクトを表示\"><span data-i18n=\"📁 測定PJ\">📁 測定PJ</span></button> "
+        + '<button class="btn mini" data-action="show-projects" data-cid="' + safe(c.id) + '" title="' + safe(uiT('この化合物のMRM条件に一致するプロジェクトを表示')) + '" data-i18n-title="この化合物のMRM条件に一致するプロジェクトを表示">' + uiH('📁 測定PJ') + '</button> '
         + moveBtn
         + '<button class="btn mini" data-action="add-transition" data-id="' + safe(c.id) + "\"><span data-i18n=\"+ トランジション\">+ トランジション</span></button> "
         + '<button class="btn mini" data-action="edit-compound" data-id="' + safe(c.id) + "\"><span data-i18n=\"編集\">編集</span></button> "
@@ -825,6 +839,7 @@ function unitHtml(u) {
 }
 
 function renderLibrary() {
+    hideProjPopover();
     renderShelfTabs();
     renderFilterBar();
     renderSelectedPanel();
@@ -1107,13 +1122,12 @@ function openUsageLink(slug) {
     location.href = 'viewer/index.html#share=' + encodeURIComponent(slug);
 }
 
-// --- 📁 測定PJ: compound -> projects that measured it (auto reverse-lookup) -
-// A single reusable floating popover, filled lazily on click via the
-// master-pw reverse-lookup RPC (search_projects_by_compound_master). Results
-// are cached per compound name so re-opening never re-queries. Text only — no
-// navigation.
-const _projCache = new Map();   // compound name -> array of project rows
+// --- 📁 測定PJ: exact numerical MRM conditions -> measured projects ---------
+// Names are display context only. Each compound/transition scope has its own
+// cached result; reloading the library invalidates both results and requests.
+const _projCache = new Map();   // compound id + optional transition id -> result
 let _projPopover = null;
+let _projRequest = 0;
 
 function _ensureProjPopover() {
     if (_projPopover) return _projPopover;
@@ -1138,10 +1152,17 @@ function _ensureProjPopover() {
         hideProjPopover();
     });
     document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') hideProjPopover(); });
-    window.addEventListener('scroll', () => hideProjPopover(), true);
+    window.addEventListener('scroll', (ev) => {
+        if (!_projPopover || _projPopover.style.display === 'none') return;
+        if (ev.target && _projPopover.contains(ev.target)) return;
+        hideProjPopover();
+    }, true);
     return _projPopover;
 }
-function hideProjPopover() { if (_projPopover) _projPopover.style.display = 'none'; }
+function hideProjPopover() {
+    ++_projRequest;
+    if (_projPopover) _projPopover.style.display = 'none';
+}
 function _positionProjPopover(anchorEl) {
     const r = anchorEl.getBoundingClientRect();
     const pop = _projPopover;
@@ -1153,49 +1174,109 @@ function _positionProjPopover(anchorEl) {
     if (pr.right > window.innerWidth - 8) {
         pop.style.left = Math.max(8, window.innerWidth - 8 - pr.width) + window.scrollX + 'px';
     }
+    if (pr.bottom > window.innerHeight - 8) {
+        pop.style.top = Math.max(8, r.top - pr.height - 4) + window.scrollY + 'px';
+    }
 }
-function _renderProjPopover(anchorEl, name, state) {
+function _projectConditionHtml(tr, compound) {
+    return '<div class="pp-condition" data-matched-tid="' + safe(tr.id) + '">'
+        + safe(fmtNum(tr.precursor)) + ' → ' + safe(fmtNum(tr.product))
+        + ' / CE ' + safe(fmtNum(tr.ce)) + ' / CV ' + safe(fmtNum(tr.cv))
+        + ' / ' + uiH('極性') + ' ' + (compound.polarity ? safe(compound.polarity) : uiH('未確認')) + '</div>';
+}
+function _projectRowsHtml(rows, scope) {
+    return '<ul class="pp-list">' + rows.map(p => {
+        const label = safe(p.display_name || p.slug || '');
+        const link = p.slug
+            ? '<a class="pp-link" data-slug="' + safe(p.slug) + '" title="' + safe(uiT('このプロジェクトを開く')) + '" data-i18n-title="このプロジェクトを開く">' + label + ' ↗</a>'
+            : '<span class="pp-link">' + label + '</span>';
+        const badge = '<span class="pp-badge ' + (p.is_public ? 'pub' : 'prv') + '">'
+            + (window.DESI_OFFLINE === true ? uiH('ローカル') : (p.is_public ? uiH('公開') : uiH('非公開'))) + '</span>';
+        const ids = new Set(p.matched_transition_ids || []);
+        const conditions = scope.transitions.filter(tr => ids.has(tr.id)).map(tr => _projectConditionHtml(tr, scope.compound)).join('');
+        const measuredNames = Array.isArray(p.compounds) && p.compounds.length
+            ? '<div class="pp-note">' + uiH('測定側の名称: {0}', [p.compounds.join('、')]) + '</div>' : '';
+        return '<li><div class="pp-project-head">' + link + badge + '</div>' + conditions + measuredNames + '</li>';
+    }).join('') + '</ul>';
+}
+function _renderProjPopover(anchorEl, scope, state) {
     const pop = _ensureProjPopover();
-    let inner = '<div class="pp-head">' + safe(name) + " <span data-i18n=\"を測定したプロジェクト\">を測定したプロジェクト</span></div>";
+    let inner = '<div class="pp-head">' + safe(scope.compound.name) + '</div>'
+        + '<div class="pp-scope">' + uiH(scope.transitionId ? 'このMRM条件' : 'この化合物の全MRM条件') + '</div>';
+    if (scope.transitionId) inner += _projectConditionHtml(scope.transitions[0], scope.compound);
+    inner += '<p class="pp-note">' + uiH('Precursor・Fragment・CE・CVの完全一致で検索します。化合物名とMemoは検索に使いません。') + '</p>';
     if (state === 'loading') {
-        inner += "<div class=\"pp-body pp-muted\"><span data-i18n=\"検索中…\">検索中…</span></div>";
+        inner += '<div class="pp-body pp-muted">' + uiH('検索中…') + '</div>';
     } else if (state && state.error) {
-        inner += "<div class=\"pp-body err\"><span data-i18n=\"検索に失敗しました\">検索に失敗しました</span></div>";
+        inner += '<div class="pp-body err">' + uiH('検索に失敗しました') + '</div>';
     } else {
-        const rows = (state && state.rows) || [];
-        if (!rows.length) {
-            inner += "<div class=\"pp-body pp-muted\"><span data-i18n=\"測定プロジェクトなし\">測定プロジェクトなし</span></div>";
+        const result = state.result;
+        const searched = result.queried_transition_ids.length;
+        const incomplete = result.incomplete_transition_ids.length;
+        if (result.query_status === 'incomplete') {
+            inner += '<div class="pp-body">' + uiH(scope.transitions.length
+                ? 'Precursor・Fragment・CE・CVの4項目を登録すると検索できます。'
+                : 'MRM条件が未登録です。トランジションを登録すると検索できます。') + '</div>';
         } else {
-            inner += '<ul class="pp-list">' + rows.map(p => {
-                const label = safe(p.display_name || p.slug || '');
-                const name = p.slug
-                    ? '<a class="pp-link" data-slug="' + safe(p.slug) + "\" title=\"このプロジェクトを開く\" data-i18n-title=\"このプロジェクトを開く\">" + label + ' ↗</a>'
-                    : '<span>' + label + '</span>';
-                const badge = '<span class="pp-badge ' + (p.is_public ? 'pub' : 'prv') + '">'
-                    + (window.DESI_OFFLINE === true ? uiH("ローカル") : (p.is_public ? uiH("公開") : uiH("非公開"))) + '</span>';
-                return '<li>' + name + badge + '</li>';
-            }).join('') + '</ul>';
+            inner += '<p class="pp-note">' + (result.query_status === 'partial'
+                ? uiH('{0} 条件を検索しました。数値が不足する {1} 条件は対象外です。', [searched, incomplete])
+                : uiH('検索したMRM条件: {0} 件', [searched])) + '</p>';
+            inner += '<section class="pp-section" data-project-match="confirmed"><h3>' + uiH('一致したPJ') + '</h3>'
+                + '<p class="pp-note">' + uiH('MRMの数値と極性が一致したプロジェクトです。') + '</p>'
+                + (result.projects.length ? _projectRowsHtml(result.projects, scope)
+                    : '<div class="pp-body pp-muted">' + uiH('一致するPJはありません。') + '</div>') + '</section>';
+            if (result.unconfirmed_projects.length) {
+                inner += '<section class="pp-section" data-project-match="unconfirmed"><h3>' + uiH('極性未確認') + '</h3>'
+                    + '<p class="pp-note">' + uiH('MRMの数値は一致していますが、登録条件または測定側の極性が不明です。') + '</p>'
+                    + _projectRowsHtml(result.unconfirmed_projects, scope) + '</section>';
+            }
+        }
+        if (result.skipped_measured_layers > 0) {
+            inner += '<p class="pp-note">' + uiH('4項目の数値を確認できない測定レイヤー {0} 件は照合していません。', [result.skipped_measured_layers]) + '</p>';
         }
     }
+    inner += '<p class="pp-note">' + uiH('MRM条件の一致は化合物の同定を保証しません。') + '</p>';
+    pop.setAttribute('aria-busy', state === 'loading' ? 'true' : 'false');
     pop.innerHTML = inner;
+    pop.scrollTop = 0;
     _positionProjPopover(anchorEl);
 }
 async function showCompoundProjects(anchorEl) {
-    const name = anchorEl.getAttribute('data-cname') || '';
-    if (!name) return;
-    _ensureProjPopover();
-    if (_projCache.has(name)) { _renderProjPopover(anchorEl, name, { rows: _projCache.get(name) }); return; }
-    _renderProjPopover(anchorEl, name, 'loading');
+    const compound = findCompound(anchorEl.getAttribute('data-cid'));
+    const transitionId = anchorEl.getAttribute('data-tid') || null;
+    if (!compound) return;
+    const transitions = (compound.transitions || []).filter(tr => !transitionId || tr.id === transitionId);
+    if (transitionId && !transitions.length) return;
+    const scope = { compound, transitionId, transitions };
+    const key = compound.id + ':' + (transitionId || '*');
+    // Keep the old result hidden while authenticating. Modal clicks and focus
+    // scrolling must not be interpreted as dismissing the pending lookup.
+    hideProjPopover();
+    const request = _projRequest;
+    const active = () => request === _projRequest && anchorEl.isConnected;
     let pw = _readCachedMasterPw();
-    if (!pw) { const ok = await openMasterUnlockModal(); if (!ok) { hideProjPopover(); return; } pw = _readCachedMasterPw(); }
+    if (!pw) {
+        const ok = await openMasterUnlockModal();
+        if (!active()) return;
+        if (!ok) { hideProjPopover(); return; }
+        pw = _readCachedMasterPw();
+    }
+    if (_projCache.has(key)) { _renderProjPopover(anchorEl, scope, { result: _projCache.get(key) }); return; }
+    _renderProjPopover(anchorEl, scope, 'loading');
     try {
-        const rows = await SupabaseClient.searchProjectsByCompound(pw, name, true);
-        const arr = Array.isArray(rows) ? rows : [];
-        _projCache.set(name, arr);
-        _renderProjPopover(anchorEl, name, { rows: arr });
+        const result = await SupabaseClient.searchProjectsByMrm(pw, compound.id, transitionId);
+        if (!active()) return;
+        if (!result || !['complete', 'partial', 'incomplete'].includes(result.query_status)
+            || !Array.isArray(result.queried_transition_ids) || !Array.isArray(result.incomplete_transition_ids)
+            || !Array.isArray(result.projects) || !Array.isArray(result.unconfirmed_projects)) {
+            throw new Error('invalid_mrm_project_lookup_response');
+        }
+        _renderProjPopover(anchorEl, scope, { result });
+        _projCache.set(key, result);
     } catch (e) {
-        console.warn('searchProjectsByCompound failed', e);
-        _renderProjPopover(anchorEl, name, { error: true });
+        if (!active()) return;
+        console.warn('searchProjectsByMrm failed', e);
+        _renderProjPopover(anchorEl, scope, { error: true });
     }
 }
 
@@ -2698,6 +2779,8 @@ function expEditorServices() {
         library,
         getLibrary: () => library,
         refreshLibrary: async () => {
+            _projCache.clear();
+            hideProjPopover();
             library = (await SupabaseClient.listMrmLibrary(requirePassword())) || [];
             renderLibrary();
             return library;
