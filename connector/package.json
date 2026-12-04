@@ -11,7 +11,9 @@
     "start": "node src/server.js",
     "serve": "node src/http.js",
     "selftest": "node src/selftest.js",
-    "parquet-info": "node src/parquetinfo.js"
+    "parquet-info": "node src/parquetinfo.js",
+    "serve:mcp": "node src/mcp-http.js",
+    "test:mcp": "node --test src/mcp-http.test.js"
   },
   "engines": {
     "node": ">=18"
