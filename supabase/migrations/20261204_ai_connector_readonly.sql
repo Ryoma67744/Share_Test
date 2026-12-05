@@ -28,13 +28,17 @@ end $$;
 revoke all on function public._ai_connector_allowed(text) from public, anon, authenticated;
 
 create or replace function public.ai_connector_projects_ro(_read_pw text)
-returns jsonb language sql stable security definer
-set search_path=pg_catalog, public, extensions as $$
-  select coalesce(jsonb_agg(jsonb_build_object('id',p.id,'slug',p.slug,
+returns jsonb language plpgsql stable security definer
+set search_path=pg_catalog, public, extensions as $
+declare allowed text[];
+begin
+  -- Authenticate even when the project table is empty.
+  allowed:=public._ai_connector_allowed(_read_pw);
+  return (select coalesce(jsonb_agg(jsonb_build_object('id',p.id,'slug',p.slug,
     'display_name',p.display_name,'is_public',p.is_public,'updated_at',p.updated_at)
     order by p.updated_at desc,p.slug),'[]'::jsonb)
-  from public.projects p where p.is_public and p.slug=any(public._ai_connector_allowed(_read_pw));
-$$;
+  from public.projects p where p.is_public and p.slug=any(allowed));
+end $;
 
 create or replace function public.ai_connector_project_ro(_read_pw text,_slug text)
 returns jsonb language plpgsql stable security definer
