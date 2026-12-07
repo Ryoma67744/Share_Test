@@ -65,5 +65,16 @@
             dirty:!!(project.__publishPending||local.pendingPublish),
             same:known&&revision===local.serverRevision&&added.length===0&&removed.length===0};
     }
-    return {assertActive,withDeadline,fetchBlob,compare};
+    // Only a known clean baseline can be automatically replaced.
+    function autoDecision(project,state) {
+        const info=project?.shareInfo;
+        if(!info?.slug || !Number.isSafeInteger(info.serverRevision) || info.serverRevision<0 ||
+           project.__publishPending || project.pendingPublish || info.pendingPublish ||
+           project.__importFailures || info.alignmentRepairReview) return 'blocked';
+        if(!state || state.exists!==true || !Number.isSafeInteger(state.server_revision) ||
+           state.server_revision<0) return 'unknown';
+        if(state.server_revision<info.serverRevision)return 'older';
+        return state.server_revision===info.serverRevision?'current':'newer';
+    }
+    return {assertActive,withDeadline,fetchBlob,compare,autoDecision};
 });

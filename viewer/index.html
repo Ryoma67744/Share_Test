@@ -23998,7 +23998,7 @@ const SupabaseClient = (() => {
         alignmentContractCapabilities() { return rpc('alignment_contract_capabilities_v2', {}); },
         spatialGroupCapabilities() { return rpc('spatial_group_capabilities_v1', {}); },
         convertRoisToSpatialGroup(token, updates) { return rpc('convert_rois_to_spatial_group_v1', {p_token:token,p_updates:updates}); },
-        getPublishStateV2(masterPw,slug,requestId) { return rpc('get_publish_state_v2',{_master_pw:masterPw,_slug:slug,_request_id:requestId||null}); },
+        getPublishStateV2(masterPw,slug,requestId,options) { return rpc('get_publish_state_v2',{_master_pw:masterPw,_slug:slug,_request_id:requestId||null},options); },
         requestPublishSessionV2(masterPw,job) { return rpc('request_publish_session_v2',{_master_pw:masterPw,_slug:job.slug,
             _request_id:job.jobId,_expected_revision:job.baseServerRevision,_create_only:job.create}); },
         // Master multi-project listing -------------------------
@@ -26219,7 +26219,7 @@ const App = {
     //   (share_locks.sql)。つまり admin pw を入れずに公開したプロジェクトには
     //   正解のパスワードが存在せず、**どの PC からも永久に取り込めなかった**
     //   (何を入れても unlock_project が 28P01 を返し、一覧へ戻るだけ)。
-    async refreshFromShare({reviewOnly = false} = {}) {
+    async refreshFromShare({reviewOnly = false, automatic = false} = {}) {
         const project=this.project,slug=project?.shareInfo?.slug;
         if(this.offline||this.shareMode||!project||project.__share)return;
         if (reviewOnly && !slug) {
@@ -26229,9 +26229,10 @@ const App = {
         }
         if(!slug){showToast((globalThis.AppI18n ? AppI18n.t("このプロジェクトはこのPCのみです。Publish to share で公開すると別PCから取得できます。") : 'このプロジェクトはこのPCのみです。Publish to share で公開すると別PCから取得できます。'),8000);return;}
         if(this._shareRefreshOperation)return;
+        if(automatic && !this._canAutoPull(project))return;
         const ctx=_publishContext(project,slug);
         if(ctx.inflight){showToast((globalThis.AppI18n ? AppI18n.t("公開処理が終わってから、共有の最新版を確認してください。") : '公開処理が終わってから、共有の最新版を確認してください。'),6000);return;}
-        const operation={project,abort:new AbortController()};this._shareRefreshOperation=operation;
+        const operation={project,abort:new AbortController(),automatic};this._shareRefreshOperation=operation;
         const autoWasScheduled = !!ctx.timer || !!(this._publishDirty && (this.saveTimer || this._saveInflight));
         ctx.refreshing=true;if(ctx.timer){clearTimeout(ctx.timer);ctx.timer=0;}
         const button=document.getElementById(reviewOnly ? 'btn-publish-changes' : 'btn-refresh-share');
@@ -26248,6 +26249,7 @@ const App = {
         let capturedEpoch,capturedRevision;
         const assertCurrent=()=>{
             ShareRefresh.assertActive(signal);
+            if(automatic && (this.drawing?.mode || this._publishDirty || project.__publishPending || project.shareInfo?.pendingPublish || document.querySelector('#modal-host .modal-backdrop') || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName||'') || document.activeElement?.isContentEditable))throw Object.assign(new Error('Automatic refresh deferred: active edit'),{code:'AUTO_REFRESH_DEFERRED'});
             if(this.project!==project||project.shareInfo?.slug!==slug
                 ||(project.publishEditEpoch||0)!==capturedEpoch||project.storageRevision!==capturedRevision)
                 throw new Error((globalThis.AppI18n ? AppI18n.t("確認中にこのPCの内容が変わりました。既存プロジェクトは更新していません。もう一度確認してください。") : '確認中にこのPCの内容が変わりました。既存プロジェクトは更新していません。もう一度確認してください。'));
@@ -26260,6 +26262,7 @@ const App = {
             const doc=await SupabaseClient.fetchProjectDoc(session.token,{signal});
             assertCurrent();
             const comparison=ShareRefresh.compare(project,doc);
+            if(automatic && (comparison.localRevision===null || comparison.dirty || comparison.older || comparison.revision<=comparison.localRevision))return;
             let changeDetails = '';
             if (reviewOnly || comparison.dirty) {
                 try {
@@ -26302,6 +26305,8 @@ const App = {
             const names=items=>items.slice(0,8).map(s=>safe(s.displayName||s.display_name||s.id)).join('、')+(items.length>8?'…':'');
             const blocked=comparison.dirty?(globalThis.AppI18n ? AppI18n.t("このPCに未公開または結果未確認の変更があります。既存版への反映は行わず、共有版を別コピーで取得できます。") : 'このPCに未公開または結果未確認の変更があります。既存版への反映は行わず、共有版を別コピーで取得できます。')
                 :comparison.older?(globalThis.AppI18n ? AppI18n.t("サーバーの公開版がこのPCの基準より古いため、既存版へ反映できません。") : 'サーバーの公開版がこのPCの基準より古いため、既存版へ反映できません。'):'';
+            let action='replace';
+            if(!automatic){
             const modal=openModal("<h2 data-i18n=\"共有の最新版を確認\">共有の最新版を確認</h2><p><span data-i18n=\"共有先:\">共有先:</span> "+safe(slug)+'</p>'
                 +"<table class=\"publish-comparison\"><thead><tr><th></th><th data-i18n=\"このPC\">このPC</th><th data-i18n=\"サーバー\">サーバー</th></tr></thead><tbody>"
                 +"<tr><th data-i18n=\"公開版\">公開版</th><td>"+(comparison.localRevision??(globalThis.AppI18n ? AppI18n.t("未確認") : '未確認'))+'</td><td>'+comparison.revision+'</td></tr>'
@@ -26318,11 +26323,13 @@ const App = {
                 +'<button type="submit" class="btn primary" data-modal-ok'+(blocked?' disabled':'')+"><span data-i18n=\"このプロジェクトに反映\">このプロジェクトに反映</span></button></div></form>");
             const card=openModal._card;card._collect=()=> 'replace';
             card.querySelector('[data-refresh-copy]').addEventListener('click',()=>card._close('copy'));
-            const action=await modal;
+            action=await modal;
+            }
             if(action!=='replace'&&action!=='copy')return;
             assertCurrent();
             if(action==='replace'&&blocked)throw new Error(blocked);
-            progress=openPublishProgressModal(doc.sections?.length||0,{title:(globalThis.AppI18n ? AppI18n.t("共有版を取得中…") : '共有版を取得中…'),unit:(globalThis.AppI18n ? AppI18n.t("切片") : '切片'),cancelLabel:(globalThis.AppI18n ? AppI18n.t("中断") : '中断'),
+            if(automatic)this._setSyncStatus('cloud-receiving');
+            progress=automatic?{setCancelHandler(){},update(){},setNote(){},beginCommit(){},close(){}}:openPublishProgressModal(doc.sections?.length||0,{title:(globalThis.AppI18n ? AppI18n.t("共有版を取得中…") : '共有版を取得中…'),unit:(globalThis.AppI18n ? AppI18n.t("切片") : '切片'),cancelLabel:(globalThis.AppI18n ? AppI18n.t("中断") : '中断'),
                 subtitle:(globalThis.AppI18n ? AppI18n.t("必要な原本を取得しています。取得が完了するまで既存プロジェクトは変更しません。") : '必要な原本を取得しています。取得が完了するまで既存プロジェクトは変更しません。')});
             progress.setCancelHandler(()=>operation.abort.abort());
             lease=await ProjectStorage.beginBlobLease({kind:'cloud-import',projectId:project.id});
@@ -26371,7 +26378,8 @@ const App = {
             progress.close();progress=null;
             showToast((action==='copy' ? (globalThis.AppI18n ? AppI18n.t("共有版を別コピーで取得しました。") : '共有版を別コピーで取得しました。') : (globalThis.AppI18n ? AppI18n.t("共有の公開版を反映しました。更新前のコピーはProjectsに残しています。") : '共有の公開版を反映しました。更新前のコピーはProjectsに残しています。')),8000);
         }catch(e){
-            if(e.code==='SHARE_REFRESH_CANCELLED')showToast((globalThis.AppI18n ? AppI18n.t("取得を中断しました。既存プロジェクトは保持しています。") : '取得を中断しました。既存プロジェクトは保持しています。'),6000);
+            if(automatic){if(e.code!=='SHARE_REFRESH_CANCELLED'&&e.code!=='AUTO_REFRESH_DEFERRED')throw e;}
+            else if(e.code==='SHARE_REFRESH_CANCELLED')showToast((globalThis.AppI18n ? AppI18n.t("取得を中断しました。既存プロジェクトは保持しています。") : '取得を中断しました。既存プロジェクトは保持しています。'),6000);
             else{console.warn('share refresh failed',e);alert(e.message||String(e));}
         }finally{
             if(progress)progress.close();
@@ -28671,10 +28679,75 @@ const App = {
         this.renderAnalysis();
     },
 
+    // Cloud-first stage 1: read-only revision checks; actual writes reuse
+    // the existing atomic server replacement, including a recovery copy.
+    _canAutoPull(project) {
+        if(!project || this.project!==project || this.offline || this.shareMode || project.__share ||
+           !project.shareInfo?.slug || this._reviewOpeningId || this._hydratingServerProjectId ||
+           this._shareRefreshOperation || this._publishDirty || this.saveTimer || this._saveInflight ||
+           this.drawing?.mode || document.visibilityState==='hidden' ||
+           document.querySelector('#modal-host .modal-backdrop') ||
+           /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName||'') ||
+           document.activeElement?.isContentEditable) return false;
+        const ctx=_publishContext(project);
+        if(ctx.inflight || ctx.refreshing || ctx.paused || ctx.timer)return false;
+        return ShareRefresh.autoDecision(project,{exists:true,server_revision:project.shareInfo.serverRevision})==='current';
+    },
+
+    _startCloudRevisionPoll() {
+        if(this._cloudRevisionPoll || !this.project?.shareInfo?.slug || this.offline || this.shareMode)return;
+        const poll={project:this.project,controller:null,timer:0,failures:0,busy:false};
+        this._cloudRevisionPoll=poll;
+        const schedule=delay=>{
+            if(this._cloudRevisionPoll!==poll)return;
+            clearTimeout(poll.timer);poll.timer=setTimeout(run,delay);
+        };
+        const run=async()=>{
+            if(this._cloudRevisionPoll!==poll || poll.busy)return;
+            if(!this._canAutoPull(poll.project)){schedule(15000);return;}
+            const pw=_readCachedMasterPw();
+            if(!pw){this._setSyncStatus('cloud-auth');schedule(60000);return;}
+            poll.busy=true;poll.controller=new AbortController();
+            try{
+                const project=poll.project,slug=project.shareInfo.slug;
+                const state=await ShareRefresh.withDeadline(signal=>SupabaseClient.getPublishStateV2(pw,slug,null,{signal}),{signal:poll.controller.signal,timeoutMs:15000});
+                if(this._cloudRevisionPoll!==poll || !this._canAutoPull(project))return;
+                const decision=ShareRefresh.autoDecision(project,state);
+                if(decision==='newer'){
+                    this._setSyncStatus('cloud-receiving');
+                    await this.refreshFromShare({automatic:true});
+                }else if(decision==='current'){
+                    _publishContext(project).cloudCheckedAt=Date.now();
+                    this._setSyncStatus('synced');
+                }else if(decision==='older'||decision==='unknown'){
+                    this._setSyncStatus('cloud-unknown');
+                }
+                poll.failures=0;
+            }catch(e){
+                if(this._cloudRevisionPoll!==poll)return;
+                poll.failures=Math.min(4,poll.failures+1);
+                console.warn('cloud revision check failed',e);
+                if(this._canAutoPull(poll.project))this._setSyncStatus('cloud-unknown');
+            }finally{
+                poll.busy=false;poll.controller=null;
+                schedule(Math.min(120000,15000*Math.pow(2,poll.failures))+Math.floor(Math.random()*1000));
+            }
+        };
+        poll.wake=()=>{if(!poll.busy)schedule(0);};
+        schedule(1000);
+    },
+
+    _stopCloudRevisionPoll() {
+        const poll=this._cloudRevisionPoll;
+        if(!poll)return;
+        this._cloudRevisionPoll=null;clearTimeout(poll.timer);poll.controller?.abort();
+    },
+
     _startMasterCollabPoll() {
         if (this.offline) return;
         if (this.shareMode) return;
         if (!this.project || !this.project.shareInfo || !this.project.shareInfo.slug) return;
+        this._startCloudRevisionPoll();
         if (this._collabPollTimer) return;
         this._collabPollTimer = setInterval(() => {
             if (this.drawing && this.drawing.mode) return;
@@ -28683,6 +28756,7 @@ const App = {
     },
 
     _stopMasterCollabPoll() {
+        this._stopCloudRevisionPoll();
         if (this._collabPollTimer) { clearInterval(this._collabPollTimer); this._collabPollTimer = null; }
     },
 
@@ -29283,6 +29357,9 @@ const App = {
         el.className = 'sync-status sync-' + state;
         let text = '';
         switch (state) {
+            case 'cloud-receiving': text = (globalThis.AppI18n?.language==='en'?'Receiving cloud update':'共有の最新版を取得中'); break;
+            case 'cloud-unknown': text = (globalThis.AppI18n?.language==='en'?'Cloud revision unverified':'サーバー最新版未確認'); break;
+            case 'cloud-auth': text = (globalThis.AppI18n?.language==='en'?'Cloud authentication required':'同期認証が必要'); break;
             case 'local-only':      text = (globalThis.AppI18n ? AppI18n.t("このPCのみ・未公開") : 'このPCのみ・未公開'); break;
             case 'local-saved':     text = (globalThis.AppI18n ? AppI18n.t("💾 このPCに保存・公開待ち") : '💾 このPCに保存・公開待ち'); break;
             case 'uploading':       text = (globalThis.AppI18n ? AppI18n.t("⬆ アップロード中") : '⬆ アップロード中') + (b ? ' (' + a + '/' + b + ')' : ''); break;
@@ -29317,6 +29394,8 @@ const App = {
     // Click on sync indicator: state-aware recovery actions.
     async _handleSyncStatusClick() {
         const state = this._syncState;
+        if(['cloud-unknown','cloud-auth'].includes(state)){await this.refreshFromShare();return;}
+        if(state==='cloud-receiving')return;
         if(state==='local-only'){await publishProjectToShare();return;}
         if(state==='needs-alignment-repair'){await this.refreshFromShare({reviewOnly:true});return;}
         // これはユーザーが明示的に「今すぐ同期して」と押した操作。内容が
@@ -29517,7 +29596,10 @@ const App = {
         // 取りこぼしても失うのは再計算可能な派生値だけ (実編集は queueSave 側)。
         document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'hidden') this._flushDerivedSave();
+            else this._cloudRevisionPoll?.wake();
         });
+        window.addEventListener('online',()=>this._cloudRevisionPoll?.wake());
+        window.addEventListener('offline',()=>{if(this._cloudRevisionPoll && this._canAutoPull(this.project))this._setSyncStatus('cloud-unknown');});
         window.addEventListener('pagehide', () => { this._flushDerivedSave(); });
         // Best-effort lock cleanup on tab close so stale locks don't strand
         // other viewers for the full 30 s heartbeat window. Also warn the
