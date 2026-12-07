@@ -209,6 +209,34 @@ begin
  return receipt;
 end $$;
 
+-- Read-only recovery after an ambiguous save response. The same exact
+-- request payload is required, and no expired upload token is needed.
+-- Absence is only a point-in-time observation, not permission to resave
+-- under another request ID.
+create or replace function public.recover_cloud_save_receipt_v1(
+ _master_pw text,_id uuid,_request_id uuid,_expected_revision bigint,
+ _display_name text,_document jsonb,_asset_paths text[])
+returns jsonb language plpgsql security definer set search_path=public,extensions as $
+declare old public.cloud_save_receipts_v1%rowtype; h text;
+begin
+ perform public._cloud_require_master_v1(_master_pw);
+ if _id is null or _request_id is null or _expected_revision is null or _expected_revision<0
+ or _display_name is null or length(btrim(_display_name)) not between 1 and 300
+ or jsonb_typeof(_document) is distinct from 'object' or _asset_paths is null
+ or array_position(_asset_paths,null) is not null
+ or cardinality(_asset_paths)<>(select count(distinct a) from unnest(_asset_paths) a)
+ then raise exception 'invalid_cloud_document' using errcode='22023'; end if;
+ if not exists(select 1 from public.cloud_projects_v1 where id=_id)
+ then raise exception 'cloud_project_not_found' using errcode='P0002'; end if;
+ h:=encode(digest(jsonb_build_array(_expected_revision,btrim(_display_name),_document,_asset_paths)::text,'sha256'),'hex');
+ select * into old from public.cloud_save_receipts_v1 where project_id=_id and request_id=_request_id;
+ if not found then return jsonb_build_object('protocol',1,'id',_id,'request_id',_request_id,'exists',false); end if;
+ if old.request_hash is distinct from h then raise exception 'cloud_request_reused' using errcode='22023'; end if;
+ return jsonb_build_object('protocol',1,'id',_id,'request_id',_request_id,'exists',true,'receipt',old.receipt);
+end $;
+revoke all on function public.recover_cloud_save_receipt_v1(text,uuid,uuid,bigint,text,jsonb,text[]) from public,anon,authenticated;
+grant execute on function public.recover_cloud_save_receipt_v1(text,uuid,uuid,bigint,text,jsonb,text[]) to anon,authenticated;
+
 revoke all on function public.create_cloud_project_v1(text,uuid,text),public.list_cloud_projects_v1(text),
  public.get_cloud_project_v1(text,uuid),public.request_cloud_asset_session_v1(text,uuid,uuid,bigint),
  public.save_cloud_project_v1(text,text,uuid,uuid,bigint,text,jsonb,text[]) from public,anon,authenticated;

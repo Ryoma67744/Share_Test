@@ -73,6 +73,17 @@
     for(const path of assetPaths)pathFor(projectId,path);
     return call('save_cloud_project_v1',pw,{_id:projectId,_request_id:requestId,_expected_revision:expectedRevision,_token:session.token,_display_name:displayName,_document:document,_asset_paths:assetPaths},options);
    },
+   async recoverReceipt(pw,{projectId,requestId,expectedRevision,displayName,document,assetPaths},options){
+    id(projectId);id(requestId);rev(expectedRevision);
+    if(expectedRevision===Number.MAX_SAFE_INTEGER||typeof displayName!=='string'||!displayName.trim()||!document||typeof document!=='object'||Array.isArray(document)||!Array.isArray(assetPaths)||new Set(assetPaths).size!==assetPaths.length)throw fail('CLOUD_INVALID_DOCUMENT');
+    for(const path of assetPaths)pathFor(projectId,path);
+    const result=await call('recover_cloud_save_receipt_v1',pw,{_id:projectId,_request_id:requestId,_expected_revision:expectedRevision,_display_name:displayName,_document:document,_asset_paths:assetPaths},options);
+    if(!result||result.protocol!==1||result.id!==projectId||result.request_id!==requestId||typeof result.exists!=='boolean')throw fail('CLOUD_INVALID_RECEIPT');
+    if(!result.exists){if(result.receipt!=null)throw fail('CLOUD_INVALID_RECEIPT');return null;}
+    const r=result.receipt;
+    if(!r||r.protocol!==1||r.id!==projectId||r.request_id!==requestId||r.revision!==expectedRevision+1||!Number.isFinite(Date.parse(r.updated_at)))throw fail('CLOUD_INVALID_RECEIPT');
+    return r;
+   },
    download,upload,
   };
  }

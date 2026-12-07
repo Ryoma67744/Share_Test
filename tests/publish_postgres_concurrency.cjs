@@ -192,9 +192,16 @@ async function verifyPrivateCloudPersistence(){
  await bad(save(ticket.token,req,0,[foreign]),/cloud_asset_missing_or_wrong_request/);
  await bad(save(ticket.token,req,0,[stalePath]),/cloud_asset_missing_or_wrong_request/);
  await bad(save(ticket.token,req,0,[ticket.object_prefix+'missing.bin']),/cloud_asset_missing_or_wrong_request/);
+ const recover=(id,r,rev,paths,doc={memo:'private synthetic'},password=pw)=>call('recover_cloud_save_receipt_v1',[arg(password),arg(id),arg(r),rev,arg('Private A'),arg(JSON.stringify(doc))+'::jsonb','array['+paths.map(arg).join(',')+']::text[]']);
+ await bad(asAnon(recover(a,req,0,[originalPath],{memo:'private synthetic'},'wrong')),/unauthorized/);
+ assert.deepEqual(await json(recover(a,req,0,[originalPath])),{protocol:1,id:a,request_id:req,exists:false});
  const receipt=await json(save(ticket.token,req,0,[originalPath]));
  assert.equal(receipt.revision,1);
  assert.deepEqual(await json(save(ticket.token,req,0,[originalPath])),receipt);
+ assert.deepEqual(await json(recover(a,req,0,[originalPath])),{protocol:1,id:a,request_id:req,exists:true,receipt});
+ await bad(recover(a,req,0,[originalPath],{memo:'changed'}),/cloud_request_reused/);
+ await bad(recover(a,req,1,[originalPath]),/cloud_request_reused/);
+ assert.equal((await json(recover(b,req,0,[originalPath]))).exists,false);
  await bad(save(ticket.token,req,0,[originalPath],{memo:'changed'}),/cloud_request_reused/);
  await bad(save(stale.token,req3,0,[stalePath]),/cloud_revision_conflict/);
  await bad(asAnon(insert(ticket.object_prefix+'late.bin'),ticket.token),/row-level security/);
@@ -208,6 +215,8 @@ async function verifyPrivateCloudPersistence(){
  assert.equal(saved.revision,1);assert.deepEqual(saved.asset_paths,[originalPath]);assert.equal(saved.document.memo,'private synthetic');
  await query("update public.cloud_asset_sessions_v1 set expires_at=now()-interval '1 minute' where project_id="+arg(a)+";");
  assert.match(await query(asAnon("select count(*) from storage.objects where name="+arg(originalPath)+";",ticket.token)),/\n0$/);
+ assert.deepEqual(await json(recover(a,req,0,[originalPath])),{protocol:1,id:a,request_id:req,exists:true,receipt});
+ assert.equal((await json(call('get_cloud_project_v1',[arg(pw),arg(a)]))).revision,1);
  assert.equal(await query("select publish_revision||':'||display_name from public.projects where slug='race';"),'3:Retried once');
  console.log('Private cloud persistence: PASS (master authentication, scoped private assets, immutable originals, revision CAS, exact receipt retry, legacy isolation)');
 }

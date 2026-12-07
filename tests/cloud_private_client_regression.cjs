@@ -39,6 +39,15 @@ async function main(){
  assert.equal(calls.at(-1).args._request_id,req);
  assert.equal(calls.at(-1).args._expected_revision,2);
  assert.throws(()=>c.saveProject('master',{...input,assetPaths:[other]}),/CLOUD_INVALID_ASSET_PATH/);
+ const receipt={protocol:1,id:a,request_id:req,revision:3,updated_at:new Date().toISOString()};
+ const response={protocol:1,id:a,request_id:req,exists:true,receipt};
+ const recovery=create({...options,rpc:async(name,args)=>{assert.equal(name,'recover_cloud_save_receipt_v1');assert.equal(args._id,a);assert.equal(args._request_id,req);assert.equal(args._expected_revision,2);assert.deepEqual(args._document,input.document);assert.deepEqual(args._asset_paths,input.assetPaths);assert.ok(!('_token' in args));return response;}});
+ assert.deepEqual(await recovery.recoverReceipt('master',input),receipt);
+ const missing=create({...options,rpc:async()=>({protocol:1,id:a,request_id:req,exists:false})});
+ assert.equal(await missing.recoverReceipt('master',input),null);
+ const wrong=create({...options,rpc:async()=>({...response,receipt:{...receipt,revision:4}})});
+ await assert.rejects(wrong.recoverReceipt('master',input),/CLOUD_INVALID_RECEIPT/);
+ await assert.rejects(create({...options,offline:true}).recoverReceipt('master',input),/CLOUD_OFFLINE/);
  await assert.rejects(create({...options,offline:true}).listProjects('master'),/CLOUD_OFFLINE/);
  await assert.rejects(c.listProjects(''),/CLOUD_AUTH_REQUIRED/);
  assert.throws(()=>create({...options,baseUrl:'http://example.invalid'}),/CLOUD_INVALID_URL/);
