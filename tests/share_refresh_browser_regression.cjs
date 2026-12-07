@@ -144,6 +144,23 @@ async function main(){
    return {pending:!!p.__publishPending,epoch:p.publishEditEpoch,visible:p.sections[0].meta.visibleLayers,state:App._syncState};});
   assert.equal(userEdit.pending,true);assert.ok(userEdit.epoch>priorEpoch);assert.equal(userEdit.visible.includes('HE'),false);assert.equal(userEdit.state,'local-saved');
 
+  // Automatic path: simulate a newer cloud revision without a user confirmation.
+  const automaticBefore=await prepare('automatic');
+  await page.evaluate(async()=>{App._publishDirty=false;document.activeElement?.blur();await App.refreshFromShare({automatic:true});});
+  const automaticAfter=await complete();
+  assert.equal(automaticAfter.active,automaticBefore.id);
+  assert.equal(automaticAfter.project.sections.length,6);
+  assert.equal(automaticAfter.project.shareInfo.serverRevision,2);
+  assert.equal(automaticAfter.projects.filter(p=>!automaticBefore.ids.includes(p.id)).length,1,'automatic update keeps a recovery copy');
+  assert.equal(await page.locator('#modal-host .modal-backdrop').count(),0,'automatic update does not open confirmation');
+  assert.equal(requests.filter(r=>r.path.includes('/publish-v2/two/')).length,4);
+  assert.equal(requests.some(r=>r.path.includes('/publish-v2/one/')),false);
+  await noImportLeases();
+  const dirtyAutomatic=await prepare('automatic-dirty',true);
+  await page.evaluate(async()=>{document.activeElement?.blur();await App.refreshFromShare({automatic:true});});
+  await unchanged(dirtyAutomatic);
+  assert.equal(requests.length,0,'dirty project never downloads or replaces data automatically');
+
   const failed=await prepare('missing'),beforeFailureRows=await noImportLeases();failPath='synthetic-missing/publish-v2/two/section-3.png';await compare();await page.locator('#modal-host [data-modal-ok]').click();await unchanged(failed);
   assert.match(dialogs.at(-1),/HTTP 503/);const failedRows=await noImportLeases();assert.deepEqual(failedRows.blobs,beforeFailureRows.blobs,'failed download adds no surviving originals');
 
