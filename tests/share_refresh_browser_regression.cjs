@@ -98,7 +98,7 @@ async function main(){
     return {id:project.id,project:await ProjectStorage.getProject(project.id),ids:(await ProjectStorage.listProjects()).map(p=>p.id)};
    };
    f.snapshot=async()=>({active:App.project.id,project:await ProjectStorage.getProject(f.id),projects:await ProjectStorage.listProjects(),
-    contextRefreshing:_publishContext({id:f.id},f.slug).refreshing,operation:!!App._shareRefreshOperation,error:f.error});
+    contextRefreshing:!!_publishContext({id:f.id},f.slug).refreshing,operation:!!App._shareRefreshOperation,error:f.error});
    f.rows=async()=>{const db=await ProjectStorage.open();return new Promise((resolve,reject)=>{const tx=db.transaction(['blobs','blob_pins'],'readonly'),out={};
     for(const name of ['blobs','blob_pins']){const r=tx.objectStore(name).getAll();r.onsuccess=()=>out[name]=r.result.map(row=>({id:row.id,kind:row.kind}));}
     tx.oncomplete=()=>resolve(out);tx.onerror=()=>reject(tx.error);});};
@@ -143,6 +143,40 @@ async function main(){
   const userEdit=await page.evaluate(async()=>{await App._flushSave();const p=await ProjectStorage.getProject(refreshFixture.id);App._hydratingServerProjectId=null;
    return {pending:!!p.__publishPending,epoch:p.publishEditEpoch,visible:p.sections[0].meta.visibleLayers,state:App._syncState};});
   assert.equal(userEdit.pending,true);assert.ok(userEdit.epoch>priorEpoch);assert.equal(userEdit.visible.includes('HE'),false);assert.equal(userEdit.state,'local-saved');
+
+  // Automatic path: simulate a newer cloud revision without a user confirmation.
+  const automaticBefore=await prepare('automatic');
+  await page.evaluate(async()=>{App._publishDirty=false;document.activeElement?.blur();await App.refreshFromShare({automatic:true});});
+  const automaticAfter=await complete();
+  assert.equal(automaticAfter.active,automaticBefore.id);
+  assert.equal(automaticAfter.project.sections.length,6);
+  assert.equal(automaticAfter.project.shareInfo.serverRevision,2);
+  assert.equal(automaticAfter.projects.filter(p=>!automaticBefore.ids.includes(p.id)).length,1,'automatic update keeps a recovery copy');
+  assert.equal(await page.locator('#modal-host .modal-backdrop').count(),0,'automatic update does not open confirmation');
+  assert.equal(requests.filter(r=>r.path.includes('/publish-v2/two/')).length,4);
+  assert.equal(requests.some(r=>r.path.includes('/publish-v2/one/')),false);
+  await noImportLeases();
+  // Exercise the actual timer/RPC path, not only direct refresh invocation.
+  const polledBefore=await prepare('automatic-poll');
+  await page.evaluate(()=>{
+    App._publishDirty=false;document.activeElement?.blur();
+    refreshFixture.revisionChecks=0;
+    SupabaseClient.getPublishStateV2=async()=>{refreshFixture.revisionChecks++;return {exists:true,server_revision:refreshFixture.doc.publish_revision};};
+    App._startCloudRevisionPoll();
+  });
+  await page.waitForFunction(()=>App.project?.shareInfo?.serverRevision===2 && !App._shareRefreshOperation,{},{timeout:15000});
+  await page.evaluate(()=>App._stopCloudRevisionPoll());
+  const polledAfter=await complete();
+  assert.equal(polledAfter.active,polledBefore.id);
+  assert.equal(polledAfter.project.sections.length,6);
+  assert.ok(await page.evaluate(()=>refreshFixture.revisionChecks)>=1);
+  assert.equal(requests.filter(r=>r.path.includes('/publish-v2/two/')).length,4);
+  await noImportLeases();
+
+  const dirtyAutomatic=await prepare('automatic-dirty',true);
+  await page.evaluate(async()=>{document.activeElement?.blur();await App.refreshFromShare({automatic:true});});
+  await unchanged(dirtyAutomatic);
+  assert.equal(requests.length,0,'dirty project never downloads or replaces data automatically');
 
   const failed=await prepare('missing'),beforeFailureRows=await noImportLeases();failPath='synthetic-missing/publish-v2/two/section-3.png';await compare();await page.locator('#modal-host [data-modal-ok]').click();await unchanged(failed);
   assert.match(dialogs.at(-1),/HTTP 503/);const failedRows=await noImportLeases();assert.deepEqual(failedRows.blobs,beforeFailureRows.blobs,'failed download adds no surviving originals');
