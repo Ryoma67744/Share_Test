@@ -9,7 +9,9 @@ const sourceCode=fs.readFileSync(path.join(root,'viewer/source-loader.js'),'utf8
 const start=html.indexOf('const ProjectStorage = (() => {'),wrapper=html.slice(start,html.indexOf('\n})();',start)+6);
 function method(name){const at=html.indexOf('    async '+name+'(');assert.ok(at>=0,name);return html.slice(at,html.indexOf('\n    },',at)+6);}
 function helper(name){let at=html.indexOf('function '+name+'(');assert.ok(at>=0,name);if(html.slice(at-6,at)==='async ')at-=6;return html.slice(at,html.indexOf('\n}',at)+2);}
-const harness=`<!doctype html><meta charset="utf-8"><title>Cloud load lease fixture</title><script src="/safety.js"></script><script src="/share-refresh.js"></script><script src="/source-loader.js"></script><script>
+const preflightScripts=['project-archive.js','msi-ratio-model.js','cloud-migration-preview.js','cloud-integrity.js','cloud-document.js','cloud-scientific-restore.js','cloud-save-preflight.js'];
+const preflightCode=new Map(preflightScripts.map(name=>['/preflight/'+name,fs.readFileSync(path.join(root,'viewer',name),'utf8')]));
+const harness=`<!doctype html><meta charset="utf-8"><title>Cloud load lease fixture</title><script src="/safety.js"></script><script src="/share-refresh.js"></script><script src="/source-loader.js"></script>${preflightScripts.map(name=>'<script src="/preflight/'+name+'"></script>').join('')}<script>
 const uid=p=>p+'_'+crypto.randomUUID(),nowIso=()=>new Date().toISOString();
 ${wrapper}
 window.storage=ProjectStorage;
@@ -41,7 +43,7 @@ window.loadShared=async()=>{
 };
 </script>`;
 async function main(){
- const server=http.createServer((req,res)=>{const url=new URL(req.url,'http://fixture');if(['/safety.js','/share-refresh.js','/source-loader.js'].includes(url.pathname)){res.setHeader('Content-Type','text/javascript');res.end(url.pathname==='/safety.js'?moduleCode:url.pathname==='/share-refresh.js'?refreshCode:sourceCode);}else if(url.pathname.startsWith('/fixture/')){res.setHeader('Content-Type','text/plain');res.end('original '+url.pathname);}else if(url.pathname==='/away'){res.end('<!doctype html><title>Away</title>');}else{res.setHeader('Content-Type','text/html; charset=utf-8');res.end(harness);}});
+ const server=http.createServer((req,res)=>{const url=new URL(req.url,'http://fixture');if(preflightCode.has(url.pathname)){res.setHeader('Content-Type','text/javascript');res.end(preflightCode.get(url.pathname));}else if(['/safety.js','/share-refresh.js','/source-loader.js'].includes(url.pathname)){res.setHeader('Content-Type','text/javascript');res.end(url.pathname==='/safety.js'?moduleCode:url.pathname==='/share-refresh.js'?refreshCode:sourceCode);}else if(url.pathname.startsWith('/fixture/')){res.setHeader('Content-Type','text/plain');res.end('original '+url.pathname);}else if(url.pathname==='/away'){res.end('<!doctype html><title>Away</title>');}else{res.setHeader('Content-Type','text/html; charset=utf-8');res.end(harness);}});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+server.address().port;let browser;
  try{
   // Full Chromium's headless mode reports renderer crashes reliably on Windows;
@@ -49,6 +51,35 @@ async function main(){
   browser=await chromium.launch({headless:true,channel:'chromium',executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
   const context=await browser.newContext(),a=await context.newPage(),b=await context.newPage(),errors=[];
   for(const p of [a,b]){p.on('pageerror',e=>{errors.push(e.message);console.error('fixture page error:',e.message);});await p.goto(origin+'/viewer');await p.waitForFunction(()=>window.ready);}
+  // Real production storage wrapper, two tabs and synthetic originals only.
+  const prepared=await a.evaluate(async()=>{
+   const id='preflight-original',localId='preflight-local';
+   await storage.putBlob({id,blob:new Blob(['immutable preflight bytes']),filename:'raw.txt'});
+   const project=await storage.putProject({id:localId,displayName:'Preflight fixture',sections:[{id:'s',images:{HE:{blobId:id}}}],rois:[]},{createOnly:true});
+   window.preflightArgs={storage,localId,expectedStorageRevision:project.storageRevision,projectId:'11111111-1111-4111-8111-111111111111',requestId:'22222222-2222-4222-8222-222222222222'};
+   return {id,localId,revision:project.storageRevision};
+  });
+  await a.evaluate(()=>{
+   window.preflightJob=CloudSavePreflight.withPrepared(preflightArgs,async ctx=>{
+    window.preflightReady=true;
+    await new Promise(resolve=>window.resumePreflight=resolve);
+    await ctx.assertCurrent();
+   }).then(()=>({ok:true}),error=>({code:error.code,message:error.message}));
+  });
+  await a.waitForFunction(()=>window.preflightReady);
+  const pins=await b.evaluate(async()=>{const db=await storage.open();return new Promise((resolve,reject)=>{const r=db.transaction('blob_pins','readonly').objectStore('blob_pins').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});});
+  const borrowed=pins.find(row=>row.kind==='blob-lease'&&row.projectId===prepared.localId);
+  assert.ok(borrowed);assert.deepEqual(borrowed.blobIds,[prepared.id]);assert.deepEqual(borrowed.ownedBlobIds,[]);
+  assert.equal(await b.evaluate(id=>storage.deleteBlob(id),prepared.id),false);
+  await b.evaluate(async id=>{const p=await storage.getProject(id);p.displayName='Other tab edit';await storage.putProject(p);},prepared.localId);
+  await a.evaluate(()=>resumePreflight());
+  assert.equal((await a.evaluate(()=>preflightJob)).code,'CLOUD_PREFLIGHT_LOCAL_CHANGED');
+  assert.equal(await b.evaluate(async id=>(await storage.getBlob(id)).blob.text(),prepared.id),'immutable preflight bytes');
+  assert.equal(await b.evaluate(async id=>(await storage.getProject(id)).displayName,prepared.localId),'Other tab edit');
+  const clean=await b.evaluate(async id=>{const db=await storage.open();return new Promise((resolve,reject)=>{const r=db.transaction('blob_pins','readonly').objectStore('blob_pins').get(id);r.onsuccess=()=>resolve(!r.result);r.onerror=()=>reject(r.error);});},borrowed.id);
+  assert.equal(clean,true,'failed preflight releases only its borrowed lease');
+  await b.evaluate(id=>storage.deleteProject(id),prepared.localId);
+  console.log('Cloud save preflight real IndexedDB: PASS (borrowed pin, concurrent edit, unchanged bytes, cleanup)');
   await a.evaluate(()=>{window.pauseNextWrite=true;window.importJob=app._importProjectFromServer('fixture');});
   await a.waitForFunction(()=>window.pausedBlob);const first=await a.evaluate(()=>pausedBlob);
   await b.evaluate(()=>loadShared());
