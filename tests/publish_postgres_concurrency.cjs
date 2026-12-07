@@ -200,6 +200,10 @@ async function verifyPrivateCloudPersistence(){
  await bad(asAnon(insert(ticket.object_prefix+'late.bin'),ticket.token),/row-level security/);
  await query(commitAnon("update storage.objects set name='overwritten' where name="+arg(originalPath)+"; delete from storage.objects where name="+arg(originalPath)+";",ticket.token));
  assert.equal(await query("select count(*) from storage.objects where name="+arg(originalPath)+";"),'1');
+ const read=await json(call('request_cloud_read_session_v1',[arg(pw),arg(a)]));
+ assert.equal(read.revision,1);
+ assert.match(await query(asAnon("select count(*) from storage.objects where bucket_id='cloud-originals-v1';",read.token)),/\n1$/);
+ await bad(asAnon(insert(ticket.object_prefix+'read-token.bin'),read.token),/row-level security/);
  const saved=await json(call('get_cloud_project_v1',[arg(pw),arg(a)]));
  assert.equal(saved.revision,1);assert.deepEqual(saved.asset_paths,[originalPath]);assert.equal(saved.document.memo,'private synthetic');
  await query("update public.cloud_asset_sessions_v1 set expires_at=now()-interval '1 minute' where project_id="+arg(a)+";");

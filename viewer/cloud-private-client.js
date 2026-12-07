@@ -1,0 +1,80 @@
+(function(root,factory){
+ const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.CloudPrivateClient=api;
+})(typeof globalThis!=='undefined'?globalThis:this,function(){
+ 'use strict';
+ const bucket='cloud-originals-v1';
+ const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+ const tokenPattern=/^[0-9a-f]{64}$/;
+ const revision=v=>Number.isSafeInteger(v)&&v>=0;
+ const fail=code=>Object.assign(new Error(code),{code});
+ function id(value){if(typeof value!=='string'||!uuid.test(value))throw fail('CLOUD_INVALID_ID');return value;}
+ function rev(value){if(!revision(value))throw fail('CLOUD_INVALID_REVISION');return value;}
+ function credential(value){if(typeof value!=='string'||!value.trim())throw fail('CLOUD_AUTH_REQUIRED');return value;}
+ function pathFor(projectId,path){
+  id(projectId);
+  if(typeof path!=='string'||!path.startsWith(projectId+'/')||!/^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/.test(path)||path.split('/').some(x=>x==='.'||x==='..'))
+   throw fail('CLOUD_INVALID_ASSET_PATH');
+  return path.split('/').map(encodeURIComponent).join('/');
+ }
+ function ticket(value,projectId,requestId,expectedRevision){
+  if(!value||value.protocol!==1||value.bucket!==bucket||!tokenPattern.test(value.token||'')||!Number.isFinite(Date.parse(value.expires_at))||Date.parse(value.expires_at)<=Date.now())
+   throw fail('CLOUD_INVALID_SESSION');
+  if(requestId!==undefined){
+   if(value.object_prefix!==id(projectId)+'/'+id(requestId)+'/')throw fail('CLOUD_WRONG_SESSION_SCOPE');
+  }else if(value.project_id!==id(projectId)||value.revision!==rev(expectedRevision))throw fail('CLOUD_WRONG_SESSION_SCOPE');
+  return value;
+ }
+ function create({rpc,fetch:fetcher,baseUrl,anonKey,offline=false}){
+  if(typeof rpc!=='function'||typeof fetcher!=='function')throw fail('CLOUD_TRANSPORT_REQUIRED');
+  let origin;try{origin=new URL(baseUrl);}catch(_){throw fail('CLOUD_INVALID_URL');}
+  if(origin.protocol!=='https:'||origin.username||origin.password||origin.search||origin.hash||origin.pathname!=='/')throw fail('CLOUD_INVALID_URL');
+  if(typeof anonKey!=='string'||!anonKey)throw fail('CLOUD_TRANSPORT_REQUIRED');
+  const enabled=()=>{if(offline||globalThis.DESI_OFFLINE===true)throw fail('CLOUD_OFFLINE');};
+  async function call(name,pw,args,options){
+   enabled();const value=await rpc(name,{_master_pw:credential(pw),...args},options);
+   return value;
+  }
+  async function download(projectId,session,path,{signal}={}){
+   enabled();id(projectId);ticket(session,projectId,undefined,session?.revision);
+   const url=origin.origin+'/storage/v1/object/authenticated/'+bucket+'/'+pathFor(projectId,path);
+   const response=await fetcher(url,{method:'GET',headers:{apikey:anonKey,Authorization:'Bearer '+anonKey,'x-cloud-token':session.token},cache:'no-store',credentials:'omit',redirect:'error',signal});
+   if(!response.ok)throw fail('CLOUD_DOWNLOAD_HTTP_'+response.status);
+   return response.blob();
+  }
+  async function upload(projectId,requestId,session,path,blob,{signal}={}){
+   enabled();id(projectId);id(requestId);ticket(session,projectId,requestId);
+   const encoded=pathFor(projectId,path);
+   if(!path.startsWith(session.object_prefix)||path===session.object_prefix)throw fail('CLOUD_WRONG_SESSION_SCOPE');
+   if(!(blob instanceof Blob))throw fail('CLOUD_INVALID_BLOB');
+   const response=await fetcher(origin.origin+'/storage/v1/object/'+bucket+'/'+encoded,{method:'POST',
+    headers:{apikey:anonKey,Authorization:'Bearer '+anonKey,'x-cloud-token':session.token,'x-upsert':'false','Content-Type':blob.type||'application/octet-stream'},
+    body:blob,cache:'no-store',credentials:'omit',redirect:'error',signal});
+   if(!response.ok)throw fail('CLOUD_UPLOAD_HTTP_'+response.status);
+   return true;
+  }
+  return {
+   createProject:(pw,projectId,name,options)=>call('create_cloud_project_v1',pw,{_id:id(projectId),_display_name:name},options),
+   listProjects:(pw,options)=>call('list_cloud_projects_v1',pw,{},options),
+   getProject:(pw,projectId,options)=>call('get_cloud_project_v1',pw,{_id:id(projectId)},options),
+   async readSession(pw,projectId,expectedRevision,options){
+    id(projectId);rev(expectedRevision);
+    return ticket(await call('request_cloud_read_session_v1',pw,{_id:projectId},options),projectId,undefined,expectedRevision);
+   },
+   async uploadSession(pw,projectId,requestId,expectedRevision,options){
+    id(projectId);id(requestId);rev(expectedRevision);
+    return ticket(await call('request_cloud_asset_session_v1',pw,{_id:projectId,_request_id:requestId,_expected_revision:expectedRevision},options),projectId,requestId);
+   },
+   saveProject(pw,{projectId,requestId,expectedRevision,session,displayName,document,assetPaths},options){
+    id(projectId);id(requestId);rev(expectedRevision);
+    // Exact retries are accepted server-side even if the original session
+    // expired. Never generate another request ID automatically.
+    if(!session||session.object_prefix!==projectId+'/'+requestId+'/'||!tokenPattern.test(session.token||''))throw fail('CLOUD_WRONG_SESSION_SCOPE');
+    if(!document||typeof document!=='object'||Array.isArray(document)||!Array.isArray(assetPaths)||new Set(assetPaths).size!==assetPaths.length)throw fail('CLOUD_INVALID_DOCUMENT');
+    for(const path of assetPaths)pathFor(projectId,path);
+    return call('save_cloud_project_v1',pw,{_id:projectId,_request_id:requestId,_expected_revision:expectedRevision,_token:session.token,_display_name:displayName,_document:document,_asset_paths:assetPaths},options);
+   },
+   download,upload,
+  };
+ }
+ return {create,pathFor,bucket};
+});

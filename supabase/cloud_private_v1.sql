@@ -16,6 +16,7 @@ create table if not exists public.cloud_asset_sessions_v1 (
  project_id uuid not null references public.cloud_projects_v1(id),
  request_id uuid not null,
  base_revision bigint not null,
+ read_only boolean not null default false,
  expires_at timestamptz not null
 );
 create table if not exists public.cloud_save_receipts_v1 (
@@ -26,6 +27,7 @@ create table if not exists public.cloud_save_receipts_v1 (
  primary key(project_id,request_id)
 );
 alter table public.cloud_projects_v1 enable row level security;
+alter table public.cloud_asset_sessions_v1 add column if not exists read_only boolean not null default false;
 alter table public.cloud_asset_sessions_v1 enable row level security;
 alter table public.cloud_save_receipts_v1 enable row level security;
 revoke all on public.cloud_projects_v1,public.cloud_asset_sessions_v1,public.cloud_save_receipts_v1 from public,anon,authenticated;
@@ -102,6 +104,24 @@ begin
  'object_prefix',_id::text||'/'||_request_id::text||'/');
 end $$;
 
+-- A read capability cannot authorize uploads or commits, and can read
+-- only originals in the currently committed manifest.
+create or replace function public.request_cloud_read_session_v1(_master_pw text,_id uuid)
+returns jsonb language plpgsql security definer set search_path=public,extensions as $$
+declare p public.cloud_projects_v1%rowtype; t text; exp timestamptz;
+begin
+ perform public._cloud_require_master_v1(_master_pw);
+ select * into p from public.cloud_projects_v1 where id=_id;
+ if not found then raise exception 'cloud_project_not_found' using errcode='P0002'; end if;
+ t:=encode(gen_random_bytes(32),'hex'); exp:=now()+interval '15 minutes';
+ insert into public.cloud_asset_sessions_v1(token_hash,project_id,request_id,base_revision,read_only,expires_at)
+ values(encode(digest(t,'sha256'),'hex'),_id,gen_random_uuid(),p.revision,true,exp);
+ return jsonb_build_object('protocol',1,'token',t,'expires_at',exp,'bucket','cloud-originals-v1',
+ 'revision',p.revision,'project_id',p.id);
+end $$;
+revoke all on function public.request_cloud_read_session_v1(text,uuid) from public,anon,authenticated;
+grant execute on function public.request_cloud_read_session_v1(text,uuid) to anon,authenticated;
+
 create or replace function public._cloud_asset_allowed_v1(_token text,_path text,_write boolean)
 returns boolean language sql security definer set search_path=public,extensions as $$
  select coalesce(_token ~ '^[0-9a-f]{64}$' and _path is not null and _path !~ '(^|/)\.\.?(/|$)' and exists(
@@ -109,7 +129,7 @@ returns boolean language sql security definer set search_path=public,extensions 
   join public.cloud_projects_v1 p on p.id=s.project_id
   where s.token_hash=encode(digest(_token,'sha256'),'hex') and s.expires_at>now()
   and left(_path,length(s.project_id::text)+1)=s.project_id::text||'/'
-  and (not _write or (
+  and ((not _write and (not s.read_only or _path=any(p.asset_paths))) or (_write and not s.read_only and
     p.revision=s.base_revision and
     left(_path,length(s.project_id::text||'/'||s.request_id::text||'/'))=s.project_id::text||'/'||s.request_id::text||'/'
     and length(_path)>length(s.project_id::text||'/'||s.request_id::text||'/')
@@ -173,7 +193,7 @@ begin
  end if;
  if p.revision<>_expected_revision then raise exception 'cloud_revision_conflict' using errcode='PT409'; end if;
  if not exists(select 1 from public.cloud_asset_sessions_v1 s where s.token_hash=encode(digest(_token,'sha256'),'hex')
- and s.project_id=_id and s.request_id=_request_id and s.base_revision=_expected_revision and s.expires_at>now())
+ and s.project_id=_id and s.request_id=_request_id and s.base_revision=_expected_revision and not s.read_only and s.expires_at>now())
  then raise exception 'cloud_session_invalid' using errcode='28000'; end if;
  prefix:=_id::text||'/'||_request_id::text||'/';
  foreach path in array _asset_paths loop
