@@ -216,7 +216,7 @@ end $$;
 create or replace function public.recover_cloud_save_receipt_v1(
  _master_pw text,_id uuid,_request_id uuid,_expected_revision bigint,
  _display_name text,_document jsonb,_asset_paths text[])
-returns jsonb language plpgsql security definer set search_path=public,extensions as $
+returns jsonb language plpgsql security definer set search_path=public,extensions as $receipt$
 declare old public.cloud_save_receipts_v1%rowtype; h text;
 begin
  perform public._cloud_require_master_v1(_master_pw);
@@ -233,7 +233,7 @@ begin
  if not found then return jsonb_build_object('protocol',1,'id',_id,'request_id',_request_id,'exists',false); end if;
  if old.request_hash is distinct from h then raise exception 'cloud_request_reused' using errcode='22023'; end if;
  return jsonb_build_object('protocol',1,'id',_id,'request_id',_request_id,'exists',true,'receipt',old.receipt);
-end $;
+end $receipt$;
 revoke all on function public.recover_cloud_save_receipt_v1(text,uuid,uuid,bigint,text,jsonb,text[]) from public,anon,authenticated;
 grant execute on function public.recover_cloud_save_receipt_v1(text,uuid,uuid,bigint,text,jsonb,text[]) to anon,authenticated;
 

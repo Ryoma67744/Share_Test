@@ -157,7 +157,9 @@ async function verifySelectedFolderShareConcurrency(){
  console.log('PostgreSQL selected folder sharing: PASS (seven selected/four unknown retained, workspace CAS, same-tree selection/settings races, selected target deletion, held KEY SHARE locks, atomic failures)');
 }
 async function verifyPrivateCloudPersistence(){
- await query(fs.readFileSync(path.join(__dirname,'../supabase/cloud_private_v1.sql'),'utf8'));
+ const cloudSql=fs.readFileSync(path.join(__dirname,'../supabase/cloud_private_v1.sql'),'utf8');
+ assert.doesNotMatch(cloudSql,/\bas \$(?:\r?\n)|\bend \$;/i,'SQL function dollar quoting must not collapse to a single dollar');
+ await query(cloudSql);
  const a=randomUUID(),b=randomUUID(),req=randomUUID(),req2=randomUUID(),req3=randomUUID();
  const call=(name,args)=>'select public.'+name+'('+args.join(',')+');';
  const arg=sqlString;
