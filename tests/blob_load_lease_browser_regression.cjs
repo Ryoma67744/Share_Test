@@ -9,7 +9,7 @@ const sourceCode=fs.readFileSync(path.join(root,'viewer/source-loader.js'),'utf8
 const start=html.indexOf('const ProjectStorage = (() => {'),wrapper=html.slice(start,html.indexOf('\n})();',start)+6);
 function method(name){const at=html.indexOf('    async '+name+'(');assert.ok(at>=0,name);return html.slice(at,html.indexOf('\n    },',at)+6);}
 function helper(name){let at=html.indexOf('function '+name+'(');assert.ok(at>=0,name);if(html.slice(at-6,at)==='async ')at-=6;return html.slice(at,html.indexOf('\n}',at)+2);}
-const preflightScripts=['project-archive.js','msi-ratio-model.js','cloud-migration-preview.js','cloud-integrity.js','cloud-document.js','cloud-scientific-restore.js','cloud-save-preflight.js'];
+const preflightScripts=['project-archive.js','msi-ratio-model.js','cloud-migration-preview.js','cloud-integrity.js','cloud-document.js','cloud-scientific-restore.js','cloud-save-preflight.js','cloud-pending-journal.js'];
 const preflightCode=new Map(preflightScripts.map(name=>['/preflight/'+name,fs.readFileSync(path.join(root,'viewer',name),'utf8')]));
 const harness=`<!doctype html><meta charset="utf-8"><title>Cloud load lease fixture</title><script src="/safety.js"></script><script src="/share-refresh.js"></script><script src="/source-loader.js"></script>${preflightScripts.map(name=>'<script src="/preflight/'+name+'"></script>').join('')}<script>
 const uid=p=>p+'_'+crypto.randomUUID(),nowIso=()=>new Date().toISOString();
@@ -51,6 +51,28 @@ async function main(){
   browser=await chromium.launch({headless:true,channel:'chromium',executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
   const context=await browser.newContext(),a=await context.newPage(),b=await context.newPage(),errors=[];
   for(const p of [a,b]){p.on('pageerror',e=>{errors.push(e.message);console.error('fixture page error:',e.message);});await p.goto(origin+'/viewer');await p.waitForFunction(()=>window.ready);}
+  // Separate durable journal DB; no actual remote mutation or project data.
+  const pending=await a.evaluate(async()=>{
+   const projectId='33333333-3333-4333-8333-333333333333',requestId='44444444-4444-4444-8444-444444444444';
+   const manifest=await CloudIntegrity.buildManifest({projectId,requestId,references:[],readBlob:async()=>null});
+   const payload=CloudDocument.serialize({project:{id:'journal-local',storageRevision:0,displayName:'Journal fixture',sections:[],rois:[]},projectId,manifest,expectedStorageRevision:0,referenceBindings:[]});
+   return {projectId,requestId,localId:'journal-local',expectedStorageRevision:0,expectedRevision:0,...payload};
+  });
+  const journalResult=await Promise.all([a,b].map(p=>p.evaluate(x=>CloudPendingJournal.create().record(x),pending)));
+  assert.deepEqual(journalResult[0],journalResult[1],'same request commits once across tabs');
+  await a.reload();await a.waitForFunction(()=>window.ready);
+  assert.deepEqual((await a.evaluate(id=>CloudPendingJournal.create().read(id),pending.projectId)).input,pending);
+  const recovery=await b.evaluate(async input=>{
+   const j=CloudPendingJournal.create(),missing=await j.recover(input.projectId,async()=>null);
+   const receipt=await j.recover(input.projectId,async x=>({protocol:1,id:x.projectId,request_id:x.requestId,revision:x.expectedRevision+1,updated_at:new Date().toISOString()}));
+   let wrong,conflict,secret;
+   try{await j.recover(input.projectId,async()=>({protocol:1,id:input.projectId,request_id:'wrong',revision:1,updated_at:new Date().toISOString()}));}catch(e){wrong=e.code;}
+   try{await j.record({...input,expectedRevision:1});}catch(e){conflict=e.code;}
+   try{await j.record({...input,session:{token:'never store'}});}catch(e){secret=e.code;}
+   return {missing,receipt,wrong,conflict,secret,row:await j.read(input.projectId)};
+  },pending);
+  assert.equal(recovery.missing.state,'unresolved');assert.equal(recovery.receipt.state,'receipt-observed');assert.equal(recovery.wrong,'CLOUD_JOURNAL_RECEIPT');assert.equal(recovery.conflict,'CLOUD_JOURNAL_UNRESOLVED_REQUEST');assert.equal(recovery.secret,'CLOUD_JOURNAL_INPUT');assert.deepEqual(recovery.row.input,pending);assert.equal(recovery.row.state,'pending');
+  console.log('Cloud pending journal: PASS (real IndexedDB, cross-tab idempotency, reload, unresolved request guard, no credentials, read-only receipt recovery)');
   // Real production storage wrapper, two tabs and synthetic originals only.
   const prepared=await a.evaluate(async()=>{
    const id='preflight-original',localId='preflight-local';
