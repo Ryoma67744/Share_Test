@@ -7,7 +7,7 @@ const projectId='11111111-1111-4111-8111-111111111111',requestId='22222222-2222-
 async function main(){
  const numerator={blobId:'msi',sourceFileId:'stable-source',kind:'parquet',colIdx:1,name:'A'},denominator={...numerator,colIdx:2,name:'B'};
  const binding={numerator:ratio.makeInputRef(numerator,'MSI_A'),denominator:ratio.makeInputRef(denominator,'MSI_B'),coordinateConfirmed:true};
- const project={id:'local',storageRevision:7,displayName:'fixture',meta:{msiRatios:{schemaVersion:1,definitions:[{id:'ratio',name:'A/B',revision:1,operation:'divide',calculationVersion:'msi-ratio-v1',numeratorPolicy:'nonnegative',invalidPolicy:'exclude',denominatorMin:0,bindings:{s:binding}}]},roiMedia:{items:[{id:'p',blobId:'photo'}]}},sections:[{id:'s',ordinal:1,meta:{alignment:{bySource:{x:{T_he_to_msi:[1,0,0,1,2,3]}}}},images:{HE:{blobId:'he'}},msiSeries:{MSI_A:numerator,MSI_B:denominator},msiFiles:{f:{blobId:'msi'}}}],rois:[{sectionId:'s',colorKey:'roi',polyMsi:[[0,0],[1,0],[1,1]]}],memo:{freeNote:'scientific fixture'}};
+ const project={id:'local',storageRevision:7,displayName:'fixture',meta:{msiRatios:{schemaVersion:1,definitions:[{id:'ratio',name:'A/B',revision:1,operation:'divide',calculationVersion:'msi-ratio-v1',numeratorPolicy:'nonnegative',invalidPolicy:'exclude',denominatorMin:0,bindings:{s:binding}}]},roiMedia:{items:[{id:'p',blobId:'photo'}]}},sections:[{id:'s',ordinal:1,meta:{alignment:{HE:{bySource:{x:{T_he_to_msi:[1,0,0,1,2,3]}}}}},images:{HE:{blobId:'he'}},msiSeries:{MSI_A:numerator,MSI_B:denominator},msiFiles:{f:{blobId:'msi'}}}],rois:[{sectionId:'s',colorKey:'roi',polyMsi:[[0,0],[1,0],[1,1]]}],memo:{freeNote:'scientific fixture'}};
  const referenceBindings=[{label:'s/images/HE',blobId:'he'},{label:'s/msiSeries/MSI_A',blobId:'msi'},{label:'s/msiSeries/MSI_B',blobId:'msi'},{label:'s/msiFiles/f',blobId:'msi'},{label:'roiMedia/p',blobId:'photo'}];
  const readBlob=async id=>({id,blob:new Blob([id])});
  const manifest=await buildManifest({projectId,requestId,references:referenceBindings,readBlob,subtle:webcrypto.subtle});
@@ -19,8 +19,10 @@ async function main(){
  await assert.rejects(verifyRoundTrip({...args,readOriginal:async path=>({...records.get(path),blob:new Blob(['corrupt'])})}),/CLOUD_ORIGINAL_MISMATCH/);
  const unsupported=structuredClone(project);unsupported.meta.msiRatios.schemaVersion=99;
  assert.throws(()=>scientific(unsupported),/CLOUD_SCIENCE_RATIO_INVALID/);
- const badAlignment=structuredClone(project);badAlignment.sections[0].meta.alignment.bySource.x.alignmentContractVersion=2;
+ const badAlignment=structuredClone(project);badAlignment.sections[0].meta.alignment.HE.bySource.x.alignmentContractVersion=2;
  assert.throws(()=>scientific(badAlignment),/CLOUD_SCIENCE_ALIGNMENT_INVALID/);
+ const wrongRoot=structuredClone(project);wrongRoot.sections[0].meta.alignment=wrongRoot.sections[0].meta.alignment.HE;
+ assert.throws(()=>scientific(wrongRoot),/CLOUD_SCIENCE_ALIGNMENT_INVALID/);
  const old=structuredClone(project);for(const entry of Object.values(old.sections[0].msiSeries))delete entry.sourceFileId;
  old.meta.msiRatios.definitions[0].bindings.s={numerator:ratio.makeInputRef(old.sections[0].msiSeries.MSI_A,'MSI_A'),denominator:ratio.makeInputRef(old.sections[0].msiSeries.MSI_B,'MSI_B'),coordinateConfirmed:true};
  await assert.rejects(verifyRoundTrip({...args,project:old}),/CLOUD_SCIENCE_RATIO_INVALID/);

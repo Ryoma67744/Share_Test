@@ -9,7 +9,17 @@
  const fail=code=>Object.assign(new Error(code),{code});
  function scientific(project){
   if(!archive||!ratio||typeof archive.validateAlignmentContracts!=='function'||typeof ratio.validateProjectReferences!=='function')throw fail('CLOUD_SCIENCE_VALIDATOR_UNAVAILABLE');
-  try{archive.validateAlignmentContracts(project);}catch(_){throw fail('CLOUD_SCIENCE_ALIGNMENT_INVALID');}
+  try{
+   // Alignment roots contain records keyed by image layer. The nested
+   // collection names cannot stand in for a missing layer wrapper.
+   const roots=[project?.alignment,project?.meta?.alignment,...(project?.sections||[]).map(s=>s?.meta?.alignment)];
+   for(const root of roots)if(root!=null){
+    if(typeof root!=='object'||Array.isArray(root))throw Error('invalid alignment root');
+    for(const key of ['bySource','byFrame','sharedByCoordinate','byGroup','alignmentContractVersion','renderContract','T_he_to_msi'])
+     if(Object.prototype.hasOwnProperty.call(root,key))throw Error('alignment layer wrapper missing');
+   }
+   archive.validateAlignmentContracts(project);
+  }catch(_){throw fail('CLOUD_SCIENCE_ALIGNMENT_INVALID');}
   const checked=ratio.validateProjectReferences(project);
   if(!checked.valid||!checked.supported)throw fail('CLOUD_SCIENCE_RATIO_INVALID');
  }
