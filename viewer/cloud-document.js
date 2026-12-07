@@ -106,5 +106,31 @@
   rejectTransport(clean.project,allowed);
   return true;
  }
- return {serialize,validateDocument};
+ // A detached candidate, never an IndexedDB write. Every supplied local
+ // record must already contain the exact verified bytes for its cloud path.
+ async function restoreCandidate({document,projectId,assetPaths,localId,readOriginal,subtle,signal,maxBytes}){
+  validateDocument({document,projectId,assetPaths});
+  if(!id(localId)||typeof readOriginal!=='function')throw fail('CLOUD_RESTORE_INPUT');
+  const active=()=>{if(signal?.aborted)throw fail('CLOUD_RESTORE_CANCELLED');};
+  // Freeze both the validated document and manifest before the first await.
+  const snapshot=copy(document),byPath=new Map(),ids=new Set();
+  for(const asset of snapshot.originalManifest.assets){
+   active();const rec=await readOriginal(asset.path);active();
+   if(!obj(rec)||rec.path!==asset.path||!id(rec.id)||ids.has(rec.id))throw fail('CLOUD_RESTORE_ORIGINAL');
+   const localBlobId=rec.id;
+   await integrity.verifyOriginal(asset,rec.blob,{subtle,signal,maxBytes});active();
+   byPath.set(asset.path,localBlobId);ids.add(localBlobId);
+  }
+  const project=snapshot.project;
+  visit(project,entry=>{
+   const blobId=byPath.get(entry.cloudAssetPath);
+   if(!blobId)throw fail('CLOUD_RESTORE_ORIGINAL');
+   delete entry.cloudAssetPath;entry.blobId=blobId;
+  });
+  project.id=localId;
+  // No storageRevision is synthesized: the actual persistence layer must
+  // use create-only CAS and attach the real committed revision separately.
+  active();return project;
+ }
+ return {serialize,validateDocument,restoreCandidate};
 });
