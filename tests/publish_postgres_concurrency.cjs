@@ -156,6 +156,57 @@ async function verifySelectedFolderShareConcurrency(){
  assert.deepEqual(await json("select index_doc from public.folder_shares where slug='selected-share';"),doc);
  console.log('PostgreSQL selected folder sharing: PASS (seven selected/four unknown retained, workspace CAS, same-tree selection/settings races, selected target deletion, held KEY SHARE locks, atomic failures)');
 }
+async function verifyPrivateCloudPersistence(){
+ await query(fs.readFileSync(path.join(__dirname,'../supabase/cloud_private_v1.sql'),'utf8'));
+ const a=randomUUID(),b=randomUUID(),req=randomUUID(),req2=randomUUID(),req3=randomUUID();
+ const call=(name,args)=>'select public.'+name+'('+args.join(',')+');';
+ const arg=sqlString;
+ const asAnon=(sql,token)=>'begin; set local role anon; '+(token?'select set_config(\'request.headers\','+arg(JSON.stringify({'x-cloud-token':token}))+',true); ':'')+sql+' rollback;';
+ const bad=async(sql,pattern)=>{const r=await session('cloud-denied').finish(sql);assert.notEqual(r.code,0);assert.match(r.stderr,pattern);};
+ const create=(id,name,password=pw)=>call('create_cloud_project_v1',[arg(password),arg(id),arg(name)]);
+ await bad(asAnon(create(a,'Secret','wrong')),/unauthorized/);
+ await query(asAnon(create(a,'Private A')) .replace(' rollback;',' commit;'));
+ await query(create(b,'Private B'));
+ await bad(create(a,'Duplicate'),/cloud_project_exists/);
+ assert.equal(await query("select public from storage.buckets where id='cloud-originals-v1';"),'f');
+ assert.equal(await query("select public from storage.buckets where id='atlases';"),'t');
+ await bad(asAnon('select * from public.cloud_projects_v1;'),/permission denied/);
+ await bad(asAnon(call('list_cloud_projects_v1',[arg('wrong')])),/unauthorized/);
+ assert.equal((await json(call('list_cloud_projects_v1',[arg(pw)]))).length,2);
+ assert.equal((await json(call('get_cloud_project_v1',[arg(pw),arg(a)]))).revision,0);
+ const request=(id,request,rev)=>call('request_cloud_asset_session_v1',[arg(pw),arg(id),arg(request),rev]);
+ const ticket=await json(request(a,req,0)),other=await json(request(b,req2,0)),stale=await json(request(a,req3,0));
+ const path=ticket.object_prefix+'original.bin',foreign=other.object_prefix+'secret.bin',stalePath=stale.object_prefix+'stale.bin';
+ const insert=p=>"insert into storage.objects(bucket_id,name) values('cloud-originals-v1',"+arg(p)+");";
+ const commitAnon=(sql,token)=>asAnon(sql,token).replace(' rollback;',' commit;');
+ await bad(asAnon(insert(path)),/row-level security/);
+ await bad(asAnon(insert(foreign),ticket.token),/row-level security/);
+ await bad(asAnon(insert(ticket.object_prefix+'../escape'),ticket.token),/row-level security/);
+ await query(commitAnon(insert(path),ticket.token));
+ await query(commitAnon(insert(foreign),other.token));
+ await query(commitAnon(insert(stalePath),stale.token));
+ assert.equal(await query(asAnon("select count(*) from storage.objects where bucket_id='cloud-originals-v1';")),'0');
+ assert.match(await query(asAnon("select count(*) from storage.objects where bucket_id='cloud-originals-v1';",ticket.token)),/\n2$/);
+ assert.match(await query(asAnon("select count(*) from storage.objects where name="+arg(foreign)+";",ticket.token)),/\n0$/);
+ const save=(tk,r,rev,paths,doc={memo:'private synthetic'})=>call('save_cloud_project_v1',[arg(pw),arg(tk),arg(a),arg(r),rev,arg('Private A'),arg(JSON.stringify(doc))+'::jsonb','array['+paths.map(arg).join(',')+']::text[]']);
+ await bad(save(ticket.token,req,0,[foreign]),/cloud_asset_missing_or_wrong_request/);
+ await bad(save(ticket.token,req,0,[stalePath]),/cloud_asset_missing_or_wrong_request/);
+ await bad(save(ticket.token,req,0,[ticket.object_prefix+'missing.bin']),/cloud_asset_missing_or_wrong_request/);
+ const receipt=await json(save(ticket.token,req,0,[path]));
+ assert.equal(receipt.revision,1);
+ assert.deepEqual(await json(save(ticket.token,req,0,[path])),receipt);
+ await bad(save(ticket.token,req,0,[path],{memo:'changed'}),/cloud_request_reused/);
+ await bad(save(stale.token,req3,0,[stalePath]),/cloud_revision_conflict/);
+ await bad(asAnon(insert(ticket.object_prefix+'late.bin'),ticket.token),/row-level security/);
+ await query(commitAnon("update storage.objects set name='overwritten' where name="+arg(path)+"; delete from storage.objects where name="+arg(path)+";",ticket.token));
+ assert.equal(await query("select count(*) from storage.objects where name="+arg(path)+";"),'1');
+ const saved=await json(call('get_cloud_project_v1',[arg(pw),arg(a)]));
+ assert.equal(saved.revision,1);assert.deepEqual(saved.asset_paths,[path]);assert.equal(saved.document.memo,'private synthetic');
+ await query("update public.cloud_asset_sessions_v1 set expires_at=now()-interval '1 minute' where project_id="+arg(a)+";");
+ assert.match(await query(asAnon("select count(*) from storage.objects where name="+arg(path)+";",ticket.token)),/\n0$/);
+ assert.equal(await query("select publish_revision||':'||display_name from public.projects where slug='race';"),'3:Retried once');
+ console.log('Private cloud persistence: PASS (master authentication, scoped private assets, immutable originals, revision CAS, exact receipt retry, legacy isolation)');
+}
 async function main(){
  assert.equal(await query("select count(*) from information_schema.tables where table_schema in ('public','storage');"),'0','database must be empty; no existing data is removed');
  await query(`create role anon;create role authenticated;create schema extensions;create extension pgcrypto with schema extensions;
@@ -185,6 +236,7 @@ async function main(){
  assert.equal(await query("select publish_revision||':'||display_name from public.projects where slug='race';"),'3:Retried once');
  await verifyFolderShareConcurrency();
  await verifySelectedFolderShareConcurrency();
+ await verifyPrivateCloudPersistence();
  console.log('PostgreSQL multi-connection publish safety: PASS (update/create races, concurrent retry, atomic failure)');
 }
 main().catch(error=>{console.error(error.message);process.exitCode=1;});
