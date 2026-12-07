@@ -1,9 +1,45 @@
 'use strict';
-const assert=require('node:assert/strict'),{webcrypto}=require('node:crypto');
+const assert=require('node:assert/strict'),{webcrypto,createHash}=require('node:crypto');
 const {buildManifest,validateManifest,verifyOriginal,verifyReceipt}=require('../viewer/cloud-integrity.js');
 const projectId='11111111-1111-4111-8111-111111111111',requestId='22222222-2222-4222-8222-222222222222';
 const refs=[{label:'s/images/HE',blobId:'x'},{label:'s/msiFiles/a',blobId:'y'},{label:'s/msiSeries/a',blobId:'y'},{label:'roiMedia/p',blobId:'z'}];
+async function chunkedHashRegression(){
+ const chunk=1024*1024;
+ const bytes=Buffer.alloc(2*chunk+1);
+ for(let i=0;i<bytes.length;i++)bytes[i]=i&255;
+ class BoundedBlob extends Blob {
+  constructor(parts){super(parts);this.ranges=[];}
+  async arrayBuffer(){throw Error('whole original read');}
+  slice(start,end){assert.ok(end-start<=chunk);this.ranges.push([start,end]);return super.slice(start,end);}
+ }
+ const args={projectId,requestId,references:[refs[0]],subtle:webcrypto.subtle};
+ for(const size of [chunk+1,chunk+55,chunk+56,chunk+63,chunk+64,2*chunk,2*chunk+1]){
+  const input=bytes.subarray(0,size),blob=new BoundedBlob([input]);
+  const expected=createHash('sha256').update(input).digest('hex');
+  const manifest=await buildManifest({...args,readBlob:async id=>({id,blob})});
+  assert.equal(manifest.assets[0].sha256,expected);
+  assert.equal(manifest.assets[0].bytes,size);
+  const ranges=[];for(let i=0;i<size;i+=chunk)ranges.push([i,Math.min(i+chunk,size)]);
+  assert.deepEqual(blob.ranges,ranges);
+  assert.ok(await verifyOriginal(manifest.assets[0],blob,args));
+  assert.deepEqual(blob.ranges,[...ranges,...ranges]);
+ }
+ const blob=new BoundedBlob([bytes]);
+ await assert.rejects(buildManifest({...args,maxBytes:chunk,readBlob:async id=>({id,blob})}),/CLOUD_ORIGINAL_SIZE_LIMIT/);
+ assert.equal(blob.ranges.length,0);
+ await assert.rejects(verifyOriginal({sha256:'0'.repeat(64),bytes:blob.size},blob,args),/CLOUD_ORIGINAL_MISMATCH/);
+ const ac=new AbortController();
+ class CancelBlob extends BoundedBlob{
+  slice(start,end){const part=super.slice(start,end);return {arrayBuffer:async()=>{const value=await part.arrayBuffer();ac.abort();return value;}};}
+ }
+ const cancelled=new CancelBlob([bytes]);
+ await assert.rejects(buildManifest({...args,signal:ac.signal,readBlob:async id=>({id,blob:cancelled})}),/CLOUD_INTEGRITY_CANCELLED/);
+ assert.equal(cancelled.ranges.length,1);
+ class ShortBlob extends BoundedBlob{slice(start,end){return super.slice(start,end-1);}}
+ await assert.rejects(buildManifest({...args,readBlob:async id=>({id,blob:new ShortBlob([bytes])})}),/CLOUD_ORIGINAL_MISMATCH/);
+}
 async function main(){
+ await chunkedHashRegression();
  const reads=[],readBlob=async id=>{reads.push(id);return {id,blob:new Blob([id==='x'||id==='z'?'abc':'xyz'])};};
  const args={projectId,requestId,references:refs,readBlob,subtle:webcrypto.subtle};
  const manifest=await buildManifest(args);
