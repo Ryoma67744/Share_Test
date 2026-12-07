@@ -98,7 +98,7 @@ async function main(){
     return {id:project.id,project:await ProjectStorage.getProject(project.id),ids:(await ProjectStorage.listProjects()).map(p=>p.id)};
    };
    f.snapshot=async()=>({active:App.project.id,project:await ProjectStorage.getProject(f.id),projects:await ProjectStorage.listProjects(),
-    contextRefreshing:_publishContext({id:f.id},f.slug).refreshing,operation:!!App._shareRefreshOperation,error:f.error});
+    contextRefreshing:!!_publishContext({id:f.id},f.slug).refreshing,operation:!!App._shareRefreshOperation,error:f.error});
    f.rows=async()=>{const db=await ProjectStorage.open();return new Promise((resolve,reject)=>{const tx=db.transaction(['blobs','blob_pins'],'readonly'),out={};
     for(const name of ['blobs','blob_pins']){const r=tx.objectStore(name).getAll();r.onsuccess=()=>out[name]=r.result.map(row=>({id:row.id,kind:row.kind}));}
     tx.oncomplete=()=>resolve(out);tx.onerror=()=>reject(tx.error);});};
@@ -156,6 +156,23 @@ async function main(){
   assert.equal(requests.filter(r=>r.path.includes('/publish-v2/two/')).length,4);
   assert.equal(requests.some(r=>r.path.includes('/publish-v2/one/')),false);
   await noImportLeases();
+  // Exercise the actual timer/RPC path, not only direct refresh invocation.
+  const polledBefore=await prepare('automatic-poll');
+  await page.evaluate(()=>{
+    App._publishDirty=false;document.activeElement?.blur();
+    refreshFixture.revisionChecks=0;
+    SupabaseClient.getPublishStateV2=async()=>{refreshFixture.revisionChecks++;return {exists:true,server_revision:refreshFixture.doc.publish_revision};};
+    App._startCloudRevisionPoll();
+  });
+  await page.waitForFunction(()=>App.project?.shareInfo?.serverRevision===2 && !App._shareRefreshOperation,{},{timeout:15000});
+  await page.evaluate(()=>App._stopCloudRevisionPoll());
+  const polledAfter=await complete();
+  assert.equal(polledAfter.active,polledBefore.id);
+  assert.equal(polledAfter.project.sections.length,6);
+  assert.ok(await page.evaluate(()=>refreshFixture.revisionChecks)>=1);
+  assert.equal(requests.filter(r=>r.path.includes('/publish-v2/two/')).length,4);
+  await noImportLeases();
+
   const dirtyAutomatic=await prepare('automatic-dirty',true);
   await page.evaluate(async()=>{document.activeElement?.blur();await App.refreshFromShare({automatic:true});});
   await unchanged(dirtyAutomatic);

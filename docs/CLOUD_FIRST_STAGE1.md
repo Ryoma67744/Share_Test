@@ -6,3 +6,5 @@ This is not the final migration. The current private publish writer requires a v
 
 ## Verification
 Run node tests/cloud_revision_regression.cjs and the existing share refresh, store, publication and browser regression suites. Test on staging with synthetic data across two independent browser profiles, including edits during download, loss of connectivity, private project password behavior and stale/unknown baselines. Do not merge or deploy before CI and manual review. No production database or existing research data is changed by this branch.
+
+Background refresh uses the already-cached master credential without password prompts or legacy fallback. An expired/invalid credential suspends background authentication; the user can check the shared version manually. The clean saved-revision badge opens comparison rather than republishing. New successful publications also start revision monitoring. Browser tests include direct automatic refresh, actual timer/RPC refresh and dirty baseline protection.

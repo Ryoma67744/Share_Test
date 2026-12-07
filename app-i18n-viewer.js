@@ -1,6 +1,10 @@
 /* Viewer UI messages. Source names, numeric formats and persisted values are not translated. */
 (function(global){
   if(global.AppI18n)global.AppI18n.register("viewer", {
+  "このPCが最後に確認または保存した公開版です。更新を自動確認します。クリックで共有の最新版を確認できます。": "Last checked or saved cloud revision. Updates are checked automatically. Click to check the latest shared version.",
+  "同期認証が必要": "Cloud authentication required",
+  "サーバー最新版未確認": "Cloud revision unverified",
+  "共有の最新版を取得中": "Receiving cloud update",
   "他のHE/IF画像が従来形式の位置合わせを使用するため、表示を変えずに補完できることを確認できません。": "Another HE/IF image uses a legacy alignment. Recovery without changing its display could not be verified.",
   "欠落": "Missing",
   "位置合わせの復旧": "Alignment recovery",
