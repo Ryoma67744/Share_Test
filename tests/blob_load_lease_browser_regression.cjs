@@ -9,12 +9,54 @@ const sourceCode=fs.readFileSync(path.join(root,'viewer/source-loader.js'),'utf8
 const start=html.indexOf('const ProjectStorage = (() => {'),wrapper=html.slice(start,html.indexOf('\n})();',start)+6);
 function method(name){const at=html.indexOf('    async '+name+'(');assert.ok(at>=0,name);return html.slice(at,html.indexOf('\n    },',at)+6);}
 function helper(name){let at=html.indexOf('function '+name+'(');assert.ok(at>=0,name);if(html.slice(at-6,at)==='async ')at-=6;return html.slice(at,html.indexOf('\n}',at)+2);}
-const preflightScripts=['project-archive.js','msi-ratio-model.js','cloud-migration-preview.js','cloud-integrity.js','cloud-document.js','cloud-scientific-restore.js','cloud-save-preflight.js','cloud-pending-journal.js'];
+const preflightScripts=['project-archive.js','msi-ratio-model.js','cloud-migration-preview.js','cloud-integrity.js','cloud-document.js','cloud-scientific-restore.js','cloud-save-preflight.js','cloud-pending-journal.js','cloud-pending-recovery.js'];
 const preflightCode=new Map(preflightScripts.map(name=>['/preflight/'+name,fs.readFileSync(path.join(root,'viewer',name),'utf8')]));
 const harness=`<!doctype html><meta charset="utf-8"><title>Cloud load lease fixture</title><script src="/safety.js"></script><script src="/share-refresh.js"></script><script src="/source-loader.js"></script>${preflightScripts.map(name=>'<script src="/preflight/'+name+'"></script>').join('')}<script>
 const uid=p=>p+'_'+crypto.randomUUID(),nowIso=()=>new Date().toISOString();
 ${wrapper}
 window.storage=ProjectStorage;
+// Explicit development-only store sharing a separate synthetic database
+// between test tabs; the production wrapper above is intentionally unchanged.
+let adoptionDb;
+window.devStore=ProjectStoreSafety.create({
+ enableCloudAdoptionDevelopment:true,uid,
+ indexRowFor:p=>({id:p.id,storageRevision:p.storageRevision,displayName:p.displayName}),
+ transaction:async(names,mode)=>{
+  if(!adoptionDb)adoptionDb=new Promise((resolve,reject)=>{
+   const r=indexedDB.open('fixture-cloud-adoption',ProjectStoreSafety.VERSION);
+   r.onupgradeneeded=()=>ProjectStoreSafety.upgrade(r.result);
+   r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+  });
+  return (await adoptionDb).transaction(names,mode);
+ }
+});
+window.devJournal=CloudPendingJournal.create({dbName:'fixture-cloud-adoption-journal'});
+window.adoptionArgs=input=>{
+ const at='2026-12-08T00:00:00Z';
+ const receipt={protocol:1,id:input.projectId,request_id:input.requestId,revision:input.expectedRevision+1,updated_at:at};
+ const remote={protocol:1,id:input.projectId,revision:receipt.revision,display_name:input.displayName,document:input.document,asset_paths:input.assetPaths,updated_at:at};
+ return {journal:devJournal,storage:devStore,masterPassword:'synthetic-fixture-only',projectId:input.projectId,
+  client:{
+   recoverReceipt:async()=>structuredClone(receipt),
+   getProject:async()=>structuredClone(remote),
+   readSession:async()=>({revision:receipt.revision}),
+   download:async()=>{
+    if(window.holdAdoptionDownload){window.holdAdoptionDownload=false;await new Promise(resolve=>{window.resumeAdoptionDownload=resolve;});}
+    return new Blob(['immutable adoption fixture']);
+   },
+   saveProject:()=>{throw Error('unexpected remote save');},
+   upload:()=>{throw Error('unexpected remote upload');}
+  }};
+};
+window.makeAdoptionFixture=async(suffix)=>{
+ const projectId='55555555-5555-4555-8555-55555555555'+suffix,requestId='66666666-6666-4666-8666-66666666666'+suffix,localId='adoption-local-'+suffix,blobId='adoption-raw-'+suffix;
+ await devStore.putBlob({id:blobId,blob:new Blob(['immutable adoption fixture'])});
+ const p=await devStore.putProject({id:localId,displayName:'Adoption fixture '+suffix,sections:[{id:'s',images:{HE:{blobId}}}],rois:[]},{createOnly:true});
+ return CloudSavePreflight.withPrepared({storage:devStore,localId,expectedStorageRevision:p.storageRevision,projectId,requestId},async ctx=>{
+  const input={projectId,requestId,localId,expectedStorageRevision:p.storageRevision,expectedRevision:0,...ctx.snapshot};
+  await devJournal.record(input);return input;
+ });
+};
 const _shareAlignBySection=new Map(),captureSectionAlignment=()=>({}),loadShareOverlays=()=>[],_overlaysFromSections=()=>[];
 const ensureMemoShape=x=>x||{},roiMediaRegistryFromDoc=()=>({version:1,items:[]}),groupRoiRowsByColor=()=>[],remapRoiGeometry=x=>x;
 let _shareTokenExpired=false;const _isExpiredTokenError=e=>e.code==='28000',_noteShareTokenExpired=()=>{_shareTokenExpired=true;};
@@ -102,6 +144,63 @@ async function main(){
   assert.equal(clean,true,'failed preflight releases only its borrowed lease');
   await b.evaluate(id=>storage.deleteProject(id),prepared.localId);
   console.log('Cloud save preflight real IndexedDB: PASS (borrowed pin, concurrent edit, unchanged bytes, cleanup)');
+  // Exercise the actual integrated marker and durable journal on real IDB.
+  const adoption=await a.evaluate(()=>makeAdoptionFixture('1'));
+  const adopted=await a.evaluate(input=>CloudPendingRecovery.recordPendingBaseline(adoptionArgs(input)),adoption);
+  assert.equal(adopted.state,'baseline-marker-recorded');assert.equal(adopted.assetCount,1);
+  assert.equal(adopted.marker.adoptedStorageRevision,adoption.expectedStorageRevision+1);
+  assert.equal(await b.evaluate(input=>CloudSavePreflight.pendingDigest(input),adoption),adopted.marker.payloadSha256);
+  const observed=await b.evaluate(async input=>({marker:await devStore.readCloudAdoptionMarker(input.projectId),row:await devJournal.read(input.projectId),project:await devStore.getProject(input.localId)}),adoption);
+  assert.deepEqual(observed.marker,{marker:adopted.marker,state:'baseline-present'});
+  assert.deepEqual(observed.row.input,adoption);assert.equal(observed.row.state,'pending');
+  assert.equal(observed.project.storageRevision,adopted.marker.adoptedStorageRevision);
+  assert.equal(observed.project.sections[0].images.HE.blobId,'adoption-raw-1');
+  await a.reload();await a.waitForFunction(()=>window.ready);
+  assert.deepEqual(await a.evaluate(id=>devStore.readCloudAdoptionMarker(id),adoption.projectId),observed.marker);
+  assert.deepEqual((await a.evaluate(id=>devJournal.read(id),adoption.projectId)).input,adoption);
+  assert.equal(await a.evaluate(async input=>{try{await CloudPendingRecovery.recordPendingBaseline(adoptionArgs(input));return 'unexpected-success';}catch(e){return e.code;}},adoption),'CLOUD_PREFLIGHT_BASELINE');
+  // A later edit is never mistaken for a fully reconciled adoption.
+  await b.evaluate(async id=>{const p=await devStore.getProject(id);p.displayName='Later edit';await devStore.putProject(p);},adoption.localId);
+  assert.equal((await a.evaluate(id=>devStore.readCloudAdoptionMarker(id),adoption.projectId)).state,'reconciliation-required');
+  // Interleave an actual separate-tab edit while remote original verification
+  // is suspended; the atomic marker must not be recorded.
+  const race=await a.evaluate(()=>makeAdoptionFixture('2'));
+  await a.evaluate(input=>{
+   window.holdAdoptionDownload=true;
+   window.adoptionJob=CloudPendingRecovery.recordPendingBaseline(adoptionArgs(input)).then(value=>({value}),error=>({code:error.code,message:error.message}));
+  },race);
+  await a.waitForFunction(()=>typeof window.resumeAdoptionDownload==='function');
+  assert.equal(await b.evaluate(()=>devStore.deleteBlob('adoption-raw-2')),false);
+  await b.evaluate(async id=>{const p=await devStore.getProject(id);p.displayName='Concurrent edit';await devStore.putProject(p);},race.localId);
+  await a.evaluate(()=>resumeAdoptionDownload());
+  assert.equal((await a.evaluate(()=>adoptionJob)).code,'CLOUD_PREFLIGHT_LOCAL_CHANGED');
+  assert.equal(await b.evaluate(id=>devStore.readCloudAdoptionMarker(id),race.projectId),null);
+  assert.deepEqual((await b.evaluate(id=>devJournal.read(id),race.projectId)).input,race);
+  assert.equal((await b.evaluate(id=>devStore.getProject(id),race.localId)).displayName,'Concurrent edit');
+  // Simulate an interrupted response after the durable marker commits.
+  const lost=await a.evaluate(()=>makeAdoptionFixture('3'));
+  const interrupted=await a.evaluate(async input=>{
+   const commit=devStore.commitCloudAdoptionMarker;
+   devStore.commitCloudAdoptionMarker=async args=>{await commit(args);throw Error('synthetic lost marker response');};
+   try{await CloudPendingRecovery.recordPendingBaseline(adoptionArgs(input));return 'unexpected-success';}catch(e){return e.message;}finally{devStore.commitCloudAdoptionMarker=commit;}
+  },lost);
+  assert.equal(interrupted,'synthetic lost marker response');
+  await a.reload();await a.waitForFunction(()=>window.ready);
+  const recovered=await a.evaluate(async input=>({record:await devStore.readCloudAdoptionMarker(input.projectId),row:await devJournal.read(input.projectId),digest:await CloudSavePreflight.pendingDigest(input)}),lost);
+  assert.equal(recovered.record.state,'baseline-present');assert.equal(recovered.record.marker.payloadSha256,recovered.digest);
+  assert.equal(recovered.record.marker.requestId,lost.requestId);assert.deepEqual(recovered.row.input,lost);
+  assert.equal(recovered.row.state,'pending');
+  // No synthetic originals or borrowed leases are reclaimed by marker recording.
+  const retained=await b.evaluate(async()=>{
+   const db=await adoptionDb;
+   return new Promise((resolve,reject)=>{
+    const tx=db.transaction(['blobs','blob_pins'],'readonly'),blobs=tx.objectStore('blobs').getAll(),pins=tx.objectStore('blob_pins').getAll();
+    tx.oncomplete=()=>resolve({ids:blobs.result.map(r=>r.id).sort(),pins:pins.result});tx.onabort=()=>reject(tx.error);
+   });
+  });
+  assert.deepEqual(retained.ids,['adoption-raw-1','adoption-raw-2','adoption-raw-3']);
+  assert.equal(retained.pins.filter(r=>r.kind==='blob-lease').length,0);
+  console.log('Cloud pending adoption real IndexedDB: PASS (atomic marker, two-tab conflict, reload, lost response, pending and original retention)');
   await a.evaluate(()=>{window.pauseNextWrite=true;window.importJob=app._importProjectFromServer('fixture');});
   await a.waitForFunction(()=>window.pausedBlob);const first=await a.evaluate(()=>pausedBlob);
   await b.evaluate(()=>loadShared());
