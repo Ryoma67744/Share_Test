@@ -17,7 +17,8 @@
   const ak=Object.keys(a).sort(),bk=Object.keys(b).sort();
   return ak.length===bk.length&&ak.every((k,i)=>k===bk[i]&&same(a[k],b[k]));
  }
- async function runRecovery({journal,storage,client,masterPassword,projectId,signal,subtle,maxBytes}={},recordMarker=false,reconcileMarker=false){
+ async function runRecovery({journal,storage,client,masterPassword,projectId,signal,subtle,maxBytes}={},recordMarker=false,reconcileMarker=false,retainEvidence=false){
+  if(retainEvidence&&typeof journal?.retainVerification!=='function')throw fail('CLOUD_RECOVERY_RESOLUTION_DISABLED');
   if(reconcileMarker&&typeof storage?.readCloudAdoptionMarker!=='function')throw fail('CLOUD_RECOVERY_ADOPTION_DISABLED');
   if(recordMarker&&typeof storage?.commitCloudAdoptionMarker!=='function')throw fail('CLOUD_RECOVERY_ADOPTION_DISABLED');
   if(!uuid(projectId)||!journal||typeof journal.read!=='function'||!client||['recoverReceipt','getProject','readSession','download'].some(k=>typeof client[k]!=='function')||typeof masterPassword!=='string'||!masterPassword.trim())throw fail('CLOUD_RECOVERY_INPUT');
@@ -90,6 +91,14 @@
    return checked;
   });
   await checkJournal();await checkMarker();
+  if(retainEvidence){
+   // Record only a historical observation. Even a successful CAS cannot
+   // establish an atomic authority transition across the two databases.
+   const retained=await journal.retainVerification({expectedRow:row,marker:structuredClone(marker)});active();
+   if(!retained||retained.state!=='pending'||!same(retained.input,input)||retained.verification?.kind!=='verified-awaiting-authority'||retained.verification.payloadSha256!==marker.payloadSha256)throw fail('CLOUD_RECOVERY_VERIFICATION_RETAIN_FAILED');
+   await checkMarker();
+   return {state:'verification-retained-pending',marker:structuredClone(marker),assetCount:result.assetCount};
+  }
   if(reconcileMarker)return {state:'verified-marker-baseline',marker:structuredClone(marker),assetCount:result.assetCount};
   if(recordMarker)return {state:'baseline-marker-recorded',marker:result.marker,assetCount:result.assetCount};
   // This is an observation, not an adoption capability. The snapshot lease
@@ -97,5 +106,5 @@
   // local CAS transaction and retain the journal on any ambiguous outcome.
   return {state:'verified-pending-adoption',projectId,requestId:input.requestId,localId:input.localId,expectedStorageRevision:input.expectedStorageRevision,revision:result.revision,assetCount:result.assetCount};
  }
- return {verifyPending:args=>runRecovery(args,false),recordPendingBaseline:args=>runRecovery(args,true),verifyRecordedBaseline:args=>runRecovery(args,false,true)};
+ return {verifyPending:args=>runRecovery(args,false),recordPendingBaseline:args=>runRecovery(args,true),verifyRecordedBaseline:args=>runRecovery(args,false,true),retainRecordedVerification:args=>runRecovery(args,false,true,true)};
 });

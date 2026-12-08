@@ -30,7 +30,7 @@ window.devStore=ProjectStoreSafety.create({
   return (await adoptionDb).transaction(names,mode);
  }
 });
-window.devJournal=CloudPendingJournal.create({dbName:'fixture-cloud-adoption-journal'});
+window.devJournal=CloudPendingJournal.create({dbName:'fixture-cloud-adoption-journal',enableCloudResolutionDevelopment:true});
 window.adoptionArgs=input=>{
  const at='2026-12-08T00:00:00Z';
  const receipt={protocol:1,id:input.projectId,request_id:input.requestId,revision:input.expectedRevision+1,updated_at:at};
@@ -190,6 +190,22 @@ async function main(){
   assert.equal(recovered.record.state,'baseline-present');assert.equal(recovered.record.marker.payloadSha256,recovered.digest);
   assert.equal(recovered.record.marker.requestId,lost.requestId);assert.deepEqual(recovered.row.input,lost);
   assert.equal(recovered.row.state,'pending');
+  // A fresh restart verification can be retained, but never unlocks a
+  // different request; exact stale-row CAS must fail even in another tab.
+  const retainedVerification=await a.evaluate(input=>CloudPendingRecovery.retainRecordedVerification(adoptionArgs(input)),lost);
+  assert.equal(retainedVerification.state,'verification-retained-pending');
+  const savedVerification=await b.evaluate(id=>devJournal.read(id),lost.projectId);
+  assert.equal(savedVerification.state,'pending');
+  assert.deepEqual(savedVerification.input,lost);
+  assert.equal(savedVerification.verification.kind,'verified-awaiting-authority');
+  assert.equal(savedVerification.verification.payloadSha256,recovered.digest);
+  assert.equal(await b.evaluate(async data=>{try{await devJournal.retainVerification({expectedRow:data.row,marker:data.record.marker});return 'unexpected-success';}catch(e){return e.code;}},recovered),'CLOUD_JOURNAL_CHANGED');
+  await a.reload();await a.waitForFunction(()=>window.ready);
+  assert.deepEqual(await a.evaluate(id=>devJournal.read(id),lost.projectId),savedVerification);
+  assert.equal((await a.evaluate(input=>CloudPendingRecovery.retainRecordedVerification(adoptionArgs(input)),lost)).state,'verification-retained-pending');
+  assert.deepEqual(await a.evaluate(id=>devJournal.read(id),lost.projectId),savedVerification);
+  assert.equal(await b.evaluate(async input=>{try{await devJournal.record({...input,expectedRevision:1});return 'unexpected-success';}catch(e){return e.code;}},lost),'CLOUD_JOURNAL_UNRESOLVED_REQUEST');
+  assert.equal(await b.evaluate(()=>typeof CloudPendingJournal.create().retainVerification),'undefined');
   // No synthetic originals or borrowed leases are reclaimed by marker recording.
   const retained=await b.evaluate(async()=>{
    const db=await adoptionDb;

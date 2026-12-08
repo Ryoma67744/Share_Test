@@ -17,7 +17,27 @@
   if(value.document.originalManifest.requestId!==value.requestId||value.document.project.displayName?.trim()!==value.displayName)throw fail('CLOUD_JOURNAL_SCOPE');
   return value;
  }
- function create({indexedDB=globalThis.indexedDB,dbName='desi-cloud-pending-v1'}={}){
+ // Exact comparison for the journal CAS, including key presence and array
+ // order. Unlike a scientific fingerprint, this never omits undefined keys.
+ function same(a,b){
+  if(a===b)return true;
+  if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+  if(Array.isArray(a))return a.length===b.length&&a.every((v,i)=>same(v,b[i]));
+  const ak=Object.keys(a).sort(),bk=Object.keys(b).sort();
+  return ak.length===bk.length&&ak.every((k,i)=>k===bk[i]&&same(a[k],b[k]));
+ }
+ function markerEvidence(marker,input){
+  if(!marker||marker.protocol!==1||marker.kind!=='cloud-adoption-development'||marker.id!=='cloud-adoption-v1:'+input.projectId||marker.projectId!==input.projectId||marker.localId!==input.localId||marker.requestId!==input.requestId||
+     marker.expectedStorageRevision!==input.expectedStorageRevision||marker.adoptedStorageRevision!==input.expectedStorageRevision+1||marker.remoteRevision!==input.expectedRevision+1||typeof marker.payloadSha256!=='string'||!/^[a-f0-9]{64}$/.test(marker.payloadSha256)||!Number.isFinite(Date.parse(marker.committedAt)))throw fail('CLOUD_JOURNAL_VERIFICATION_INVALID');
+  return {protocol:1,kind:'verified-awaiting-authority',projectId:marker.projectId,requestId:marker.requestId,localId:marker.localId,expectedStorageRevision:marker.expectedStorageRevision,adoptedStorageRevision:marker.adoptedStorageRevision,remoteRevision:marker.remoteRevision,payloadSha256:marker.payloadSha256,committedAt:marker.committedAt};
+ }
+ function validateEvidence(e,input){
+  const marker={...e,kind:'cloud-adoption-development',id:'cloud-adoption-v1:'+input.projectId};
+  const expected=markerEvidence(marker,input);
+  if(!same(e,expected))throw fail('CLOUD_JOURNAL_VERIFICATION_INVALID');
+  return expected;
+ }
+ function create({indexedDB=globalThis.indexedDB,dbName='desi-cloud-pending-v1',enableCloudResolutionDevelopment=false}={}){
   if(!indexedDB||typeof indexedDB.open!=='function')throw fail('CLOUD_JOURNAL_UNAVAILABLE');
   function open(){
    return new Promise((resolve,reject)=>{
@@ -44,6 +64,7 @@
    if(!row||row.protocol!==1||row.projectId!==id||row.state!=='pending'||!Number.isFinite(Date.parse(row.createdAt)))throw fail('CLOUD_JOURNAL_CORRUPT');
    const input=validate(row.input);
    if(input.projectId!==id)throw fail('CLOUD_JOURNAL_SCOPE');
+   if(Object.prototype.hasOwnProperty.call(row,'verification'))validateEvidence(row.verification,input);
    return {...row,input};
   }
   async function record(input){
@@ -73,7 +94,27 @@
    if(!receipt||receipt.protocol!==1||receipt.id!==projectId||receipt.request_id!==row.input.requestId||receipt.revision!==row.input.expectedRevision+1||!Number.isFinite(Date.parse(receipt.updated_at)))throw fail('CLOUD_JOURNAL_RECEIPT');
    return {state:'receipt-observed',requestId:row.input.requestId,receipt:structuredClone(receipt)};
   }
-  return {record,read,recover};
+  // Retain historical verification in the *same* durable pending row.
+  // Never delete the request, change its state, or authorize a new request.
+  // The caller must run fresh verification; this CAS does not prove that a
+  // supplied marker is authentic or still current across separate databases.
+  async function retainVerification({expectedRow,marker}={}){
+   if(!enableCloudResolutionDevelopment)throw fail('CLOUD_JOURNAL_RESOLUTION_DISABLED');
+   const expected=validateRow(structuredClone(expectedRow),expectedRow?.projectId);
+   const evidence=markerEvidence(structuredClone(marker),expected.input);
+   return operation('readwrite',expected.projectId,(existing,store)=>{
+    if(!existing)throw fail('CLOUD_JOURNAL_CHANGED');
+    const row=validateRow(existing,expected.projectId);
+    if(!same(row,expected))throw fail('CLOUD_JOURNAL_CHANGED');
+    if(row.verification){
+     if(!same(row.verification,evidence))throw fail('CLOUD_JOURNAL_VERIFICATION_CONFLICT');
+     return row;
+    }
+    const retained={...row,verification:evidence};
+    store.put(retained);return retained;
+   });
+  }
+  return {record,read,recover,...(enableCloudResolutionDevelopment?{retainVerification}:{})};
  }
  return {create};
 });
