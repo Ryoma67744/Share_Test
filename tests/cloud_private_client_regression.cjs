@@ -53,6 +53,26 @@ async function main(){
  assert.throws(()=>create({...options,baseUrl:'http://example.invalid'}),/CLOUD_INVALID_URL/);
  const failing=create({...options,fetch:async()=>({ok:false,status:403})});
  await assert.rejects(failing.download(a,rs,original),/CLOUD_DOWNLOAD_HTTP_403/);
+ // Real Fetch Response streams, including unknown Content-Length.
+ const streamed=parts=>create({...options,fetch:async()=>new Response(new ReadableStream({start(controller){for(const part of parts)controller.enqueue(new Uint8Array(part));controller.close();}}))});
+ assert.deepEqual(new Uint8Array(await (await streamed([[1,2],[3,4]]).download(a,rs,original,{expectedBytes:4})).arrayBuffer()),new Uint8Array([1,2,3,4]));
+ await assert.rejects(streamed([[1,2]]).download(a,rs,original,{expectedBytes:3}),/CLOUD_DOWNLOAD_SIZE_MISMATCH/);
+ let cancelled=false;
+ const excessive=create({...options,fetch:async()=>new Response(new ReadableStream({start(controller){controller.enqueue(new Uint8Array([1,2,3]));},cancel(){cancelled=true;}}))});
+ await assert.rejects(excessive.download(a,rs,original,{expectedBytes:2}),/CLOUD_DOWNLOAD_SIZE_MISMATCH/);
+ assert.equal(cancelled,true);
+ let fetched=0;
+ const guarded=create({...options,fetch:async()=>{fetched++;return new Response(new Uint8Array(2));}});
+ await assert.rejects(guarded.download(a,rs,original,{expectedBytes:3,maxBytes:2}),/CLOUD_DOWNLOAD_SIZE_LIMIT/);
+ await assert.rejects(guarded.download(a,rs,original,{expectedBytes:256*1024*1024+1}),/CLOUD_DOWNLOAD_SIZE_LIMIT/);
+ assert.equal(fetched,0);
+ const ac=new AbortController();ac.abort();
+ await assert.rejects(guarded.download(a,rs,original,{expectedBytes:2,signal:ac.signal}),/CLOUD_DOWNLOAD_CANCELLED/);
+ assert.equal(fetched,0);
+ const noStream=create({...options,fetch:async()=>({ok:true,blob:async()=>{throw Error('unexpected unbounded read');}})});
+ await assert.rejects(noStream.download(a,rs,original,{expectedBytes:2}),/CLOUD_DOWNLOAD_STREAM_REQUIRED/);
+ const broken=create({...options,fetch:async()=>new Response(new ReadableStream({start(controller){controller.error(Error('synthetic transfer interruption'));}}))});
+ await assert.rejects(broken.download(a,rs,original,{expectedBytes:2}),/synthetic transfer interruption/);
  console.log('Cloud private client: PASS (private transport, project/request isolation, fail-closed auth, offline, CAS arguments)');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

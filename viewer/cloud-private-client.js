@@ -34,12 +34,43 @@
    enabled();const value=await rpc(name,{_master_pw:credential(pw),...args},options);
    return value;
   }
-  async function download(projectId,session,path,{signal}={}){
+  // Manifest-bound downloads refuse oversized or truncated bodies before
+  // constructing the returned Blob. Blob assembly is still memory-backed;
+  // this is not a resumable or disk-streaming transfer.
+  async function exactBody(response,expectedBytes,signal){
+   const active=()=>{if(signal?.aborted)throw fail('CLOUD_DOWNLOAD_CANCELLED');};
+   let reader,complete=false;
+   try{
+    active();
+    if(!response.body||typeof response.body.getReader!=='function')throw fail('CLOUD_DOWNLOAD_STREAM_REQUIRED');
+    reader=response.body.getReader();
+    const parts=[];let received=0;
+    for(;;){
+     active();const result=await reader.read();active();
+     if(result.done)break;
+     if(!(result.value instanceof Uint8Array))throw fail('CLOUD_DOWNLOAD_BODY_INVALID');
+     if(result.value.byteLength>expectedBytes-received)throw fail('CLOUD_DOWNLOAD_SIZE_MISMATCH');
+     if(result.value.byteLength){parts.push(result.value.slice());received+=result.value.byteLength;}
+    }
+    if(received!==expectedBytes)throw fail('CLOUD_DOWNLOAD_SIZE_MISMATCH');
+    complete=true;
+    const blob=new Blob(parts);
+    active();return blob;
+   }finally{
+    if(reader){
+     if(!complete){try{await reader.cancel();}catch(_){}}
+     reader.releaseLock();
+    }
+   }
+  }
+  async function download(projectId,session,path,{signal,expectedBytes,maxBytes=256*1024*1024}={}){
    enabled();id(projectId);ticket(session,projectId,undefined,session?.revision);
+   if(expectedBytes!==undefined&&(!Number.isSafeInteger(expectedBytes)||expectedBytes<=0||!Number.isSafeInteger(maxBytes)||maxBytes<=0||expectedBytes>maxBytes))throw fail('CLOUD_DOWNLOAD_SIZE_LIMIT');
+   if(signal?.aborted)throw fail('CLOUD_DOWNLOAD_CANCELLED');
    const url=origin.origin+'/storage/v1/object/authenticated/'+bucket+'/'+pathFor(projectId,path);
    const response=await fetcher(url,{method:'GET',headers:{apikey:anonKey,Authorization:'Bearer '+anonKey,'x-cloud-token':session.token},cache:'no-store',credentials:'omit',redirect:'error',signal});
    if(!response.ok)throw fail('CLOUD_DOWNLOAD_HTTP_'+response.status);
-   return response.blob();
+   return expectedBytes===undefined?response.blob():exactBody(response,expectedBytes,signal);
   }
   async function upload(projectId,requestId,session,path,blob,{signal}={}){
    enabled();id(projectId);id(requestId);ticket(session,projectId,requestId);

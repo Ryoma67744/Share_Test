@@ -83,7 +83,10 @@
     readOriginal:async path=>{
      active();
      if(!session)session=await client.readSession(masterPassword,projectId,savedReceipt.revision,{signal});
-     active();return client.download(projectId,session,path,{signal});
+     active();
+     const asset=input.document.originalManifest.assets.find(a=>a.path===path);
+     if(!asset)throw fail('CLOUD_RECOVERY_ASSET_SCOPE');
+     return client.download(projectId,session,path,{signal,expectedBytes:asset.bytes,maxBytes});
     }};
    if(recordMarker)return ctx.commitPendingMarker({...readers,input,assertJournal:checkJournal});
    const checked=await ctx.verifyCommitted(readers);
