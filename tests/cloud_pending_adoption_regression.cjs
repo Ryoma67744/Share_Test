@@ -2,15 +2,17 @@
 const assert=require('node:assert/strict'),{webcrypto,createHash}=require('node:crypto');
 const Store=require('../project-store-safety.js'),memoryIdb=require('./helpers/memory-idb.cjs');
 const {withPrepared,pendingDigest}=require('../viewer/cloud-save-preflight.js');
-const {verifyPending,recordPendingBaseline}=require('../viewer/cloud-pending-recovery.js');
+const {verifyPending,recordPendingBaseline,verifyRecordedBaseline}=require('../viewer/cloud-pending-recovery.js');
 const projectId='11111111-1111-4111-8111-111111111111',requestId='22222222-2222-4222-8222-222222222222';
 const now='2026-12-08T00:00:00Z';
+const before='2026-12-07T00:00:00Z';
 async function fixture(){
- const memory=memoryIdb();let seq=0;
- const make=enabled=>Store.create({transaction:memory.transaction,locks:null,uid:p=>p+'-'+(++seq),nowIso:()=>now,indexRowFor:p=>({id:p.id,storageRevision:p.storageRevision}),enableCloudAdoptionDevelopment:enabled});
+ const memory=memoryIdb();let seq=0,clock=before;
+ const make=enabled=>Store.create({transaction:memory.transaction,locks:null,uid:p=>p+'-'+(++seq),nowIso:()=>clock,indexRowFor:p=>({id:p.id,storageRevision:p.storageRevision}),enableCloudAdoptionDevelopment:enabled});
  const storage=make(true),other=make(true);
  await storage.putBlob({id:'raw',blob:new Blob(['original bytes'])});
  const baseline=await storage.putProject({id:'local',displayName:'Synthetic',sections:[{id:'s',images:{HE:{blobId:'raw'}}}],rois:[]},{createOnly:true});
+ clock=now;
  const originals=new Map();let row;
  await withPrepared({storage,localId:baseline.id,expectedStorageRevision:baseline.storageRevision,projectId,requestId,subtle:webcrypto.subtle},async ctx=>{
   row={protocol:1,projectId,state:'pending',createdAt:now,input:{projectId,requestId,expectedRevision:0,localId:baseline.id,expectedStorageRevision:baseline.storageRevision,...ctx.snapshot}};
@@ -64,6 +66,38 @@ async function main(){
  f=await fixture();const realCommit=f.storage.commitCloudAdoptionMarker;
  f.storage.commitCloudAdoptionMarker=async input=>{await realCommit(input);throw Error('response lost after commit');};
  await assert.rejects(recordPendingBaseline(f.args),/response lost after commit/);assert.equal((await f.other.readCloudAdoptionMarker(projectId)).state,'baseline-present');assert.deepEqual(await f.args.journal.read(projectId),f.row);assert.equal(f.memory.stores.blob_pins.size,0);
+ const restarted={...f.args,storage:f.make(true)};
+ const verified=await verifyRecordedBaseline(restarted);
+ assert.equal(verified.state,'verified-marker-baseline');assert.equal(verified.assetCount,1);
+ assert.equal(verified.marker.payloadSha256,await pendingDigest(f.row.input,{subtle:webcrypto.subtle}));
+ assert.equal((await f.other.getProject('local')).updatedAt,now);
+ assert.equal(f.row.input.document.project.updatedAt,before);
+ assert.deepEqual(await f.args.journal.read(projectId),f.row);
+ assert.equal(f.memory.stores.blob_pins.size,0);
+ f.control.receipt=null;assert.equal((await verifyRecordedBaseline(restarted)).state,'unresolved');
+ f.control.receipt={protocol:1,id:projectId,request_id:requestId,revision:1,updated_at:now};
+ f.control.downloadHook=()=>new Blob(['corrupt remote']);
+ await assert.rejects(verifyRecordedBaseline(restarted),/CLOUD_ORIGINAL_MISMATCH/);
+ f.control.downloadHook=null;
+ const p=await f.other.getProject('local');p.displayName='Later edit';await f.other.putProject(p);
+ await assert.rejects(verifyRecordedBaseline(restarted),/CLOUD_RECOVERY_MARKER_MISMATCH/);
+ f=await fixture();assert.equal((await verifyRecordedBaseline(f.args)).state,'no-local-marker');
+ await recordPendingBaseline(f.args);
+ // Same-revision mutation is not a valid scientific baseline even if a
+ // damaged/legacy writer failed to increment the revision.
+ f.memory.stores.projects.get('local').displayName='Tampered metadata';
+ await assert.rejects(verifyRecordedBaseline(f.args),/CLOUD_RECOVERY_PAYLOAD_CHANGED/);
+ f=await fixture();await recordPendingBaseline(f.args);
+ f.row.input.expectedRevision=1;
+ await assert.rejects(verifyRecordedBaseline(f.args),/CLOUD_RECOVERY_MARKER_MISMATCH/);
+ f=await fixture();await recordPendingBaseline(f.args);
+ f.memory.stores.blobs.delete('raw');
+ await assert.rejects(verifyRecordedBaseline(f.args),/CLOUD_PREFLIGHT_ORIGINAL/);
+ assert.equal(f.memory.stores.blob_pins.size,0);
+ f=await fixture();await recordPendingBaseline(f.args);
+ f.control.downloadHook=async path=>{const p=await f.other.getProject('local');p.displayName='Concurrent restart edit';await f.other.putProject(p);return f.originals.get(path);};
+ await assert.rejects(verifyRecordedBaseline(f.args),/CLOUD_RECOVERY_MARKER_CHANGED/);
+ assert.deepEqual(await f.args.journal.read(projectId),f.row);assert.equal(f.memory.stores.blob_pins.size,0);
  console.log('Cloud pending adoption: PASS (canonical digest, live verification and atomic marker, concurrent edit, rollback, ambiguous response, pending retention)');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
