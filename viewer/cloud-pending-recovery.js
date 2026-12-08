@@ -1,5 +1,5 @@
-/* Development-only read-only recovery gate. No save, upload, adoption,
- * journal deletion, new request ID, or Viewer integration. */
+/* Development-only recovery gate and opt-in local baseline marker.
+ * No save, upload, journal deletion, new request ID, or Viewer integration. */
 (function(root,factory){
  const node=typeof module==='object'&&module.exports;
  const api=factory(node?require('./cloud-save-preflight.js'):root.CloudSavePreflight,node?require('./cloud-document.js'):root.CloudDocument);
@@ -17,7 +17,8 @@
   const ak=Object.keys(a).sort(),bk=Object.keys(b).sort();
   return ak.length===bk.length&&ak.every((k,i)=>k===bk[i]&&same(a[k],b[k]));
  }
- async function verifyPending({journal,storage,client,masterPassword,projectId,signal,subtle,maxBytes}={}){
+ async function runRecovery({journal,storage,client,masterPassword,projectId,signal,subtle,maxBytes}={},recordMarker=false){
+  if(recordMarker&&typeof storage?.commitCloudAdoptionMarker!=='function')throw fail('CLOUD_RECOVERY_ADOPTION_DISABLED');
   if(!uuid(projectId)||!journal||typeof journal.read!=='function'||!client||['recoverReceipt','getProject','readSession','download'].some(k=>typeof client[k]!=='function')||typeof masterPassword!=='string'||!masterPassword.trim())throw fail('CLOUD_RECOVERY_INPUT');
   const active=()=>{if(signal?.aborted)throw fail('CLOUD_RECOVERY_CANCELLED');};
   active();const observed=await journal.read(projectId);active();
@@ -43,21 +44,24 @@
    if(ctx.snapshot.displayName!==input.displayName||!same(ctx.snapshot.document,input.document)||!same(ctx.snapshot.assetPaths,[...input.assetPaths].sort()))throw fail('CLOUD_RECOVERY_PAYLOAD_CHANGED');
    await checkJournal();
    let session;
-   const checked=await ctx.verifyCommitted({receipt:savedReceipt,expectedRevision:input.expectedRevision,
+   const readers={receipt:savedReceipt,expectedRevision:input.expectedRevision,
     readRemote:()=>client.getProject(masterPassword,projectId,{signal}),
     readOriginal:async path=>{
      active();
      if(!session)session=await client.readSession(masterPassword,projectId,savedReceipt.revision,{signal});
      active();return client.download(projectId,session,path,{signal});
-    }});
+    }};
+   if(recordMarker)return ctx.commitPendingMarker({...readers,input,assertJournal:checkJournal});
+   const checked=await ctx.verifyCommitted(readers);
    await checkJournal();await ctx.assertCurrent();
    return checked;
   });
   await checkJournal();
+  if(recordMarker)return {state:'baseline-marker-recorded',marker:result.marker,assetCount:result.assetCount};
   // This is an observation, not an adoption capability. The snapshot lease
   // is closed on return. Future adoption must repeat the checks under a
   // local CAS transaction and retain the journal on any ambiguous outcome.
   return {state:'verified-pending-adoption',projectId,requestId:input.requestId,localId:input.localId,expectedStorageRevision:input.expectedStorageRevision,revision:result.revision,assetCount:result.assetCount};
  }
- return {verifyPending};
+ return {verifyPending:args=>runRecovery(args,false),recordPendingBaseline:args=>runRecovery(args,true)};
 });

@@ -1,5 +1,5 @@
-/* Development-only save preflight and receipt gate. No remote mutation,
- * project writes, original deletion, or runtime Viewer integration. */
+/* Development-only save preflight, receipt gate and opt-in baseline marker.
+ * No remote mutation, original deletion or runtime Viewer integration. */
 (function(root,factory){
  const node=typeof module==='object'&&module.exports;
  const api=factory(node?require('./cloud-migration-preview.js'):root.CloudMigrationPreview,node?require('./cloud-integrity.js'):root.CloudIntegrity,node?require('./cloud-document.js'):root.CloudDocument,node?require('./cloud-scientific-restore.js'):root.CloudScientificRestore);
@@ -8,6 +8,24 @@
  'use strict';
  const fail=code=>Object.assign(new Error(code),{code});
  const revision=v=>Number.isSafeInteger(v)&&v>=0;
+ // Exact JSON payload binding, independent of property insertion order.
+ // Array order remains significant; this is not a scientific fingerprint.
+ function canonical(value){
+  if(value===null||typeof value==='string'||typeof value==='boolean'||(typeof value==='number'&&Number.isFinite(value)))return JSON.stringify(value);
+  if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';
+  if(value&&typeof value==='object'&&(Object.getPrototypeOf(value)===Object.prototype||Object.getPrototypeOf(value)===null))
+   return '{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+canonical(value[k])).join(',')+'}';
+  throw fail('CLOUD_PREFLIGHT_PAYLOAD');
+ }
+ async function pendingDigest(input,{subtle=globalThis.crypto?.subtle,signal}={}){
+  if(signal?.aborted)throw fail('CLOUD_PREFLIGHT_CANCELLED');
+  if(!subtle||typeof subtle.digest!=='function')throw fail('CLOUD_HASH_UNAVAILABLE');
+  const bytes=new TextEncoder().encode('cloud-adoption-payload-v1\n'+canonical(input));
+  const raw=await subtle.digest('SHA-256',bytes);
+  if(signal?.aborted)throw fail('CLOUD_PREFLIGHT_CANCELLED');
+  if(raw.byteLength!==32)throw fail('CLOUD_HASH_INVALID');
+  return Array.from(new Uint8Array(raw),b=>b.toString(16).padStart(2,'0')).join('');
+ }
  async function withPrepared({storage,localId,expectedStorageRevision,projectId,requestId,signal,subtle,maxBytes},work){
   if(!storage||['getProject','beginBlobLease','getBlobWithLease','finishBlobLease'].some(k=>typeof storage[k]!=='function')||typeof localId!=='string'||!localId||!revision(expectedStorageRevision)||typeof work!=='function')throw fail('CLOUD_PREFLIGHT_INPUT');
   const active=()=>{if(signal?.aborted)throw fail('CLOUD_PREFLIGHT_CANCELLED');};
@@ -21,11 +39,11 @@
   // Existing lifetime-managed lease: borrow only, never putBlob or attach
   // a project. Explicit discard:false on close prevents even owned-byte cleanup.
   const lease=await storage.beginBlobLease({kind:'cloud-import',projectId:localId});
-  let closed=false;
+  let closed=false,committing=false,committedMarker=null;
   const current=async()=>{
    active();if(closed)throw fail('CLOUD_PREFLIGHT_CLOSED');
    const p=await storage.getProject(localId);active();
-   if(closed||!p||p.id!==localId||p.storageRevision!==expectedStorageRevision||JSON.stringify(p)!==signature)throw fail('CLOUD_PREFLIGHT_LOCAL_CHANGED');
+   if(closed||committedMarker||!p||p.id!==localId||p.storageRevision!==expectedStorageRevision||JSON.stringify(p)!==signature)throw fail('CLOUD_PREFLIGHT_LOCAL_CHANGED');
   };
   try{
    const records=new Map(),byPath=new Map();
@@ -69,12 +87,42 @@
     const result=check(await readRemote());await current();
     return result;
    }
-   const result=await work({snapshot:structuredClone(frozen),manifest:structuredClone(manifestCopy),assertCurrent:current,getOriginal,verifyCommitted});
-   await current();return result;
+   // The marker is committed only through this fresh verification and live
+   // borrowed lease. Never expose the lease or accept a caller-supplied hash.
+   async function commitPendingMarker({input,receipt,readRemote,readOriginal,assertJournal}={}){
+    if(typeof storage.commitCloudAdoptionMarker!=='function'||typeof assertJournal!=='function'||committing||committedMarker)throw fail('CLOUD_PREFLIGHT_ADOPTION_DISABLED_OR_BUSY');
+    committing=true;
+    try{
+     const payload=structuredClone(input),received=structuredClone(receipt);
+     const keys=['projectId','requestId','expectedRevision','localId','expectedStorageRevision','displayName','document','assetPaths'];
+     if(!payload||Object.keys(payload).sort().join(',')!==keys.sort().join(',')||payload.projectId!==projectId||payload.requestId!==requestId||payload.localId!==localId||payload.expectedStorageRevision!==expectedStorageRevision||
+        !revision(payload.expectedRevision)||payload.expectedRevision>=Number.MAX_SAFE_INTEGER||
+        payload.displayName!==frozen.displayName||canonical(payload.document)!==canonical(frozen.document)||!Array.isArray(payload.assetPaths)||canonical([...payload.assetPaths].sort())!==canonical(frozen.assetPaths))throw fail('CLOUD_PREFLIGHT_PAYLOAD');
+     doc.validateDocument(payload);
+     const payloadSha256=await pendingDigest(payload,options);
+     await assertJournal();await current();
+     const verified=await verifyCommitted({receipt:received,expectedRevision:payload.expectedRevision,readRemote,readOriginal});
+     await assertJournal();await current();active();
+     const marker=await storage.commitCloudAdoptionMarker({baseline:structuredClone(project),lease,projectId,requestId,remoteRevision:verified.revision,payloadSha256});
+     if(!marker||marker.protocol!==1||marker.projectId!==projectId||marker.requestId!==requestId||marker.localId!==localId||marker.remoteRevision!==verified.revision||marker.expectedStorageRevision!==expectedStorageRevision||marker.adoptedStorageRevision!==expectedStorageRevision+1||marker.payloadSha256!==payloadSha256||!Number.isFinite(Date.parse(marker.committedAt)))throw fail('CLOUD_PREFLIGHT_MARKER_MISMATCH');
+     committedMarker=structuredClone(marker);
+     await assertJournal();await checkCommittedLocal();
+     return {marker:structuredClone(committedMarker),assetCount:verified.assetCount};
+    }finally{committing=false;}
+   }
+   async function checkCommittedLocal(){
+    active();if(closed||!committedMarker)throw fail('CLOUD_PREFLIGHT_CLOSED');
+    const p=await storage.getProject(localId);active();
+    if(canonical(p)!==canonical({...project,storageRevision:committedMarker.adoptedStorageRevision,updatedAt:committedMarker.committedAt}))throw fail('CLOUD_PREFLIGHT_LOCAL_CHANGED');
+   }
+   const result=await work({snapshot:structuredClone(frozen),manifest:structuredClone(manifestCopy),assertCurrent:current,getOriginal,verifyCommitted,...(typeof storage.commitCloudAdoptionMarker==='function'?{commitPendingMarker}:{})});
+   if(committing)throw fail('CLOUD_PREFLIGHT_ADOPTION_DISABLED_OR_BUSY');
+   if(committedMarker)await checkCommittedLocal();else await current();
+   return result;
   }finally{
    closed=true;
    await storage.finishBlobLease(lease,{discard:false});
   }
  }
- return {withPrepared};
+ return {withPrepared,pendingDigest};
 });
