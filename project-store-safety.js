@@ -780,7 +780,87 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
         const putArchiveJob = job => run(['archive_jobs'], 'readwrite', tx => request(tx.objectStore('archive_jobs').put(clone(job))));
         const getArchiveJobs = () => run(['archive_jobs'], 'readonly', tx => request(tx.objectStore('archive_jobs').getAll()));
         const deleteArchiveJob = id => run(['archive_jobs'], 'readwrite', tx => request(tx.objectStore('archive_jobs').delete(id)));
+        // Development-only atomic baseline marker. It is not a cloud authority
+        // switch: the caller must verify the exact remote request under a live
+        // borrowed lease before calling, and must not clear the journal yet.
+        const adoptionEnabled = options.enableCloudAdoptionDevelopment === true;
+        const adoptionError = code => Object.assign(new Error(code), {code});
+        const cloudUuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
+        const markerKey = id => 'cloud-adoption-v1:' + id;
+        const markerIdentity = m => ({localId:m.localId,projectId:m.projectId,requestId:m.requestId,remoteRevision:m.remoteRevision,expectedStorageRevision:m.expectedStorageRevision,payloadSha256:m.payloadSha256});
+        function validMarker(m,id) {
+            return m && m.id===markerKey(id) && m.protocol===1 && m.kind==='cloud-adoption-development' && m.projectId===id &&
+                cloudUuid(m.projectId) && cloudUuid(m.requestId) && typeof m.localId==='string' && !!m.localId &&
+                Number.isSafeInteger(m.remoteRevision) && m.remoteRevision>0 && Number.isSafeInteger(m.expectedStorageRevision) &&
+                m.expectedStorageRevision>=0 && m.expectedStorageRevision<Number.MAX_SAFE_INTEGER &&
+                m.adoptedStorageRevision===m.expectedStorageRevision+1 && typeof m.payloadSha256==='string' &&
+                /^[0-9a-f]{64}$/.test(m.payloadSha256) && typeof m.committedAt==='string' && Number.isFinite(Date.parse(m.committedAt));
+        }
+        async function readCloudAdoptionMarker(projectId) {
+            if(!adoptionEnabled || !cloudUuid(projectId)) throw adoptionError('CLOUD_ADOPTION_DISABLED_OR_INPUT');
+            return run(['preferences','projects'],'readonly',async tx=>{
+                const marker=await request(tx.objectStore('preferences').get(markerKey(projectId)));
+                if(!marker)return null;
+                if(!validMarker(marker,projectId))throw adoptionError('CLOUD_ADOPTION_MARKER_INVALID');
+                const current=await request(tx.objectStore('projects').get(marker.localId));
+                return {marker,state:current && revision(current.storageRevision)===marker.adoptedStorageRevision && current.updatedAt===marker.committedAt?'baseline-present':'reconciliation-required'};
+            });
+        }
+        async function commitCloudAdoptionMarker({baseline,lease,projectId,requestId,remoteRevision,payloadSha256}={}) {
+            if(!adoptionEnabled || !plainObject(baseline) || typeof baseline.id!=='string' || !baseline.id ||
+                !Number.isSafeInteger(baseline.storageRevision) || baseline.storageRevision<0 || baseline.storageRevision>=Number.MAX_SAFE_INTEGER ||
+                !cloudUuid(projectId) || !cloudUuid(requestId) || !Number.isSafeInteger(remoteRevision) || remoteRevision<=0 ||
+                typeof payloadSha256!=='string' || !/^[0-9a-f]{64}$/.test(payloadSha256))throw adoptionError('CLOUD_ADOPTION_DISABLED_OR_INPUT');
+            const frozen=clone(baseline);
+            // Existing public/private authority, recipient copies and pending
+            // publication require a different, explicitly reviewed protocol.
+            const blocked=['shareInfo','cloudInfo','cloudProjectId','__share','__summary','__publishPending','__importFailures','pendingPublish','publishEditEpoch'];
+            if(blocked.some(k=>Object.prototype.hasOwnProperty.call(frozen,k)||Object.prototype.hasOwnProperty.call(frozen.meta||{},k)))
+                throw adoptionError('CLOUD_ADOPTION_EXISTING_AUTHORITY');
+            const identity={localId:frozen.id,projectId,requestId,remoteRevision,expectedStorageRevision:frozen.storageRevision,payloadSha256};
+            ownedLease(lease);
+            return run(['projects','project_index','preferences','blob_pins','blobs','project_recovery'],'readwrite',async tx=>{
+                const pin=await leaseRow(tx,lease);
+                if(pin.purpose!=='cloud-import'||pin.projectId!==frozen.id||!Array.isArray(pin.blobIds)||!Array.isArray(pin.ownedBlobIds)||pin.ownedBlobIds.length)
+                    throw adoptionError('CLOUD_ADOPTION_LEASE');
+                for(const id of collectBlobIds(frozen)){
+                    const record=await request(tx.objectStore('blobs').get(id));
+                    if(!pin.blobIds.includes(id)||!(record?.blob instanceof Blob)||record.blob.size<=0)throw adoptionError('CLOUD_ADOPTION_ORIGINAL');
+                }
+                const preferences=tx.objectStore('preferences');
+                const existing=await request(preferences.get(markerKey(projectId)));
+                const current=await request(tx.objectStore('projects').get(frozen.id));
+                if(!current)throw adoptionError('CLOUD_ADOPTION_BASELINE');
+                if(current.storageRevision==null)current.storageRevision=0;
+                if(existing){
+                    if(!validMarker(existing,projectId)||!sameValue(markerIdentity(existing),identity))throw adoptionError('CLOUD_ADOPTION_MARKER_CONFLICT');
+                    // A lost response may be retried only with the same original
+                    // baseline, same request and same committed local snapshot.
+                    const committed={...frozen,storageRevision:existing.adoptedStorageRevision,updatedAt:existing.committedAt};
+                    if(!sameValue(current,committed))throw adoptionError('CLOUD_ADOPTION_BASELINE');
+                    return existing;
+                }
+                if(!sameValue(current,frozen))throw adoptionError('CLOUD_ADOPTION_BASELINE');
+                const all=await request(preferences.getAll());
+                if(all.some(row=>typeof row.id==='string'&&row.id.startsWith('cloud-adoption-v1:')&&row.localId===frozen.id))
+                    throw adoptionError('CLOUD_ADOPTION_MARKER_CONFLICT');
+                const pins=await request(tx.objectStore('blob_pins').getAll());
+                const drafts=await request(tx.objectStore('project_recovery').getAll());
+                if(pins.some(row=>row.kind==='editing-session'&&row.projectId===frozen.id)||drafts.some(row=>row.projectId===frozen.id))
+                    throw adoptionError('CLOUD_ADOPTION_LOCAL_EDIT');
+                const committedAt=now();
+                const marker={id:markerKey(projectId),protocol:1,kind:'cloud-adoption-development',...identity,adoptedStorageRevision:frozen.storageRevision+1,committedAt};
+                if(!validMarker(marker,projectId))throw adoptionError('CLOUD_ADOPTION_MARKER_INVALID');
+                // Atomic CAS: only the revision and timestamp change in the
+                // project. The marker, index and revision commit together.
+                const record={...frozen,storageRevision:marker.adoptedStorageRevision,updatedAt:committedAt};
+                await saveRecord(tx,record);
+                await request(preferences.add(marker));
+                return marker;
+            });
+        }
         return {getProject, releaseProject, putProject, patchProject, replaceProjectFromServer, repairProjectAlignment, recordPublishReceipt, recordPublishRejection, listRecoveries, restoreRecovery, discardRecovery,
+            ...(adoptionEnabled?{commitCloudAdoptionMarker,readCloudAdoptionMarker}:{}),
             getRecoveryEnabled,setRecoveryEnabled,
             deleteProject, putBlob, renameBlob, deleteBlob, pruneShareOrphans, pinBlobs, releaseBlobPins, putArchiveJob, getArchiveJobs, deleteArchiveJob,
             beginBlobLease,pinBlobLease,getBlobWithLease,finishBlobLease,reclaimInactiveBlobLeases};
