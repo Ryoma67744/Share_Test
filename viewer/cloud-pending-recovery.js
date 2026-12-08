@@ -1,0 +1,63 @@
+/* Development-only read-only recovery gate. No save, upload, adoption,
+ * journal deletion, new request ID, or Viewer integration. */
+(function(root,factory){
+ const node=typeof module==='object'&&module.exports;
+ const api=factory(node?require('./cloud-save-preflight.js'):root.CloudSavePreflight,node?require('./cloud-document.js'):root.CloudDocument);
+ if(node)module.exports=api;else root.CloudPendingRecovery=api;
+})(typeof globalThis!=='undefined'?globalThis:this,function(preflight,doc){
+ 'use strict';
+ const fail=code=>Object.assign(new Error(code),{code});
+ const obj=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+ const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
+ const rev=v=>Number.isSafeInteger(v)&&v>=0&&v<Number.MAX_SAFE_INTEGER;
+ function same(a,b){
+  if(a===b)return true;
+  if(Array.isArray(a)||Array.isArray(b))return Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((v,i)=>same(v,b[i]));
+  if(!obj(a)||!obj(b))return false;
+  const ak=Object.keys(a).sort(),bk=Object.keys(b).sort();
+  return ak.length===bk.length&&ak.every((k,i)=>k===bk[i]&&same(a[k],b[k]));
+ }
+ async function verifyPending({journal,storage,client,masterPassword,projectId,signal,subtle,maxBytes}={}){
+  if(!uuid(projectId)||!journal||typeof journal.read!=='function'||!client||['recoverReceipt','getProject','readSession','download'].some(k=>typeof client[k]!=='function')||typeof masterPassword!=='string'||!masterPassword.trim())throw fail('CLOUD_RECOVERY_INPUT');
+  const active=()=>{if(signal?.aborted)throw fail('CLOUD_RECOVERY_CANCELLED');};
+  active();const observed=await journal.read(projectId);active();
+  if(!observed)return {state:'no-local-record'};
+  const row=structuredClone(observed),input=row.input;
+  if(row.protocol!==1||row.state!=='pending'||row.projectId!==projectId||!Number.isFinite(Date.parse(row.createdAt))||!input||input.projectId!==projectId||!uuid(input.requestId)||!rev(input.expectedRevision)||!rev(input.expectedStorageRevision)||typeof input.localId!=='string'||!input.localId||typeof input.displayName!=='string'||!input.displayName.trim()||input.displayName!==input.displayName.trim())throw fail('CLOUD_RECOVERY_JOURNAL');
+  doc.validateDocument(input);
+  if(input.document.originalManifest.requestId!==input.requestId||input.document.project.displayName?.trim()!==input.displayName)throw fail('CLOUD_RECOVERY_JOURNAL');
+  async function checkJournal(){
+   active();const current=await journal.read(projectId);active();
+   if(!same(current,row))throw fail('CLOUD_RECOVERY_JOURNAL_CHANGED');
+  }
+  // Never generate a request ID or send an upload/save. Only the original
+  // persisted payload is eligible for the read-only receipt RPC.
+  const receipt=await client.recoverReceipt(masterPassword,structuredClone(input),{signal});active();
+  await checkJournal();
+  if(receipt===null)return {state:'unresolved',requestId:input.requestId};
+  if(!receipt||receipt.protocol!==1||receipt.id!==projectId||receipt.request_id!==input.requestId||receipt.revision!==input.expectedRevision+1||!Number.isFinite(Date.parse(receipt.updated_at)))throw fail('CLOUD_RECOVERY_RECEIPT');
+  const savedReceipt=structuredClone(receipt);
+  const result=await preflight.withPrepared({storage,localId:input.localId,expectedStorageRevision:input.expectedStorageRevision,projectId,requestId:input.requestId,signal,subtle,maxBytes},async ctx=>{
+   // Rebuild the original manifest and exact scientific document from
+   // borrowed local bytes. Receipt alone is never permission to adopt.
+   if(ctx.snapshot.displayName!==input.displayName||!same(ctx.snapshot.document,input.document)||!same(ctx.snapshot.assetPaths,[...input.assetPaths].sort()))throw fail('CLOUD_RECOVERY_PAYLOAD_CHANGED');
+   await checkJournal();
+   let session;
+   const checked=await ctx.verifyCommitted({receipt:savedReceipt,expectedRevision:input.expectedRevision,
+    readRemote:()=>client.getProject(masterPassword,projectId,{signal}),
+    readOriginal:async path=>{
+     active();
+     if(!session)session=await client.readSession(masterPassword,projectId,savedReceipt.revision,{signal});
+     active();return client.download(projectId,session,path,{signal});
+    }});
+   await checkJournal();await ctx.assertCurrent();
+   return checked;
+  });
+  await checkJournal();
+  // This is an observation, not an adoption capability. The snapshot lease
+  // is closed on return. Future adoption must repeat the checks under a
+  // local CAS transaction and retain the journal on any ambiguous outcome.
+  return {state:'verified-pending-adoption',projectId,requestId:input.requestId,localId:input.localId,expectedStorageRevision:input.expectedStorageRevision,revision:result.revision,assetCount:result.assetCount};
+ }
+ return {verifyPending};
+});
