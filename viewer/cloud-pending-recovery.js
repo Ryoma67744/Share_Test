@@ -17,7 +17,8 @@
   const ak=Object.keys(a).sort(),bk=Object.keys(b).sort();
   return ak.length===bk.length&&ak.every((k,i)=>k===bk[i]&&same(a[k],b[k]));
  }
- async function runRecovery({journal,storage,client,masterPassword,projectId,signal,subtle,maxBytes}={},recordMarker=false,reconcileMarker=false,retainEvidence=false){
+ async function runRecovery({journal,storage,client,masterPassword,projectId,signal,subtle,maxBytes}={},recordMarker=false,reconcileMarker=false,retainEvidence=false,recordFence=false){
+  if(recordFence&&typeof storage?.commitCloudWriteFence!=='function')throw fail('CLOUD_RECOVERY_FENCE_DISABLED');
   if(retainEvidence&&typeof journal?.retainVerification!=='function')throw fail('CLOUD_RECOVERY_RESOLUTION_DISABLED');
   if(reconcileMarker&&typeof storage?.readCloudAdoptionMarker!=='function')throw fail('CLOUD_RECOVERY_ADOPTION_DISABLED');
   if(recordMarker&&typeof storage?.commitCloudAdoptionMarker!=='function')throw fail('CLOUD_RECOVERY_ADOPTION_DISABLED');
@@ -34,7 +35,7 @@
    active();const current=await journal.read(projectId);active();
    if(!same(current,row))throw fail('CLOUD_RECOVERY_JOURNAL_CHANGED');
   }
-  let marker=null,preparedStorage=storage;
+  let marker=null,preparedStorage=storage,exactBaseline=null;
   let checkMarker=async()=>{};
   if(reconcileMarker){
    const first=await storage.readCloudAdoptionMarker(projectId);active();
@@ -54,6 +55,8 @@
      if(id!==input.localId)throw fail('CLOUD_RECOVERY_MARKER_MISMATCH');
      await checkMarker();const p=await storage.getProject(id);active();
      if(!p||p.id!==id||p.storageRevision!==marker.adoptedStorageRevision||p.updatedAt!==marker.committedAt)throw fail('CLOUD_RECOVERY_MARKER_CHANGED');
+     if(exactBaseline===null)exactBaseline=structuredClone(p);
+     else if(!same(exactBaseline,p))throw fail('CLOUD_RECOVERY_MARKER_CHANGED');
      const normalized=structuredClone(p);
      normalized.storageRevision=input.expectedStorageRevision;
      if(Object.prototype.hasOwnProperty.call(input.document.project,'updatedAt'))normalized.updatedAt=input.document.project.updatedAt;
@@ -91,6 +94,12 @@
    if(recordMarker)return ctx.commitPendingMarker({...readers,input,assertJournal:checkJournal});
    const checked=await ctx.verifyCommitted(readers);
    await checkJournal();await ctx.assertCurrent();
+   if(recordFence){
+    await checkMarker();await checkJournal();active();
+    const fence=await storage.commitCloudWriteFence({marker:structuredClone(marker),baseline:structuredClone(exactBaseline)});
+    if(!fence||fence.id!=='cloud-write-fence-v1:'+input.localId||fence.protocol!==1||fence.kind!=='cloud-write-fence-development'||!same(fence.marker,marker)||!Number.isFinite(Date.parse(fence.createdAt)))throw fail('CLOUD_RECOVERY_FENCE_MISMATCH');
+    return {...checked,fence:structuredClone(fence)};
+   }
    return checked;
   });
   await checkJournal();await checkMarker();
@@ -102,6 +111,7 @@
    await checkMarker();
    return {state:'verification-retained-pending',marker:structuredClone(marker),assetCount:result.assetCount};
   }
+  if(recordFence)return {state:'local-write-fenced-pending',fence:result.fence,assetCount:result.assetCount};
   if(reconcileMarker)return {state:'verified-marker-baseline',marker:structuredClone(marker),assetCount:result.assetCount};
   if(recordMarker)return {state:'baseline-marker-recorded',marker:result.marker,assetCount:result.assetCount};
   // This is an observation, not an adoption capability. The snapshot lease
@@ -109,5 +119,5 @@
   // local CAS transaction and retain the journal on any ambiguous outcome.
   return {state:'verified-pending-adoption',projectId,requestId:input.requestId,localId:input.localId,expectedStorageRevision:input.expectedStorageRevision,revision:result.revision,assetCount:result.assetCount};
  }
- return {verifyPending:args=>runRecovery(args,false),recordPendingBaseline:args=>runRecovery(args,true),verifyRecordedBaseline:args=>runRecovery(args,false,true),retainRecordedVerification:args=>runRecovery(args,false,true,true)};
+ return {verifyPending:args=>runRecovery(args,false),recordPendingBaseline:args=>runRecovery(args,true),verifyRecordedBaseline:args=>runRecovery(args,false,true),retainRecordedVerification:args=>runRecovery(args,false,true,true),recordVerifiedWriteFence:args=>runRecovery(args,false,true,false,true)};
 });

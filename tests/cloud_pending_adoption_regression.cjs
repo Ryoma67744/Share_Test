@@ -2,13 +2,13 @@
 const assert=require('node:assert/strict'),{webcrypto,createHash}=require('node:crypto');
 const Store=require('../project-store-safety.js'),memoryIdb=require('./helpers/memory-idb.cjs');
 const {withPrepared,pendingDigest}=require('../viewer/cloud-save-preflight.js');
-const {verifyPending,recordPendingBaseline,verifyRecordedBaseline}=require('../viewer/cloud-pending-recovery.js');
+const {verifyPending,recordPendingBaseline,verifyRecordedBaseline,recordVerifiedWriteFence}=require('../viewer/cloud-pending-recovery.js');
 const projectId='11111111-1111-4111-8111-111111111111',requestId='22222222-2222-4222-8222-222222222222';
 const now='2026-12-08T00:00:00Z';
 const before='2026-12-07T00:00:00Z';
 async function fixture(){
  const memory=memoryIdb();let seq=0,clock=before;
- const make=enabled=>Store.create({transaction:memory.transaction,locks:null,uid:p=>p+'-'+(++seq),nowIso:()=>clock,indexRowFor:p=>({id:p.id,storageRevision:p.storageRevision}),enableCloudAdoptionDevelopment:enabled});
+ const make=enabled=>Store.create({transaction:memory.transaction,locks:null,uid:p=>p+'-'+(++seq),nowIso:()=>clock,indexRowFor:p=>({id:p.id,storageRevision:p.storageRevision}),enableCloudAdoptionDevelopment:enabled,enableCloudWriteFenceDevelopment:enabled});
  const storage=make(true),other=make(true);
  await storage.putBlob({id:'raw',blob:new Blob(['original bytes'])});
  const baseline=await storage.putProject({id:'local',displayName:'Synthetic',sections:[{id:'s',images:{HE:{blobId:'raw'}}}],rois:[]},{createOnly:true});
@@ -98,6 +98,27 @@ async function main(){
  f.control.downloadHook=async path=>{const p=await f.other.getProject('local');p.displayName='Concurrent restart edit';await f.other.putProject(p);return f.originals.get(path);};
  await assert.rejects(verifyRecordedBaseline(f.args),/CLOUD_RECOVERY_MARKER_CHANGED/);
  assert.deepEqual(await f.args.journal.read(projectId),f.row);assert.equal(f.memory.stores.blob_pins.size,0);
+ f=await fixture();
+ await assert.rejects(recordVerifiedWriteFence({...f.args,storage:f.make(false)}),/CLOUD_RECOVERY_FENCE_DISABLED/);
+ assert.equal((await recordVerifiedWriteFence(f.args)).state,'no-local-marker');
+ await recordPendingBaseline(f.args);
+ f.control.downloadHook=()=>new Blob(['bad']);
+ await assert.rejects(recordVerifiedWriteFence(f.args),/CLOUD_ORIGINAL_MISMATCH/);
+ assert.equal(await f.storage.readCloudWriteFence('local'),null);
+ f.control.downloadHook=null;
+ const fenced=await recordVerifiedWriteFence(f.args);
+ assert.equal(fenced.state,'local-write-fenced-pending');
+ assert.deepEqual(await f.make(true).readCloudWriteFence('local'),fenced.fence);
+ assert.deepEqual(await recordVerifiedWriteFence(f.args),fenced);
+ assert.deepEqual(await f.args.journal.read(projectId),f.row);
+ assert.equal(f.memory.stores.blob_pins.size,0);
+ await assert.rejects(f.make(false).getProject('local',{activate:true}),/CLOUD_LOCAL_WRITE_FENCED/);
+ f=await fixture();await recordPendingBaseline(f.args);
+ const realFence=f.storage.commitCloudWriteFence;
+ f.storage.commitCloudWriteFence=async input=>{await realFence(input);throw Error('fence response lost');};
+ await assert.rejects(recordVerifiedWriteFence(f.args),/fence response lost/);
+ assert.deepEqual(await f.args.journal.read(projectId),f.row);
+ assert.equal((await recordVerifiedWriteFence({...f.args,storage:f.make(true)})).state,'local-write-fenced-pending');
  console.log('Cloud pending adoption: PASS (canonical digest, live verification and atomic marker, concurrent edit, rollback, ambiguous response, pending retention)');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
