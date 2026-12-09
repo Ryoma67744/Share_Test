@@ -1,4 +1,4 @@
-/* Development-only save preflight, receipt gate and opt-in baseline marker.
+/* Development-only save preflight, receipt gate and opt-in baseline/authority records.
  * No remote mutation, original deletion or runtime Viewer integration. */
 (function(root,factory){
  const node=typeof module==='object'&&module.exports;
@@ -115,7 +115,34 @@
     const p=await storage.getProject(localId);active();
     if(canonical(p)!==canonical({...project,storageRevision:committedMarker.adoptedStorageRevision,updatedAt:committedMarker.committedAt}))throw fail('CLOUD_PREFLIGHT_LOCAL_CHANGED');
    }
-   const result=await work({snapshot:structuredClone(frozen),manifest:structuredClone(manifestCopy),assertCurrent:current,getOriginal,verifyCommitted,...(typeof storage.commitCloudAdoptionMarker==='function'?{commitPendingMarker}:{})});
+   // Authority selection binds a cloud identity to an immutable, verified
+   // historical baseline. The lease never escapes this verification gate.
+   // It does not authorize pending resolution or use of a possibly stale cache.
+   async function commitPendingAuthority({input,baseline,marker,fence,receipt,readRemote,readOriginal,assertJournal}={}){
+    if(typeof storage.commitCloudAuthority!=='function'||typeof assertJournal!=='function'||committing||committedMarker)throw fail('CLOUD_PREFLIGHT_AUTHORITY_DISABLED_OR_BUSY');
+    committing=true;
+    try{
+     const payload=structuredClone(input),local=structuredClone(baseline),m=structuredClone(marker),f=structuredClone(fence);
+     const received=structuredClone(receipt);
+     const keys=['projectId','requestId','expectedRevision','localId','expectedStorageRevision','displayName','document','assetPaths'];
+     if(!payload||Object.keys(payload).sort().join(',')!==keys.sort().join(',')||payload.projectId!==projectId||payload.requestId!==requestId||payload.localId!==localId||payload.expectedStorageRevision!==expectedStorageRevision||payload.expectedRevision!==0||
+        payload.displayName!==frozen.displayName||canonical(payload.document)!==canonical(frozen.document)||!Array.isArray(payload.assetPaths)||canonical([...payload.assetPaths].sort())!==canonical(frozen.assetPaths))throw fail('CLOUD_PREFLIGHT_PAYLOAD');
+     doc.validateDocument(payload);
+     const digest=await pendingDigest(payload,options);
+     if(!m||m.projectId!==projectId||m.localId!==localId||m.requestId!==requestId||m.payloadSha256!==digest||m.remoteRevision!==1||m.expectedStorageRevision!==expectedStorageRevision||m.adoptedStorageRevision!==expectedStorageRevision+1||
+        canonical(local)!==canonical({...project,storageRevision:m.adoptedStorageRevision,updatedAt:m.committedAt})||!f||canonical(f.marker)!==canonical(m))throw fail('CLOUD_PREFLIGHT_AUTHORITY_BINDING');
+     await assertJournal();await current();
+     const verified=await verifyCommitted({receipt:received,expectedRevision:0,readRemote,readOriginal});
+     await assertJournal();await current();active();
+     const authority=await storage.commitCloudAuthority({baseline:local,lease,marker:m,fence:f,receipt:received});
+     // The caller must read back the durable row and observe the cloud again.
+     // A lost reply leaves the record, fence and original pending request intact.
+     return {authority,assetCount:verified.assetCount};
+    }finally{committing=false;}
+   }
+   const result=await work({snapshot:structuredClone(frozen),manifest:structuredClone(manifestCopy),assertCurrent:current,getOriginal,verifyCommitted,
+    ...(typeof storage.commitCloudAdoptionMarker==='function'?{commitPendingMarker}:{}),
+    ...(typeof storage.commitCloudAuthority==='function'?{commitPendingAuthority}:{})});
    if(committing)throw fail('CLOUD_PREFLIGHT_ADOPTION_DISABLED_OR_BUSY');
    if(committedMarker)await checkCommittedLocal();else await current();
    return result;
