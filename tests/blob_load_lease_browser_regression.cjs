@@ -19,7 +19,7 @@ window.storage=ProjectStorage;
 // between test tabs; the production wrapper above is intentionally unchanged.
 let adoptionDb;
 window.devStore=ProjectStoreSafety.create({
- enableCloudAdoptionDevelopment:true,uid,
+ enableCloudAdoptionDevelopment:true,enableCloudWriteFenceDevelopment:true,uid,
  indexRowFor:p=>({id:p.id,storageRevision:p.storageRevision,displayName:p.displayName}),
  transaction:async(names,mode)=>{
   if(!adoptionDb)adoptionDb=new Promise((resolve,reject)=>{
@@ -29,6 +29,10 @@ window.devStore=ProjectStoreSafety.create({
   });
   return (await adoptionDb).transaction(names,mode);
  }
+});
+window.normalAdoptionStore=ProjectStoreSafety.create({
+ uid,indexRowFor:p=>({id:p.id,storageRevision:p.storageRevision,displayName:p.displayName}),
+ transaction:async(names,mode)=>(await adoptionDb).transaction(names,mode)
 });
 window.devJournal=CloudPendingJournal.create({dbName:'fixture-cloud-adoption-journal',enableCloudResolutionDevelopment:true});
 window.adoptionArgs=input=>{
@@ -215,6 +219,36 @@ async function main(){
   assert.equal(await a.evaluate(claim,lost),'CLOUD_JOURNAL_UNRESOLVED_REQUEST');
   assert.deepEqual((await b.evaluate(id=>CloudPendingJournal.create({dbName:'fixture-initial-claim'}).read(id),lost.projectId)).input,lost);
   assert.equal(await b.evaluate(()=>typeof CloudPendingJournal.create().claimInitial),'undefined');
+  // Real two-tab fence CAS: an active edit prevents fencing; a lost
+  // response leaves the fence and pending intact across a reload.
+  const fenceInput=await a.evaluate(()=>makeAdoptionFixture('4'));
+  await a.evaluate(input=>CloudPendingRecovery.recordPendingBaseline(adoptionArgs(input)),fenceInput);
+  await b.evaluate(id=>normalAdoptionStore.getProject(id,{activate:true}),fenceInput.localId);
+  assert.equal(await a.evaluate(async input=>{try{await CloudPendingRecovery.recordVerifiedWriteFence(adoptionArgs(input));return 'unexpected-success';}catch(e){return e.code;}},fenceInput),'CLOUD_FENCE_LOCAL_EDIT');
+  await b.evaluate(()=>normalAdoptionStore.releaseProject());
+  const baseline=await b.evaluate(id=>normalAdoptionStore.getProject(id),fenceInput.localId);
+  const lostFence=await a.evaluate(async input=>{
+   const commit=devStore.commitCloudWriteFence;
+   devStore.commitCloudWriteFence=async args=>{await commit(args);throw Error('synthetic lost fence response');};
+   try{await CloudPendingRecovery.recordVerifiedWriteFence(adoptionArgs(input));return 'unexpected-success';}catch(e){return e.message;}finally{devStore.commitCloudWriteFence=commit;}
+  },fenceInput);
+  assert.equal(lostFence,'synthetic lost fence response');
+  await a.reload();await a.waitForFunction(()=>window.ready);
+  const fence=await a.evaluate(id=>devStore.readCloudWriteFence(id),fenceInput.localId);
+  assert.equal(fence.kind,'cloud-write-fence-development');
+  assert.deepEqual((await a.evaluate(input=>CloudPendingRecovery.recordVerifiedWriteFence(adoptionArgs(input)),fenceInput)).fence,fence);
+  const blocked=await b.evaluate(async p=>{
+   const results=[];
+   for(const fn of [()=>normalAdoptionStore.getProject(p.id,{activate:true}),()=>normalAdoptionStore.putProject({...p,displayName:'blocked'}),()=>normalAdoptionStore.patchProject(p.id,q=>{q.displayName='blocked';}),()=>normalAdoptionStore.deleteProject(p.id)]){
+    try{await fn();results.push('unexpected-success');}catch(e){results.push(e.code);}
+   }return results;
+  },baseline);
+  assert.deepEqual(blocked,Array(4).fill('CLOUD_LOCAL_WRITE_FENCED'));
+  assert.deepEqual(await b.evaluate(id=>normalAdoptionStore.getProject(id),fenceInput.localId),baseline);
+  assert.deepEqual((await b.evaluate(id=>devJournal.read(id),fenceInput.projectId)).input,fenceInput);
+  assert.equal((await b.evaluate(id=>devJournal.read(id),fenceInput.projectId)).state,'pending');
+  assert.equal(await b.evaluate(()=>normalAdoptionStore.deleteBlob('adoption-raw-4')),false);
+  console.log('Cloud verified fence real IndexedDB: PASS (active edit refusal, lost response, reload, normal store write refusal)');
   // No synthetic originals or borrowed leases are reclaimed by marker recording.
   const retained=await b.evaluate(async()=>{
    const db=await adoptionDb;
@@ -223,7 +257,7 @@ async function main(){
     tx.oncomplete=()=>resolve({ids:blobs.result.map(r=>r.id).sort(),pins:pins.result});tx.onabort=()=>reject(tx.error);
    });
   });
-  assert.deepEqual(retained.ids,['adoption-raw-1','adoption-raw-2','adoption-raw-3']);
+  assert.deepEqual(retained.ids,['adoption-raw-1','adoption-raw-2','adoption-raw-3','adoption-raw-4']);
   assert.equal(retained.pins.filter(r=>r.kind==='blob-lease').length,0);
   console.log('Cloud pending adoption real IndexedDB: PASS (atomic marker, two-tab conflict, reload, lost response, pending and original retention)');
   await a.evaluate(()=>{window.pauseNextWrite=true;window.importJob=app._importProjectFromServer('fixture');});
