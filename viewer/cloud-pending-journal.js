@@ -37,7 +37,7 @@
   if(!same(e,expected))throw fail('CLOUD_JOURNAL_VERIFICATION_INVALID');
   return expected;
  }
- function create({indexedDB=globalThis.indexedDB,dbName='desi-cloud-pending-v1',enableCloudResolutionDevelopment=false}={}){
+ function create({indexedDB=globalThis.indexedDB,dbName='desi-cloud-pending-v1',enableCloudResolutionDevelopment=false,enableCloudInitialSaveDevelopment=false}={}){
   if(!indexedDB||typeof indexedDB.open!=='function')throw fail('CLOUD_JOURNAL_UNAVAILABLE');
   function open(){
    return new Promise((resolve,reject)=>{
@@ -114,7 +114,29 @@
     store.put(retained);return retained;
    });
   }
-  return {record,read,recover,...(enableCloudResolutionDevelopment?{retainVerification}:{})};
+  // Unlike record(), claiming a first submission never returns an existing
+  // pending request as permission to send. Check local identity as well as
+  // cloud identity within the same transaction.
+  async function claimInitial(input){
+   if(!enableCloudInitialSaveDevelopment)throw fail('CLOUD_JOURNAL_INITIAL_DISABLED');
+   const value=validate(input);
+   if(value.expectedRevision!==0)throw fail('CLOUD_JOURNAL_INITIAL_REVISION');
+   const db=await open();
+   try{return await new Promise((resolve,reject)=>{
+    const tx=db.transaction('pending','readwrite'),store=tx.objectStore('pending'),r=store.getAll();
+    let result,error;
+    tx.oncomplete=()=>resolve(result);tx.onabort=()=>reject(error||tx.error||fail('CLOUD_JOURNAL_ABORT'));tx.onerror=()=>{};
+    r.onsuccess=()=>{try{
+     for(const existing of r.result){
+      const row=validateRow(existing,existing.projectId);
+      if(row.projectId===value.projectId||row.input.localId===value.localId)throw fail('CLOUD_JOURNAL_UNRESOLVED_REQUEST');
+     }
+     result={protocol:1,projectId:value.projectId,state:'pending',createdAt:new Date().toISOString(),input:value};
+     store.add(result);
+    }catch(e){error=e;tx.abort();}};
+   });}finally{db.close();}
+  }
+  return {record,read,recover,...(enableCloudResolutionDevelopment?{retainVerification}:{}),...(enableCloudInitialSaveDevelopment?{claimInitial}:{})};
  }
  return {create};
 });

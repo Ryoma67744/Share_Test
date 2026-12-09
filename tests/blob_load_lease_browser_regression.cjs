@@ -206,6 +206,15 @@ async function main(){
   assert.deepEqual(await a.evaluate(id=>devJournal.read(id),lost.projectId),savedVerification);
   assert.equal(await b.evaluate(async input=>{try{await devJournal.record({...input,expectedRevision:1});return 'unexpected-success';}catch(e){return e.code;}},lost),'CLOUD_JOURNAL_UNRESOLVED_REQUEST');
   assert.equal(await b.evaluate(()=>typeof CloudPendingJournal.create().retainVerification),'undefined');
+  // Fresh isolated journal: exactly one of two tabs can claim an initial
+  // request, even if both propose the identical payload.
+  const claim=input=>CloudPendingJournal.create({dbName:'fixture-initial-claim',enableCloudInitialSaveDevelopment:true}).claimInitial(input).then(()=> 'claimed',e=>e.code);
+  const claims=await Promise.all([a.evaluate(claim,lost),b.evaluate(claim,lost)]);
+  assert.deepEqual(claims.sort(),['CLOUD_JOURNAL_UNRESOLVED_REQUEST','claimed']);
+  await a.reload();await a.waitForFunction(()=>window.ready);
+  assert.equal(await a.evaluate(claim,lost),'CLOUD_JOURNAL_UNRESOLVED_REQUEST');
+  assert.deepEqual((await b.evaluate(id=>CloudPendingJournal.create({dbName:'fixture-initial-claim'}).read(id),lost.projectId)).input,lost);
+  assert.equal(await b.evaluate(()=>typeof CloudPendingJournal.create().claimInitial),'undefined');
   // No synthetic originals or borrowed leases are reclaimed by marker recording.
   const retained=await b.evaluate(async()=>{
    const db=await adoptionDb;
