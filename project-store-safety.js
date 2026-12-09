@@ -304,6 +304,12 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
             try { const value = await work(tx); await done; return value; }
             catch (error) { try { tx.abort(); } catch (_) {} await done.catch(() => {}); throw error; }
         }
+        // A persisted development fence is respected even by non-opted-in
+        // instances of this version. No ordinary project can create one.
+        const fenceKey = id => 'cloud-write-fence-v1:' + id;
+        async function assertLocalWritable(tx,id) {
+            if(await request(tx.objectStore('preferences').get(fenceKey(id))))throw adoptionError('CLOUD_LOCAL_WRITE_FENCED');
+        }
         const saveRecord = async (tx, record) => {
             await request(tx.objectStore('projects').put(record));
             await request(tx.objectStore('project_index').put(options.indexRowFor(record)));
@@ -316,7 +322,7 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
                 if (!project) return null;
                 // Legacy revision zero is a read token, never a backfill write.
                 if (project.storageRevision == null) project.storageRevision = 0;
-                if (settings.activate) await writeSession(tx, project, [], true);
+                if (settings.activate) { await assertLocalWritable(tx,id); await writeSession(tx, project, [], true); }
                 return project;
             });
             if (settings.activate) activeProjectId = project ? project.id : null;
@@ -353,6 +359,7 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
                 const active = !load && activeProjectId === record.id;
                 if (settings.createOnly) {
                     while (await request(projects.get(record.id))) record.id = uid('proj');
+                    await assertLocalWritable(tx,record.id);
                     record.storageRevision = 1; record.updatedAt = now();
                     await request(projects.add(record));
                     await request(tx.objectStore('project_index').put(options.indexRowFor(record)));
@@ -360,6 +367,7 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
                     if(lease)await removeLeaseRow(tx,lease,true);
                     return record;
                 }
+                await assertLocalWritable(tx,record.id);
                 const current = await request(projects.get(record.id));
                 const actualRevision = current ? revision(current.storageRevision) : null;
                 if (!current || expected == null || revision(expected) == null || actualRevision !== expected) {
@@ -391,7 +399,8 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
             return committed;
         }
         async function patchProject(id, mutate, settings = {}) {
-            return run(['projects', 'project_index'], 'readwrite', async tx => {
+            return run(['projects', 'project_index','preferences'], 'readwrite', async tx => {
+                await assertLocalWritable(tx,id);
                 const current = await request(tx.objectStore('projects').get(id));
                 if (!current) return {applied: false, project: null, reason: 'deleted'};
                 const previousStorageRevision = revision(current.storageRevision);
@@ -442,6 +451,7 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
                     const projects = tx.objectStore('projects');
                     const lease = await leaseRow(tx, handle);
                     if (lease.purpose !== 'cloud-import') throw new Error(uiT("サーバー取り込み用の原本保持が必要です。"));
+                    await assertLocalWritable(tx,id);
                     const current = await request(projects.get(id));
                     const actual = current ? revision(current.storageRevision) : null;
                     assertCurrent();
@@ -516,6 +526,7 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
                     if (lease && (lease.purpose !== 'cloud-import' || lease.projectId != null && lease.projectId !== id)) {
                         throw new Error('Alignment repair requires this project\'s cloud-import blob lease');
                     }
+                    await assertLocalWritable(tx,id);
                     const current = await request(projects.get(id));
                     const actual = current ? revision(current.storageRevision) : null;
                     assertCurrent();
@@ -744,7 +755,8 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
             });
         }
         async function deleteProject(id, settings = {}) {
-            return run([...referenceStores, 'project_index', 'blobs'], 'readwrite', async tx => {
+            return run([...referenceStores, 'project_index', 'blobs','preferences'], 'readwrite', async tx => {
+                await assertLocalWritable(tx,id);
                 const project = await request(tx.objectStore('projects').get(id));
                 if (!project) return false;
                 if (settings.expectedRevision != null && revision(project.storageRevision) !== settings.expectedRevision) {
@@ -784,6 +796,7 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
         // switch: the caller must verify the exact remote request under a live
         // borrowed lease before calling, and must not clear the journal yet.
         const adoptionEnabled = options.enableCloudAdoptionDevelopment === true;
+        const fenceEnabled = adoptionEnabled && options.enableCloudWriteFenceDevelopment === true;
         const adoptionError = code => Object.assign(new Error(code), {code});
         const cloudUuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
         const markerKey = id => 'cloud-adoption-v1:' + id;
@@ -859,8 +872,46 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
                 return marker;
             });
         }
+        // A fence is only a local interlock, never an authority transfer. It
+        // must not be installed by a production caller or used to clear pending.
+        // The caller is responsible for fresh remote verification before CAS.
+        async function commitCloudWriteFence({marker,baseline}={}) {
+            if(!fenceEnabled || !validMarker(marker,marker?.projectId) || !plainObject(baseline) ||
+               baseline.id!==marker.localId || baseline.storageRevision!==marker.adoptedStorageRevision ||
+               baseline.updatedAt!==marker.committedAt)throw adoptionError('CLOUD_FENCE_DISABLED_OR_INPUT');
+            const expected=clone(marker),frozen=clone(baseline);
+            return run(['preferences','projects','blob_pins','project_recovery','blobs'],'readwrite',async tx=>{
+                const prefs=tx.objectStore('preferences'),stored=await request(prefs.get(markerKey(expected.projectId)));
+                if(!validMarker(stored,expected.projectId)||!sameValue(stored,expected))throw adoptionError('CLOUD_FENCE_MARKER_CHANGED');
+                const current=await request(tx.objectStore('projects').get(expected.localId));
+                if(!current||!sameValue(current,frozen))throw adoptionError('CLOUD_FENCE_BASELINE_CHANGED');
+                const pins=await request(tx.objectStore('blob_pins').getAll()),drafts=await request(tx.objectStore('project_recovery').getAll());
+                if(pins.some(p=>p.kind==='editing-session'&&p.projectId===expected.localId)||drafts.some(p=>p.projectId===expected.localId))
+                    throw adoptionError('CLOUD_FENCE_LOCAL_EDIT');
+                for(const id of collectBlobIds(current)){
+                    const original=await request(tx.objectStore('blobs').get(id));
+                    if(!(original?.blob instanceof Blob)||original.blob.size<=0)throw adoptionError('CLOUD_FENCE_ORIGINAL');
+                }
+                const key=fenceKey(expected.localId),existing=await request(prefs.get(key));
+                if(existing){
+                    if(existing.id!==key||existing.protocol!==1||existing.kind!=='cloud-write-fence-development'||!sameValue(existing.marker,expected)||!Number.isFinite(Date.parse(existing.createdAt)))
+                        throw adoptionError('CLOUD_FENCE_CONFLICT');
+                    return existing;
+                }
+                const fence={id:key,protocol:1,kind:'cloud-write-fence-development',marker:expected,createdAt:now()};
+                await request(prefs.add(fence));return fence;
+            });
+        }
+        async function readCloudWriteFence(localId) {
+            if(!fenceEnabled||typeof localId!=='string'||!localId)throw adoptionError('CLOUD_FENCE_DISABLED_OR_INPUT');
+            return run(['preferences'],'readonly',async tx=>{
+                const fence=await request(tx.objectStore('preferences').get(fenceKey(localId)));
+                return fence||null;
+            });
+        }
         return {getProject, releaseProject, putProject, patchProject, replaceProjectFromServer, repairProjectAlignment, recordPublishReceipt, recordPublishRejection, listRecoveries, restoreRecovery, discardRecovery,
             ...(adoptionEnabled?{commitCloudAdoptionMarker,readCloudAdoptionMarker}:{}),
+            ...(fenceEnabled?{commitCloudWriteFence,readCloudWriteFence}:{}),
             getRecoveryEnabled,setRecoveryEnabled,
             deleteProject, putBlob, renameBlob, deleteBlob, pruneShareOrphans, pinBlobs, releaseBlobPins, putArchiveJob, getArchiveJobs, deleteArchiveJob,
             beginBlobLease,pinBlobLease,getBlobWithLease,finishBlobLease,reclaimInactiveBlobLeases};
