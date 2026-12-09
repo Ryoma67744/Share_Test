@@ -19,7 +19,7 @@ function lockManager() {
  }};
 }
 async function recoveryPreferences() {
- assert.equal(Store.VERSION,6);
+ assert.equal(Store.VERSION,7);
  const upgradeNames=new Set(['projects','blobs']);
  Store.upgrade({objectStoreNames:{contains:name=>upgradeNames.has(name)},createObjectStore(name){upgradeNames.add(name);}});
  assert.ok(upgradeNames.has('preferences'),'v4/v5 upgrade adds a separate preferences store');

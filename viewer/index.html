@@ -8,7 +8,7 @@
 <script src="../app-i18n-storage.js"></script>
 <script src="../app-i18n-viewer.js?v=alignment-recovery-1"></script>
 <script src="../app-i18n-viewer-modules.js"></script>
-<script src="../project-store-safety.js?v=alignment-recovery-1"></script>
+<script src="../project-store-safety.js?v=storage-barrier-7"></script>
 <script src="../project-navigation.js?v=unpublished-1"></script>
 <script src="share-refresh.js"></script>
 <script src="source-loader.js?v=20261127b"></script>
@@ -3136,7 +3136,9 @@ const ProjectStorage = (() => {
     //     古いバージョンのデータベースもそのまま昇格できる。
     // v5: fenced CAS writes, recovery drafts and original-file job pins.
     // v6: browser-local recovery preferences, shared across management tabs.
-    const DB_VERSION = 6;
+    // v7: exclude fixed-version legacy writers before any cloud authority adoption.
+    const DB_VERSION = 7;
+    const WRITER_PROTOCOL = 1;
 
     let safeStore = null;
     function storeSafety() {
@@ -3148,28 +3150,20 @@ const ProjectStorage = (() => {
         });
         return safeStore;
     }
-    let dbPromise = null;
+    let databaseConnection = null;
 
     function open() {
-        if (dbPromise) return dbPromise;
-        dbPromise = new Promise((resolve, reject) => {
-            const req = indexedDB.open(DB_NAME, DB_VERSION);
-            req.onupgradeneeded = () => { ProjectStoreSafety.upgrade(req.result); };
-            // Another tab holding the old version blocks the upgrade. Without
-            // this the page just hangs on a promise that never settles.
-            req.onblocked = () => {
-                try { alert((globalThis.AppI18n ? AppI18n.t("別のタブでこのアプリが開いています。\nそのタブを閉じるか再読み込みしてください (データベースの更新待ちです)。") : '別のタブでこのアプリが開いています。\nそのタブを閉じるか再読み込みしてください (データベースの更新待ちです)。')); } catch (e) {}
-            };
-            req.onsuccess = () => {
-                // Another tab requesting a newer version must not be blocked
-                // by this connection: close it and let that tab upgrade. The
-                // next call here re-opens at the new version.
-                try { req.result.onversionchange = () => { try { req.result.close(); } catch (e) {} dbPromise = null; }; } catch (e) {}
-                resolve(req.result);
-            };
-            req.onerror = () => reject(req.error);
-        });
-        return dbPromise;
+        try {
+            if (!databaseConnection) {
+                // A cached old safety module must never acquire a v7 connection.
+                if (ProjectStoreSafety.VERSION !== DB_VERSION || ProjectStoreSafety.WRITER_PROTOCOL !== WRITER_PROTOCOL ||
+                    typeof ProjectStoreSafety.createDatabaseConnection !== 'function') {
+                    throw Object.assign(new Error('Storage code is out of date. Reload the updated app without clearing browser data.'), {code:'PROJECT_STORAGE_CLIENT_MISMATCH'});
+                }
+                databaseConnection = ProjectStoreSafety.createDatabaseConnection({name:DB_NAME, version:DB_VERSION, writerProtocol:WRITER_PROTOCOL});
+            }
+            return databaseConnection.open();
+        } catch (error) { return Promise.reject(error); }
     }
 
     // The one place that decides what a summary row looks like. Keep in sync

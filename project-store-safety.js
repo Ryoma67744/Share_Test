@@ -11,7 +11,8 @@ function uiMsg(source, params) { return {__uiMessage:true,source,params}; }
 function uiBind(element, message) { element.__uiMessageSource=message.source; const api=globalThis.AppI18n; if(api) api.setText(element,message.source,message.params); else element.textContent=uiT(message.source,message.params); return element; }
 function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) api.setAttribute(element,name,message.source,message.params); else element.setAttribute(name,uiT(message.source,message.params)); return element; }
 
-    const VERSION = 6;
+    const VERSION = 7;
+    const WRITER_PROTOCOL = 1;
     const referenceStores = ['projects', 'project_recovery', 'blob_pins', 'archive_jobs'];
     const clone = value => structuredClone(value);
     const revision = value => value == null ? 0 : Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -27,6 +28,94 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
         for (const name of ['projects', 'blobs', 'project_index', 'pq_index', 'project_recovery', 'blob_pins', 'archive_jobs', 'preferences']) {
             if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, {keyPath: 'id'});
         }
+    }
+    // A fixed version excludes known older clients, not arbitrary same-origin
+    // scripts. Both page wrappers also check this module's writer protocol so
+    // cached, older JavaScript cannot open the new schema through a new page.
+    function createDatabaseConnection({name,version,writerProtocol,indexedDB=globalThis.indexedDB,onBlocked}={}) {
+        const failure = (code,message) => Object.assign(new Error(message || code),{code});
+        if (version !== VERSION || writerProtocol !== WRITER_PROTOCOL || typeof name !== 'string' || !name) {
+            throw failure('PROJECT_STORAGE_CLIENT_MISMATCH','The page and local storage writer are incompatible. Reload the current application without deleting browser data.');
+        }
+        if (!indexedDB || typeof indexedDB.open !== 'function') throw failure('PROJECT_STORAGE_UNAVAILABLE');
+        let connection = null, pending = null, generation = 0, terminalError = null;
+        const closeHandle = db => { try { db?.close(); } catch (_) {} };
+        const changed = () => failure('PROJECT_STORAGE_VERSION_CHANGED','The local database changed version. Save any unsaved work separately and reload the current application without deleting browser data.');
+        function open() {
+            if (terminalError) return Promise.reject(terminalError);
+            if (connection) return Promise.resolve(connection);
+            if (pending) return pending.promise;
+            const state = {generation:++generation,settled:false,cancelled:false};
+            state.promise = new Promise((resolve,reject) => { state.resolve=resolve; state.reject=reject; });
+            pending = state;
+            const current = () => pending === state && generation === state.generation && !state.cancelled && !terminalError;
+            const fail = error => {
+                if (state.settled) return;
+                state.cancelled = true; state.settled = true;
+                if (pending === state) pending = null;
+                state.reject(error);
+            };
+            state.cancel = fail;
+            let req;
+            try { req = indexedDB.open(name,version); }
+            catch (error) { fail(error); return state.promise; }
+            const abortUpgrade = () => { try { req.transaction?.abort(); } catch (_) {} };
+            state.abortUpgrade = abortUpgrade;
+            req.onupgradeneeded = () => {
+                // Rejecting onblocked cannot cancel an IDBOpenDBRequest. Abort
+                // its later upgrade rather than changing the database invisibly
+                // after the caller has already received a failure.
+                if (!current()) { abortUpgrade(); closeHandle(req.result); return; }
+                try { upgrade(req.result); }
+                catch (error) { fail(error); abortUpgrade(); closeHandle(req.result); }
+            };
+            req.onblocked = () => {
+                if (!current()) return;
+                fail(failure('PROJECT_STORAGE_UPGRADE_BLOCKED','A different tab is blocking the local database upgrade. Finish saving there, close it, and retry.'));
+                try { if (typeof onBlocked === 'function') onBlocked(); } catch (_) {}
+            };
+            req.onerror = event => {
+                event?.preventDefault?.();
+                if (!current()) return;
+                let error = req.error || failure('PROJECT_STORAGE_OPEN_FAILED');
+                if (error.name === 'VersionError') {
+                    terminalError = changed(); terminalError.name = 'VersionError'; error = terminalError;
+                }
+                fail(error);
+            };
+            req.onsuccess = () => {
+                const db = req.result;
+                if (!current()) { closeHandle(db); return; }
+                if (db.version !== VERSION) {
+                    terminalError = changed(); fail(terminalError); closeHandle(db); return;
+                }
+                db.onversionchange = event => {
+                    const wasCurrent = connection === db;
+                    if (wasCurrent) {
+                        connection = null; generation++;
+                        if (event.newVersion == null || event.newVersion > VERSION) terminalError = changed();
+                    }
+                    closeHandle(db);
+                };
+                db.onclose = () => {
+                    if (connection === db) { connection = null; generation++; }
+                };
+                state.settled = true; pending = null; connection = db; state.resolve(db);
+            };
+            return state.promise;
+        }
+        function close() {
+            generation++;
+            closeHandle(connection); connection = null;
+            if (pending) {
+                const abandoned = pending;
+                abandoned.cancel(failure('PROJECT_STORAGE_CONNECTION_CLOSED'));
+                // The upgrade callback may have run already. Abort its active
+                // transaction now, as well as rejecting any later callback.
+                abandoned.abortUpgrade?.();
+            }
+        }
+        return {open,close};
     }
     function collectBlobIds(project) {
         const ids = new Set();
@@ -737,9 +826,15 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
             });
         }
         async function renameBlob(id, filename) {
-            return run(['blobs'], 'readwrite', async tx => {
+            return run(['blobs','projects','preferences'], 'readwrite', async tx => {
                 const blobs = tx.objectStore('blobs'), record = await request(blobs.get(id));
                 if (!record) return false;
+                // One original can be shared by several local projects. A
+                // filename update must respect every referencing project's
+                // fence, even when the caller is editing an unfenced copy.
+                for (const project of await request(tx.objectStore('projects').getAll())) {
+                    if (collectBlobIds(project).has(id)) await assertLocalWritable(tx,project.id);
+                }
                 record.filename = String(filename); await request(blobs.put(record)); return true;
             });
         }
@@ -881,6 +976,7 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
                baseline.updatedAt!==marker.committedAt)throw adoptionError('CLOUD_FENCE_DISABLED_OR_INPUT');
             const expected=clone(marker),frozen=clone(baseline);
             return run(['preferences','projects','blob_pins','project_recovery','blobs'],'readwrite',async tx=>{
+                if(tx.db?.version!==VERSION)throw adoptionError('CLOUD_FENCE_VERSION_BARRIER');
                 const prefs=tx.objectStore('preferences'),stored=await request(prefs.get(markerKey(expected.projectId)));
                 if(!validMarker(stored,expected.projectId)||!sameValue(stored,expected))throw adoptionError('CLOUD_FENCE_MARKER_CHANGED');
                 const current=await request(tx.objectStore('projects').get(expected.localId));
@@ -1089,5 +1185,5 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
             return refresh();
         }};
     }
-    return {VERSION, upgrade, create, collectBlobIds, mountRecoveryUi};
+    return {VERSION, WRITER_PROTOCOL, createDatabaseConnection, upgrade, create, collectBlobIds, mountRecoveryUi};
 });

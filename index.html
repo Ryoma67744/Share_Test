@@ -8,7 +8,7 @@
 <script src="app-i18n-storage.js"></script>
 <script src="app-i18n-manage.js?v=20261128a"></script>
 <link rel="stylesheet" href="help.css?v=2026-11-27.2">
-<script src="project-store-safety.js"></script>
+<script src="project-store-safety.js?v=storage-barrier-7"></script>
 <script src="project-navigation.js?v=unpublished-1"></script>
 <script src="viewer/msi-display-settings.js"></script>
 <script src="offline/offline.js"></script>
@@ -162,7 +162,9 @@ const ProjectStorage = (() => {
     // MUST match viewer/index.html.
     // v5: fenced CAS writes, recovery drafts and original-file job pins.
     // v6: browser-local recovery preferences, shared across management tabs.
-    const DB_VERSION = 6;
+    // v7: exclude fixed-version legacy writers before any cloud authority adoption.
+    const DB_VERSION = 7;
+    const WRITER_PROTOCOL = 1;
 
     let safeStore = null;
     function storeSafety() {
@@ -174,23 +176,19 @@ const ProjectStorage = (() => {
         });
         return safeStore;
     }
-    let dbPromise = null;
+    let databaseConnection = null;
     function open() {
-        if (dbPromise) return dbPromise;
-        dbPromise = new Promise((resolve, reject) => {
-            const req = indexedDB.open(DB_NAME, DB_VERSION);
-            req.onupgradeneeded = () => { ProjectStoreSafety.upgrade(req.result); };
-            req.onblocked = () => {
-                try { alert(uiT("別のタブでこのアプリが開いています。\nそのタブを閉じるか再読み込みしてください (データベースの更新待ちです)。")); } catch (e) {}
-            };
-            req.onsuccess = () => {
-                // Do not block another tab's upgrade; re-open on next use.
-                try { req.result.onversionchange = () => { try { req.result.close(); } catch (e) {} dbPromise = null; }; } catch (e) {}
-                resolve(req.result);
-            };
-            req.onerror = () => reject(req.error);
-        });
-        return dbPromise;
+        try {
+            if (!databaseConnection) {
+                // A cached old safety module must never acquire a v7 connection.
+                if (ProjectStoreSafety.VERSION !== DB_VERSION || ProjectStoreSafety.WRITER_PROTOCOL !== WRITER_PROTOCOL ||
+                    typeof ProjectStoreSafety.createDatabaseConnection !== 'function') {
+                    throw Object.assign(new Error('Storage code is out of date. Reload the updated app without clearing browser data.'), {code:'PROJECT_STORAGE_CLIENT_MISMATCH'});
+                }
+                databaseConnection = ProjectStoreSafety.createDatabaseConnection({name:DB_NAME, version:DB_VERSION, writerProtocol:WRITER_PROTOCOL});
+            }
+            return databaseConnection.open();
+        } catch (error) { return Promise.reject(error); }
     }
     // Keep in sync with viewer/index.html's indexRowFor.
     function indexRowFor(project) {

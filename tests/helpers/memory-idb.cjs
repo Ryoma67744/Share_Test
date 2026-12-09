@@ -4,12 +4,12 @@
 module.exports = function memoryIdb(initial = {}) {
  const names = ['projects','project_index','blobs','pq_index','project_recovery','blob_pins','archive_jobs','preferences'];
  const stores = Object.fromEntries(names.map(n => [n, initial[n] || new Map()]));
- let tail=Promise.resolve(); const api={stores,operations:[],failNextCommit:false};
+ let tail=Promise.resolve(); const api={stores,operations:[],failNextCommit:false,databaseVersion:7};
  api.transaction=async (input, mode) => {
   const names=Array.from(input), previous=tail;let release;tail=new Promise(r=>release=r);await previous;
   const draft=Object.fromEntries(names.map(n=>[n,new Map([...stores[n]].map(([k,v])=>[k,structuredClone(v)]))]));
   let finished=false,timer;
-  const t={error:null,abort(){if(finished)return;finished=true;clearImmediate(timer);t.error ||= new Error('transaction aborted');t.onabort?.();release();},objectStore(name){
+  const t={db:api.databaseVersion===undefined?undefined:{version:api.databaseVersion},error:null,abort(){if(finished)return;finished=true;clearImmediate(timer);t.error ||= new Error('transaction aborted');t.onabort?.();release();},objectStore(name){
    const issue=(op,key,value)=>{if(finished)throw new Error('inactive transaction');clearImmediate(timer);const req={};setImmediate(()=>{
     if(finished)return;
     try{

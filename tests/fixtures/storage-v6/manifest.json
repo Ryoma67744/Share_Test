@@ -1,0 +1,23 @@
+{
+  "sourceCommit": "ed327edbd52943d20be19118515588bbdc32e6fb",
+  "files": {
+    "project-store-safety.js": {
+      "sourcePath": "project-store-safety.js",
+      "sourceSha256": "1e5779c04b0437ceefbee8b9edfd90acfa1bc7ca933bd39d066320bac2823287",
+      "fixtureSha256": "1e5779c04b0437ceefbee8b9edfd90acfa1bc7ca933bd39d066320bac2823287",
+      "extraction": "complete file"
+    },
+    "manager-storage.js": {
+      "sourcePath": "index.html",
+      "sourceSha256": "a8bdb169f099cf5b9003676a5121e500c291a94bfb68a041849a09bfb2752691",
+      "fixtureSha256": "44869976f002fce93b24d3aaad187ea5a8d584d1f156e08994eb0f6405b12fd3",
+      "extraction": "exact ProjectStorage closure from HTML"
+    },
+    "viewer-storage.js": {
+      "sourcePath": "viewer/index.html",
+      "sourceSha256": "2b8e8976136a86821bb1c117e301dc9b1e78b9c5fed6e93763a31266e7ad1a26",
+      "fixtureSha256": "bf58ec6b37012ccba77e03019db8c372e67091f6c2f32f991ed6120dda2effc0",
+      "extraction": "exact ProjectStorage closure from HTML"
+    }
+  }
+}
