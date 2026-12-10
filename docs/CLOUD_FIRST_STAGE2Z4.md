@@ -411,3 +411,41 @@ remote・project・初回journal・更新journal・Baseは非原子的で、guar
 準備処理内には既存snapshot/対応の完全一致retryがあるが、採用履歴・時刻やjournal状態は更新しない。Base-only採用、応答消失後も同一requestの既存採用から再検証する。後続remote revision、receipt不存在、採用schema/digest/proposal不一致、selection不一致、未終了draft、途中の採用/authority/baseline変更、取消は拒否し、原本・履歴・claim・予約を保持する。remote/各DBは非原子的で、最後の確認後にも変化は起こり得る。DBversionはBase5/journal4のまま。任意same-origin writerへの認証境界ではない。
 
 合成単体試験で厳密schema/digest/対応、不存在、入力固定、selection/draft不整合、再読時変更、hash中取消/baseline変更、後続revision/receipt不存在を検証。実Chromiumで実DBと合成remoteを用い二タブ同一検証、reload、後続revision拒否、採用row/時刻・journal pending・原本保持を検証する。次工程はこの対応検証を履歴解決の完全一致CASへ接続し、解決済み同一request復旧を設計する。claim/予約解除や次編集サイクルは未実装。通常UI未接続、ステージング未検証、本番未反映。
+
+## Stage 2Z-5G-D：採用結果の履歴解決CASと解決済み復旧
+
+親40bb6306のCI48610541214 attempt1（Ubuntu/Windows/PostgreSQL、全明示Chromium、Windows packaging）成功後、更新journal DBv5と`Binding.resolveReservedResult`を追加する。Baseはv5を維持し、通常UI、初回project DB、原本、authority/fence/baselineを変更しない。解決は保存要求の履歴上の完了であり、claim/予約の解除や次サイクルの許可とは分離する。
+
+### 永続形式と元pendingの保持
+
+reserved rowだけを対象に、元rowの`state`を`resolved`へ変更し、`resolution`を追加する。他の全フィールド（provenance全体、createdAt、試行、receiptと初回時刻、snapshot対応と初回時刻、activeProjectId/activeLocalId）を保持する。
+
+`resolution`は厳密な5フィールド：`protocol:1`、`kind:'cloud-update-resolution-development'`、`adoption`（Base採用row全体）、`resolvedAt`（初回解決時刻）、`cacheState:'revalidation-required'`。認証情報やcapabilityを追加しない。元pendingはresolutionだけを除きstateをpendingへ戻した検証用コピーとして完全復元でき、DBへ巻き戻さない。
+
+journalのread/解決CASは、proofと結果snapshot digestに加え、この元pending全体からproposalを再構成し、採用proposalSha256、採用row domain digest、旧selection domain digestを検証する。resolved envelopeそのものをproposalへ入れるとdigestが変わるため使用しない。採用request、予約全row、target snapshot ID/digest/revisionの一致を要求する。resolved履歴の破損や元時刻の改変も拒否する。任意same-origin writerへの認証境界ではない。
+
+`UpdateJournal.resolveResultAdoption({expectedRow,adoption,signal,beforeCommit})`は入力をawait前cloneして検証し、非同期検証後に任意guardを呼び、単一transactionで元pending全row exact CASを行う。同一request・元pending・採用全rowが完全一致するretryだけは初回resolved履歴を返す。stale/別採用は拒否する。低レベルAPI単独では別DB実在、原本や現在remoteの鮮度を保証しない。
+
+### 統合経路と復旧の区別
+
+- **初回解決**：現在bindingとbaselineを読み、内部`verifyResultAdoption`で同一requestのreceipt、全remote原本/science、実Base両snapshot、proposal対応を毎回fresh検証する。journal側のhash完了後、transaction直前guardで実Base採用/selection/終了draft、binding/全journal/baselineを再確認する。CAS後も実Baseと全journal/baselineを再読する。返り値は`resolved-reserved-update-result`、`alreadyResolved:false`。
+- **すでにresolved**：新たなpendingを作らず、journal自身が保存済み解決証跡と元pending対応を検証する。現在のauthority/baseline・初回journal・元予約、実Baseの採用row/両snapshot原本/science・selection・終了draftとの一致を前後に確認する。remote RPC、session取得、再送、再採用、receipt追記を行わない。返り値は`resolved-reserved-update-history`、`alreadyResolved:true`。これは最新remoteの検証ではなく、後続revisionが存在しても旧結果をcurrentとは主張しない。
+
+どちらも`cacheState:'revalidation-required'`。外部の過去gate結果やproposalを受け取って検証を省略しない。元原本baselineの再hashはこのorchestratorの保証ではない。解決後のsend/fresh gate/receipt追記/結果対応追記は拒否する。claimReservedの同一proofは履歴再取得だけを許し、元claimは占有し続ける。別requestは同一cloud/origin-localの競合として拒否する。
+
+### 非原子性と中断
+
+| 境界 | 保持・復旧 |
+|---|---|
+| Base採用済み、journal pending | 同一requestのfresh検証から解決へ。後続remote revision/receipt不一致ならpending維持。 |
+| hash/guard/transaction前の取消、別DB変更、stale | resolvedへ変更せず、採用・原本・全履歴を保持。 |
+| quota/transaction abort | 元pendingのまま。 |
+| commit後の応答消失、取消、別DB変更 | resolvedを保持し、成功を断定しない。次回は解決済み履歴復旧。 |
+| 二タブ | journal CASの同一証跡retryは同じ初回履歴。統合検証中の他タブ解決は変更検出で失敗し得るが、再実行は履歴復旧。 |
+| 復旧時の原本破損・採用/selection/draft不整合 | 成功履歴を返さず、既存row/原本/claim/予約を保持。 |
+
+remote・Base・project・初回journal・更新journalは非原子的。guard直後や最終読取後の変化を防ぐ分散lockはなく、postcommit検証失敗は解決の取消ではない。DBv1〜v4は同じrequests storeを追加upgradeで保持する。旧固定version接続、blocked接続は拒否する。
+
+合成unitは厳密schema/domain/元pending対応、別proposal、stale、二タブCAS、入力固定、quota、commit後取消、解決後追記/新claim拒否、fresh remote競合、guard時baseline変更、応答消失→network-free復旧を検証する。実Chromiumは実DB＋合成remoteでquota、後続revision拒否、応答消失/reload/二タブ復旧、v4結果対応を含むupgradeと二タブ初回CAS、全原本・初回履歴保持を検証する。全非browser回帰でLocal onlyと既存公開リンク等の互換性を確認する。
+
+残工程は解決証跡に基づくclaim/予約の安全な終了管理と次編集サイクルの世代・履歴設計。現在はBaseのproject unique採用と元draft head/予約を保持して新編集を拒否する。実Supabaseステージング未検証、通常UI未接続、本番未反映。

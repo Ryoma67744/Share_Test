@@ -101,3 +101,9 @@ DB version 3へ追加upgradeし、v1/v2の全row・receiptを保持する。stor
 reserved rowへ任意の`resultSnapshot: {snapshot, recordedAt}`を追加する。`recordResultSnapshot`は試行/receiptを必須とし、request IDをsnapshot IDに固定、receipt revisionとprojectを照合し、予約payload/receiptから期待snapshot digestを再計算して完全一致CASを行う。完全一致retryは初回時刻を保持し、readもdigestを検証する。未知フィールドや異なる対応を拒否する。v1/v2/v3からのupgradeは既存要求・受領・試行を保持し、旧固定versionを拒否、blockedはfail-closedとする。
 
 この低レベル記録はsnapshotの実在/原本/freshnessを保証しない。実Base/remoteを前後検証する`CloudUpdateBinding.captureReservedResult`を開発用統合経路とする。対応はpending/active claim/予約を解除せず、cache採用の完了を意味しない。詳細と複数DB中断復旧は[CLOUD_FIRST_STAGE2Z4.md](CLOUD_FIRST_STAGE2Z4.md)を参照。
+
+### Stage 2Z-5G-D: resolved reserved history (DBv5)
+
+`resolveResultAdoption` adds a strict resolution containing the full Base adoption to an exact pending row. The original pending envelope is reconstructible without losing any evidence or timestamps; proposal verification always uses that envelope. Read verifies proposal/adoption/previous-selection domains and exact reservation/result correspondence. Exact retry preserves first resolution time. Resolved rows retain active cloud/local claims; new claims and all attempt/receipt/snapshot mutations remain blocked. `claimReserved` with the same proof returns historical state only. Legacy rows are not eligible for this resolution API.
+
+The integrated Binding path freshly verifies adoption before first resolution and guards separate DB evidence before/after CAS. Already-resolved recovery verifies actual local Base originals/science and current authority/binding without network or resend; it reports historical recovery, never remote freshness. v1-v4 additive upgrade retains requests; old fixed versions and blocked upgrades fail closed. See CLOUD_FIRST_STAGE2Z4.md for non-atomic interruption boundaries. Claim/reservation release and another edit cycle are still unimplemented.

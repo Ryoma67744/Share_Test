@@ -93,7 +93,7 @@ function memoryUpdate(){
    return {get:id=>issue('get',id),getAll:()=>issue('getAll'),put:r=>issue('put',r),add:r=>issue('add',r)};
   }};return tx;
  }};
- control.indexedDB={open(name,version){assert.equal(version,4);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
+ control.indexedDB={open(name,version){assert.equal(version,5);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
  return control;
 }
 const Update=require('../viewer/cloud-update-journal.js');
@@ -183,7 +183,7 @@ async function main(){
  assert.equal(different.filter(r=>r.status==='fulfilled').length,1);assert.equal(different.find(r=>r.status==='rejected').reason.code,'CLOUD_UPDATE_STALE');
  const malformed=structuredClone(retained);malformed.receiptEvidence.receipt.token='synthetic';memory.rows.set(saved.id,malformed);
  await assert.rejects(journal.read(saved.id),/CLOUD_UPDATE_RECEIPT/);
- assert.deepEqual(Object.keys(q).sort(),['claim','claimReserved','read','recordResultSnapshot','recordSendAttempt','retainReceipt'],'attempt recording grants no release or network-send API');
+ assert.deepEqual(Object.keys(q).sort(),['claim','claimReserved','read','recordResultSnapshot','recordSendAttempt','resolveResultAdoption','retainReceipt'],'resolution retains claims and grants no release or network-send API; attempt recording grants no release or network-send API');
  // Reserved draft provenance is retained in a separate row variant; the
  // initial local identity and frozen revision never become a draft generation.
  const proof=await reservedProof(history),proofCopy=structuredClone(proof),boundMemory=memoryUpdate();
@@ -551,6 +551,57 @@ async function main(){
  const hashChange={digest:async(a,b)=>{if(new TextDecoder().decode(b).startsWith('cloud-result-adoption-v1'))current.baseline.storageRevision=6;return webcrypto.subtle.digest(a,b);}};
  await assert.rejects(Binding.verifyResultAdoption({...verifyArgs,subtle:hashChange}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;
  assert.deepEqual(await sender.j.read(linked.id),captured.row);
+ // Resolution binds the original pending envelope, including all timestamps.
+ function resolutionFixture(){const m=memoryUpdate();m.rows.set(captured.row.id,structuredClone(captured.row));const j=Update.create({indexedDB:m.indexedDB,dbName:'cloud-update-dev-resolution',enableDevelopment:true,subtle:webcrypto.subtle});return {m,j};}
+ const resolutionArgs={expectedRow:captured.row,adoption:evidence};
+ for(const mode of ['schema','proposal','target','pending']){
+  const f=resolutionFixture(),input=structuredClone(resolutionArgs);
+  if(mode==='schema')input.adoption.extra=true;
+  if(mode==='proposal'){input.adoption.proposalSha256='e'.repeat(64);const unsigned=structuredClone(input.adoption);delete unsigned.adoptionSha256;input.adoption.adoptionSha256=await hash(unsigned,'cloud-result-adoption-v1');}
+  if(mode==='target')input.adoption.selection.snapshotSha256='e'.repeat(64);
+  if(mode==='pending')input.expectedRow.createdAt='2026-01-01T00:00:00Z';
+  await assert.rejects(f.j.resolveResultAdoption(input),/ADOPTION|RESOLUTION/);assert.deepEqual(await f.j.read(captured.row.id),captured.row);
+ }
+ const q=resolutionFixture();q.m.failNextCommit=true;await assert.rejects(q.j.resolveResultAdoption(resolutionArgs),/quota/);assert.deepEqual(await q.j.read(captured.row.id),captured.row);
+ const f=resolutionFixture(),frozenInput=structuredClone(resolutionArgs),pending=f.j.resolveResultAdoption(frozenInput);frozenInput.adoption.proposalSha256='e'.repeat(64);frozenInput.expectedRow.createdAt='changed';
+ const resolved=await pending;assert.equal(resolved.state,'resolved');assert.equal(resolved.activeProjectId,captured.row.activeProjectId);assert.equal(resolved.activeLocalId,captured.row.activeLocalId);
+ const original=structuredClone(resolved);delete original.resolution;original.state='pending';assert.deepEqual(original,captured.row);
+ assert.deepEqual(await f.j.resolveResultAdoption(resolutionArgs),resolved);assert.deepEqual(await f.j.claimReserved({provenance:proof}),resolved);
+ const race=resolutionFixture(),two=await Promise.all([race.j.resolveResultAdoption(resolutionArgs),race.j.resolveResultAdoption(resolutionArgs)]);assert.deepEqual(two[0],two[1]);
+ const stale=resolutionFixture();await assert.rejects(stale.j.resolveResultAdoption({...resolutionArgs,beforeCommit:async()=>{stale.m.rows.get(captured.row.id).createdAt='2026-02-01T00:00:00Z';}}),/STALE/);
+ const cancelled=resolutionFixture(),controller=new AbortController();cancelled.m.afterCommit=()=>controller.abort();await assert.rejects(cancelled.j.resolveResultAdoption({...resolutionArgs,signal:controller.signal}),/CANCELLED/);assert.equal((await cancelled.j.read(captured.row.id)).state,'resolved');
+ for(const row of [captured.row,resolved]){
+  await assert.rejects(f.j.recordSendAttempt({expectedRow:row,attemptId:'12121212-1212-4212-8212-121212121212'}),/RESOLVED/);
+  await assert.rejects(f.j.retainReceipt({expectedRow:row,receipt:row.receiptEvidence.receipt}),/RESOLVED/);
+  await assert.rejects(f.j.recordResultSnapshot({expectedRow:row,snapshot:row.resultSnapshot.snapshot}),/RESOLVED/);
+ }
+ for(const mutate of [r=>r.resolution.extra=true,r=>r.resolution.adoption.proposalSha256='f'.repeat(64),r=>r.createdAt='2026-02-01T00:00:00Z',r=>r.resolution.adoption.adoptionSha256='f'.repeat(64)]){
+  const corrupt=structuredClone(resolved);mutate(corrupt);f.m.rows.set(resolved.id,corrupt);await assert.rejects(f.j.read(resolved.id),/RESOLUTION/);
+ }f.m.rows.set(resolved.id,resolved);
+ const other=structuredClone(proof);other.binding.requestId='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';other.binding.reservation.id=other.binding.requestId;other.binding.reservation.payload.requestId=other.binding.requestId;other.binding.reservation.payload.document.originalManifest.requestId=other.binding.requestId;await rehashProof(other);
+ await assert.rejects(f.j.claimReserved({provenance:other}),/BUSY/);
+ // Integrated path: fresh remote result required until the first CAS.
+ await assert.rejects(Binding.resolveReservedResult({...verifyArgs,client:{...resultClient,getProject:async()=>({...savedRemote,revision:3})}}),/RESULT_CHANGED/);
+ assert.deepEqual(await sender.j.read(linked.id),captured.row);
+ const guarded={...sender.j,resolveResultAdoption:async input=>{current.baseline.storageRevision=6;return sender.j.resolveResultAdoption(input);}};
+ await assert.rejects(Binding.resolveReservedResult({...verifyArgs,updateJournal:guarded}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;assert.deepEqual(await sender.j.read(linked.id),captured.row);
+ const abortIntegration=resolutionFixture(),abortAfter=new AbortController(),cancelJournal={...abortIntegration.j,resolveResultAdoption:async input=>{const row=await abortIntegration.j.resolveResultAdoption(input);abortAfter.abort();return row;}};
+ await assert.rejects(Binding.resolveReservedResult({...verifyArgs,updateJournal:cancelJournal,signal:abortAfter.signal}),/CANCELLED/);assert.equal((await abortIntegration.j.read(linked.id)).state,'resolved');
+ const postIntegration=resolutionFixture(),postJournal={...postIntegration.j,resolveResultAdoption:async input=>{const row=await postIntegration.j.resolveResultAdoption(input);current.baseline.storageRevision=6;return row;}};
+ await assert.rejects(Binding.resolveReservedResult({...verifyArgs,updateJournal:postJournal}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;assert.equal((await postIntegration.j.read(linked.id)).state,'resolved');
+ const integration=resolutionFixture(),done=await Binding.resolveReservedResult({...verifyArgs,updateJournal:integration.j});assert.equal(done.state,'resolved-reserved-update-result');assert.equal(done.alreadyResolved,false);assert.equal(done.row.state,'resolved');
+ const lost={...sender.j,resolveResultAdoption:async input=>{await sender.j.resolveResultAdoption(input);throw Error('resolution response lost');}};
+ await assert.rejects(Binding.resolveReservedResult({...verifyArgs,updateJournal:lost}),/response lost/);
+ const savedResolution=await sender.j.read(linked.id);assert.equal(savedResolution.state,'resolved');
+ const noNetwork=new Proxy({}, {get(){throw Error('historical recovery must not use network');}});
+ const recovery=await Binding.resolveReservedResult({...verifyArgs,client:noNetwork});assert.equal(recovery.state,'resolved-reserved-update-history');assert.equal(recovery.alreadyResolved,true);assert.deepEqual(recovery.row,savedResolution);
+ await assert.rejects(Binding.resolveReservedResult({...verifyArgs,baseStore:{...verifiedBase,readResultAdoption:async()=>null}}),/ADOPTION_CHANGED/);
+ await assert.rejects(Binding.resolveReservedResult({...verifyArgs,baseStore:{...verifiedBase,readDraft:async()=>({active:true})}}),/ADOPTION_CHANGED/);
+ const late={...sender.j,read:async(...args)=>{const row=await sender.j.read(...args);current.baseline.storageRevision=6;return row;}};
+ await assert.rejects(Binding.resolveReservedResult({...verifyArgs,updateJournal:late}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;
+ for(const method of ['sendReserved','verifyReservedBase','recoverReservedReceipt','verifyReservedResult'])await assert.rejects(Binding[method]({...verifyArgs,attemptId:'12121212-1212-4212-8212-121212121212',client:{...resultClient,uploadSession:()=>{throw Error('must not request session');},saveProject:()=>{throw Error('must not resend');}}}),/RESOLVED/);
+ assert.deepEqual(await sender.j.read(linked.id),savedResolution);
+
  }
  console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');
 }
