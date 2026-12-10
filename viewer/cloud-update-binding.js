@@ -1,4 +1,4 @@
-/* Development-only cross-database update orchestration. No adoption or release. */
+/* Development-only cross-database update orchestration. Historical adoption; no journal resolution or release. */
 (function(root,factory){
  const node=typeof module==='object'&&module.exports;
  const api=factory(node?require('./cloud-update-provenance.js'):root.CloudUpdateProvenance,
@@ -247,5 +247,30 @@
   if(!same(baseline,await frozen.storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');
   active();return {state:'prepared-reserved-update-adoption',cacheState:'revalidation-required',proposal,proposalSha256};
  }
- return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult,prepareResultAdoption};
+ // Always prepare in this invocation. A stored adoption is historical and
+ // retries still require the same receipt, originals and current remote result.
+ async function adoptReservedResult(args={}){
+  if(args.enableDevelopment!==true)throw fail('CLOUD_BINDING_DISABLED');
+  if(typeof args.baseStore?.adoptReservedResult!=='function')throw fail('CLOUD_BINDING_INPUT');
+  const expected=provenance.validatePrepared(args.expectedProvenance),frozen={...args,expectedProvenance:expected},b=expected.binding;
+  const {signal,client,masterPassword,baseStore}=frozen;
+  const active=()=>{if(signal?.aborted)throw fail('CLOUD_BINDING_CANCELLED');};
+  const baseline=structuredClone(await frozen.storage.readCloudAuthority(b.origin.localId));active();
+  const prepared=await prepareResultAdoption(frozen);active();
+  const row=prepared.proposal.expectedJournal,p=b.reservation.payload,r=row.receiptEvidence.receipt;
+  const required={protocol:1,id:b.projectId,revision:r.revision,display_name:p.displayName,document:structuredClone(p.document),asset_paths:structuredClone(p.assetPaths),updated_at:r.updated_at};
+  const beforeCommit=async()=>{
+   const current=await bindReserved(frozen);active();
+   if(!same(row,current.row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+   if(!same(baseline,await frozen.storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');
+   active();
+  };
+  const result=await baseStore.adoptReservedResult({expectedReservation:b.reservation,expectedSnapshot:required,proposalSha256:prepared.proposalSha256,client,masterPassword,signal,beforeCommit});active();
+  const after=await bindReserved(frozen);active();
+  if(!same(row,after.row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+  if(!same(baseline,await frozen.storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');
+  if(result?.state!=='recorded-cloud-result-adoption'||result.cacheState!=='revalidation-required'||!same(result.adoption?.reservation,b.reservation)||result.adoption?.proposalSha256!==prepared.proposalSha256||result.adoption?.selection?.snapshotSha256!==row.resultSnapshot.snapshot.snapshotSha256)throw fail('CLOUD_BINDING_ADOPTION_INPUT');
+  active();return {state:'adopted-reserved-update-result',cacheState:'revalidation-required',adoption:result.adoption,row:after.row};
+ }
+ return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult,prepareResultAdoption,adoptReservedResult};
 });

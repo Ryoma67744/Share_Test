@@ -515,6 +515,21 @@ async function main(){
  const changedHashing={digest:async(algorithm,bytes)=>{if(new TextDecoder().decode(bytes).startsWith('cloud-result-adoption-proposal-v1'))current.baseline.storageRevision=6;return webcrypto.subtle.digest(algorithm,bytes);}};
  await assert.rejects(Binding.prepareResultAdoption({...captureArgs,subtle:changedHashing}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;
  assert.deepEqual(await sender.j.read(linked.id),captured.row);assert.deepEqual(await f.journal.read(projectId),history);
+ // The integrated adoption never accepts a caller's cached proposal. The
+ // separate Base commit is guarded again after its asynchronous verification.
+ let adoptionCalls=0,guardCalls=0,phase='normal';
+ const adoptionBase={...captureBase,adoptReservedResult:async input=>{
+  adoptionCalls++;assert.deepEqual(input.expectedReservation,proof.binding.reservation);assert.deepEqual(input.expectedSnapshot,savedRemote);assert.equal(input.proposalSha256,proposalResult.proposalSha256);
+  if(phase==='before')current.baseline.storageRevision=6;
+  await input.beforeCommit();guardCalls++;
+  if(phase==='after')current.baseline.storageRevision=6;
+  return {state:'recorded-cloud-result-adoption',cacheState:'revalidation-required',adoption:{reservation:structuredClone(input.expectedReservation),proposalSha256:input.proposalSha256,selection:{snapshotSha256:snapshot.snapshotSha256}}};
+ }};
+ const adopted=await Binding.adoptReservedResult({...captureArgs,baseStore:adoptionBase});assert.equal(adopted.state,'adopted-reserved-update-result');assert.deepEqual(adopted.row,captured.row);assert.equal(guardCalls,1);
+ for(phase of ['before','after']){await assert.rejects(Binding.adoptReservedResult({...captureArgs,baseStore:adoptionBase}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;}
+ assert.equal(adoptionCalls,3);assert.equal(guardCalls,2);
+ await assert.rejects(Binding.adoptReservedResult({...captureArgs,baseStore:adoptionBase,client:{...resultClient,recoverReceipt:async()=>null}}),/RECEIPT_CHANGED/);assert.equal(adoptionCalls,3);
+ assert.deepEqual(await sender.j.read(linked.id),captured.row);
  console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

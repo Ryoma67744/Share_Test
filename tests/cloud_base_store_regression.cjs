@@ -43,8 +43,8 @@ function refsOf(p){
  for(const item of p.meta?.roiMedia?.items||[])refs.push({label:'roiMedia/'+item.id,blobId:item.blobId});return refs;
 }
 function memoryBase(){
- const rows=new Map(),heads=new Map(),history=new Map(),draftHeads=new Map(),draftHistory=new Map(),saveReservations=new Map(),operations=[],stores={snapshots:rows,selectionHeads:heads,selectionHistory:history,draftHeads,draftHistory,saveReservations};let tail=Promise.resolve();
- const control={rows,heads,history,draftHeads,draftHistory,saveReservations,operations,failNextCommit:false,beforeTransaction:null,afterCommit:null};
+ const rows=new Map(),heads=new Map(),history=new Map(),draftHeads=new Map(),draftHistory=new Map(),saveReservations=new Map(),resultAdoptions=new Map(),operations=[],stores={snapshots:rows,selectionHeads:heads,selectionHistory:history,draftHeads,draftHistory,saveReservations,resultAdoptions};let tail=Promise.resolve();
+ const control={rows,heads,history,draftHeads,draftHistory,saveReservations,resultAdoptions,operations,failNextCommit:false,beforeTransaction:null,afterCommit:null};
  const db={close(){},transaction(name,mode){
   const names=Array.isArray(name)?name:[name];for(const n of names)assert.ok(stores[n]);
   let release,done=false,count=0,drafts;
@@ -82,7 +82,7 @@ function memoryBase(){
    return {get:id=>issue('get',id),getAll:()=>issue('getAll'),put:r=>issue('put',r),add:r=>issue('add',r),index:n=>{assert.equal(n,'byProject');return {getAll:id=>issue('byProject',id),get:id=>issue('byProjectOne',id)};}};
   }};return tx;
  }};
- control.indexedDB={open(name,version){assert.match(name,/^cloud-base-dev-/);assert.equal(version,4);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
+ control.indexedDB={open(name,version){assert.match(name,/^cloud-base-dev-/);assert.equal(version,5);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
  return control;
 }
 const snapshotId='44444444-4444-4444-8444-444444444444',secondId='55555555-5555-4555-8555-555555555555';
@@ -90,7 +90,7 @@ async function main(){
  const memory=memoryBase(),make=extra=>Base.create({indexedDB:memory.indexedDB,dbName:'cloud-base-dev-unit',enableDevelopment:true,subtle:webcrypto.subtle,...extra});
  assert.throws(()=>Base.create({indexedDB:memory.indexedDB,dbName:'cloud-base-dev-unit'}),/CLOUD_BASE_DISABLED/);
  for(const dbName of ['desi-projects','cloud-update-dev-unit','fixture-resolution-journal','cloud-base-dev-'])assert.throws(()=>make({dbName}),/CLOUD_BASE_INPUT/);
- const store=make();assert.deepEqual(Object.keys(store).sort(),['beginDraft','capture','captureExpected','read','readDraft','readSaveReservation','readSelection','reserveDraftSave','revalidate','select','updateDraft'],'no authority adoption, send, release or delete');
+ const store=make();assert.deepEqual(Object.keys(store).sort(),['adoptReservedResult','beginDraft','capture','captureExpected','read','readDraft','readResultAdoption','readSaveReservation','readSelection','reserveDraftSave','revalidate','select','updateDraft'],'no authority adoption, send, release or delete');
  let f=await fixture(),before=structuredClone(f.c.remote);
  const args={snapshotId,projectId,client:f.client,masterPassword:'fixture-password'};
  const concurrent=await Promise.allSettled([store.capture(args),make().capture(args)]);
@@ -494,6 +494,43 @@ async function main(){
  await assert.rejects(changed.b.reserveDraftSave(changed.args),/CLOUD_ORIGINAL_MISMATCH/);assert.equal(changed.m.saveReservations.size,1);
  await assert.rejects(changed.b.updateDraft({...changed.update,commandId:ids[10],expectedDraft:changed.second.draft}),/CLOUD_DRAFT_RESERVED/);
  changed.m.rows.set(snapshotId,original);assert.equal((await changed.b.reserveDraftSave({...changed.args,client:offline})).reservation.id,changed.args.requestId);
+ }
+ // Atomic adoption closes work but preserves every original/history/reservation.
+ {
+ const ids=Array.from({length:5},(_,i)=>`aaaaaaaa-aaaa-4aaa-8aaa-${String(i+1).padStart(12,'0')}`);
+ async function setup(){
+  const m=memoryBase(),f=await fixture(),b=Base.create({indexedDB:m.indexedDB,dbName:'cloud-base-dev-adoption',enableDevelopment:true,subtle:webcrypto.subtle});
+  const net={client:f.client,masterPassword:'fixture-password'};
+  await b.capture({...net,projectId,snapshotId});
+  const selection=(await b.select({...net,projectId,snapshotId,selectionId:ids[0],expectedSelection:null})).selection;
+  const draft=(await b.beginDraft({...net,projectId,draftId:ids[1],ownerId:ids[2],commandId:ids[3],expectedSelection:selection})).draft;
+  const reservation=(await b.reserveDraftSave({...net,projectId,ownerId:ids[2],requestId:ids[4],expectedDraft:draft})).reservation;
+  f.c.remote={...f.c.remote,revision:3,document:structuredClone(reservation.payload.document)};f.c.session.revision=3;
+  await b.captureExpected({...net,snapshotId:ids[4],expectedSnapshot:f.c.remote});
+  return {m,f,b,selection,draft,reservation,args:{...net,expectedReservation:reservation,expectedSnapshot:structuredClone(f.c.remote),proposalSha256:'a'.repeat(64)}};
+ }
+ const x=await setup(),before={drafts:structuredClone([...x.m.draftHistory]),reservations:structuredClone([...x.m.saveReservations]),rows:structuredClone([...x.m.rows])};
+ const both=await Promise.all([x.b.adoptReservedResult(x.args),x.b.adoptReservedResult(x.args)]);
+ assert.deepEqual(both[0],both[1]);const result=both[0];assert.equal(result.state,'recorded-cloud-result-adoption');assert.equal(x.m.resultAdoptions.size,1);
+ assert.deepEqual((await x.b.readSelection(projectId)).selection,result.adoption.selection);assert.equal(await x.b.readDraft(projectId),null);
+ assert.deepEqual((await x.b.readSaveReservation(projectId)).reservation,x.reservation);assert.deepEqual(await x.b.readResultAdoption(projectId),result);
+ assert.deepEqual([...x.m.draftHistory],before.drafts);assert.deepEqual([...x.m.saveReservations],before.reservations);assert.deepEqual([...x.m.rows],before.rows);
+ await assert.rejects(x.b.beginDraft({...x.args,projectId,draftId:ids[1],ownerId:ids[2],commandId:secondId,expectedSelection:result.adoption.selection}),/CLOUD_DRAFT_BUSY/);
+ await assert.rejects(x.b.adoptReservedResult({...x.args,proposalSha256:'b'.repeat(64)}),/CLOUD_ADOPTION_REPLAY/);
+ x.f.c.remote.revision++;
+ await assert.rejects(x.b.adoptReservedResult(x.args),/CLOUD_BASE_EXPECTED_MISMATCH/);assert.deepEqual(await x.b.readResultAdoption(projectId),result);
+ for(const mode of ['quota','cancel','advance','stale','corrupt']){
+  const y=await setup(),controller=new AbortController();
+  if(mode==='quota')y.m.failNextCommit=true;
+  if(mode==='stale'){const bad=structuredClone(y.args.expectedReservation);bad.createdAt='2026-01-01T00:00:00Z';y.args.expectedReservation=bad;}
+  if(mode==='cancel'||mode==='advance')y.m.afterCommit=()=>{if(mode==='cancel')controller.abort();else y.f.c.remote.revision++;};
+  if(mode==='corrupt')y.m.beforeTransaction=(names,access)=>{if(access==='readwrite'){y.m.beforeTransaction=null;const o=y.m.rows.get(ids[4]).originals[0];o.blob=new Blob([new Uint8Array(o.blob.size)]);}};
+  await assert.rejects(y.b.adoptReservedResult({...y.args,signal:controller.signal}),/quota|CLOUD_BASE_CANCELLED|CLOUD_BASE_EXPECTED_MISMATCH|CLOUD_ADOPTION_STALE|CLOUD_ORIGINAL_MISMATCH/);
+  const committed=['cancel','advance','corrupt'].includes(mode);assert.equal(y.m.resultAdoptions.size,committed?1:0);assert.equal(y.m.history.size,committed?2:1);assert.equal(y.m.saveReservations.size,1);assert.equal(y.m.draftHistory.size,1);
+  if(mode==='cancel'){y.m.afterCommit=null;const recovered=await y.b.adoptReservedResult(y.args);assert.deepEqual(recovered.adoption,[...y.m.resultAdoptions.values()][0]);}
+ }
+ const y=await setup(),expected=structuredClone(y.args.expectedReservation),pending=y.b.adoptReservedResult({...y.args,expectedReservation:expected});expected.createdAt='wrong';await pending;
+ y.m.resultAdoptions.get(ids[4]).proposalSha256='b'.repeat(64);await assert.rejects(y.b.readResultAdoption(projectId),/CLOUD_ADOPTION_DIGEST/);
  }
  console.log('Cloud base store: PASS (atomic immutable snapshots, concurrent duplicate rejection, scientific/original revalidation, offline restart, quota rollback, separate revisions, cancellation, limits, corruption, credentials, draft generation CAS, immutable edit recovery and frozen save reservation recovery)');
 }

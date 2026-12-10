@@ -375,3 +375,27 @@ proposalはメモリ内の歴史的な採用準備であり、採用完了や再
 合成単体試験は証跡の完全一致/domain digest、origin/source/targetの分離、入力固定、receipt不存在・後続revision拒否、hash中取消・baseline変化時の失敗と履歴保持を検証する。実Chromiumでは実DB・合成remoteで二タブの同一準備、reload後再準備、元原本/初回履歴/snapshotの保持を検証する。実Supabaseステージングは未検証、本番・研究データは未操作。
 
 本工程のローカル検証は全非browser127/127、最終対象unit、実Chromium更新journal回帰（/tmp/chromium）、syntax/diffチェックが合格した。両OS・PostgreSQL・全明示browserの結果は新HEADのCIで確認する。
+
+
+## Stage 2Z-5G-B：Base採用と作業終了の原子的な記録
+
+親9214e5a6のCI 48586729048 attempt 1で全3ジョブ、明示Chromium、Windows packaging成功を確認後に実装した。`CloudUpdateBinding.adoptReservedResult`は内部で毎回5G-Aのprepareを実行し、同一requestの受領、現行authority/baseline、初回履歴、予約、結果snapshot、全remote原本/scienceを再照合する。外部proposalや過去の成功出力を送信・採用許可として受け取らない。
+
+Base DBをv5へ進め、`resultAdoptions`（request ID key、project unique）を追加した。`Base.adoptReservedResult`は期待予約と厳密7field期待snapshotをawait前に固定する。結果document/paths/display nameと予約payloadの完全一致、受領結果に対応するrevision（expectedRevision+1）を要求する。元snapshot/予約の原本・scienceと結果snapshot/remoteを検証し、元selection/draft/予約の完全一致CAS、結果snapshot metadata照合、採用履歴add、新selection履歴add、selection head更新を7 store単一transactionで実施する。selection IDとsnapshot IDは同じrequest IDへ固定する。
+
+採用履歴は元予約全row（元selection/draftを含む）、新selection、proposal digest、初回採用時刻を含み、`cloud-result-adoption-v1` digestで束縛する。作業終了はこの履歴の存在で表す。旧draft head/history・予約・旧selection履歴・原本は削除も上書きもしない。閉じたdraftの`readDraft`はnullとなるが、`readSaveReservation`は旧base snapshotを検証して元予約を返せるため、既存bindingの同一request復旧を継続できる。履歴begin/update retryは読取のまま保持する。採用後も新draft、新selection、予約変更は拒否する。現在はprojectにつき1件の未解決採用を保持する開発段階であり、次サイクルの編集開始は未実装。
+
+Base内の非同期検証後、transaction直前にorchestratorのguardで現行binding/journal全row/初回baselineを再読する。commit後は結果の全原本/remoteを再検証し、採用row・元原本を検証した後、orchestratorで別DBのbinding/journal/baselineを再読する。結果は`adopted-reserved-update-result / revalidation-required`。選択は歴史的な採用記録であり、現在のcloudと一致し続ける保証、新しい編集・保存権限ではない。
+
+`readResultAdoption`はネットワークなしで厳密schema、採用digest、旧selection digest、元予約・元原本、結果snapshot/原本/scienceを検証する。proposalSha256は5G-A準備内容への歴史的参照であり、Base単独では外部journalやproposal全体を再検証しない。低レベルBase APIはauthority/receipt認証を保証せず、統合経路で検証する。同一origin任意writerに対する認証境界ではない。
+
+| 中断・競合 | 保持と復旧 |
+|---|---|
+| quota / stale CAS / guard失敗、commit前取消 | 採用履歴とselection更新はまとめてrollback。既存snapshot/要求/予約を保持。 |
+| 二タブ同一request / 応答消失後のretry | 同じproposal digestと予約、結果を再検証し、元採用row・時刻を返す。新世代を追加しない。 |
+| commit後取消 / 原本破損 / remote後続revision | 採用履歴とselectionを保持し成功を返さない。古い結果を最新として報告せず、再送・解決・解除しない。 |
+| Base採用済み、journal pending | 同一requestの統合経路で再照合できる。journal解決・claim/予約解除は次工程。 |
+
+remote・project・初回journal・更新journal・Baseは非原子的で、guard終了直後や最後の検証後にも変化し得る。任意writerによる同サイズBlob差替えはcommit後検出となり得る。postcommit失敗は採用取消を意味しない。v1〜v4から追加upgradeで既存履歴を保持し、旧固定version接続とblocked接続を拒否する。DBv4の更新journal、初回authority/fence/baselineは変更しない。
+
+合成unitで完全一致retry、同時採用、入力固定、stale、quota、commit後取消/後続revision/同サイズ破損、採用digest破損、作業終了と全履歴保持を検証する。統合unitでBase検証後guardとcommit後baseline変化の拒否を検証する。実Chromiumは実Base/project/journal DBと合成remoteでquota、採用応答消失、二タブ復旧、reload、journal pending/原本保持、およびv1/v2/v3/v4 upgradeを検証する。実Supabaseステージングは未検証、通常UI未接続、本番未反映。

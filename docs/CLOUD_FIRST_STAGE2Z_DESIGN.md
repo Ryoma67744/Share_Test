@@ -166,3 +166,10 @@ Base.captureExpectedはawait前固定した厳密7フィールドの期待snapsh
 `prepareResultAdoption`は内部5F-Bのfresh検証を経て、origin（初回identity）、source（旧selection/draft世代とowner）、target（結果snapshot）、expectedJournal全rowをdomain-separated digest付きproposalへ固定する。hash後もbinding/journal/baselineを再照合する。出力はdetachedなprepared-reserved-update-adoption/revalidation-requiredで、永続採用やfresh権限ではない。
 
 現行Baseはdraftと現在selection、予約と現在draftの一致を検査するため、selectionのみの更新は禁止する。次の採用実装は旧状態の完全一致CAS・結果snapshot照合・immutable採用履歴追加・作業状態終了をBase内の単一transactionにまとめ、履歴と原本を保持する必要がある。journal解決は別DBのため採用済み/journal未解決の復旧を設計する。今回DB version、selection、draft状態、claim/予約は変更しない。過去proposalの再利用で現在原本/remote確認を省略するAPIは持たない。
+
+
+### Stage 2Z-5G-B: atomic Base adoption and retained closure
+
+Base v5 adds immutable `resultAdoptions`, unique per project while journal resolution is pending. The integrated `adoptReservedResult` freshly prepares the receipt-bound result, verifies both original sets, then CASes the old selection/draft/reservation and target metadata in the same Base transaction that adds adoption history and advances selection. The adoption record closes old work without deleting draft heads/history, reservations or originals. Historical reservation reads continue against the old snapshot so cross-DB binding/recovery remains possible. New drafts remain blocked.
+
+Precommit and postcommit guards compare the current authority/baseline and full pending journal. Remote/DBs remain non-atomic; a postcommit failure leaves historical adoption, never a fresh permission or a rollback claim. Exact request retries revalidate remote and retain the original adoption timestamp. Offline readResultAdoption verifies local evidence and bytes only. Journal resolution, claim/reservation release and another edit cycle remain unimplemented. See CLOUD_FIRST_STAGE2Z4.md for the schema and interruption matrix. Staging/UI/production remain disconnected.

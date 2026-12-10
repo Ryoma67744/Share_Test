@@ -342,7 +342,9 @@ async function main(){
    const client={recoverReceipt:async()=>receipt,getProject:async()=>({protocol:1,id:payload.projectId,revision,display_name:payload.displayName,document:structuredClone(payload.document),asset_paths:structuredClone(payload.assetPaths),updated_at:receipt.updated_at}),
     readSession:async(pw,id,rev)=>({protocol:1,bucket:'cloud-originals-v1',project_id:id,revision:rev,token:'a'.repeat(64),expires_at:new Date(Date.now()+60000).toISOString()}),
     download:async()=>{if(mode==='offline')throw Error('offline');return new Blob([mode==='corrupt'?original.toUpperCase():original]);},saveProject:()=>{saves++;throw Error('unexpected resend');}};
-   const record=updates.recordResultSnapshot,put=IDBObjectStore.prototype.put;
+   const record=updates.recordResultSnapshot,put=IDBObjectStore.prototype.put,add=IDBObjectStore.prototype.add;
+   if(mode==='adopt-quota')IDBObjectStore.prototype.add=function(value,...rest){if(this.name==='resultAdoptions')throw new DOMException('synthetic quota','QuotaExceededError');return add.call(this,value,...rest);};
+   if(mode==='adopt-lost'){const adopt=baseStore.adoptReservedResult;baseStore.adoptReservedResult=async input=>{await adopt(input);throw Error('adoption response lost');};}
    if(mode==='quota')IDBObjectStore.prototype.put=function(value,...rest){if(this.name==='requests'&&value.resultSnapshot)throw new DOMException('synthetic quota','QuotaExceededError');return put.call(this,value,...rest);};
    const wrapped={...updates,recordResultSnapshot:async input=>{
     const row=await record(input);
@@ -351,9 +353,9 @@ async function main(){
     if(mode==='cancel')controller.abort();
     return row;
    }};
-   try{return {result:await CloudUpdateBinding[mode==='prepare'?'prepareResultAdoption':'captureReservedResult']({enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal:wrapped,client,masterPassword:'synthetic-result',signal:controller.signal}),saves};}
+   try{return {result:await CloudUpdateBinding[mode.startsWith('adopt')?'adoptReservedResult':mode==='prepare'?'prepareResultAdoption':'captureReservedResult']({enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal:wrapped,client,masterPassword:'synthetic-result',signal:controller.signal}),saves};}
    catch(e){return {error:typeof e.code==='string'?e.code:e.name,message:e.message,saves};}
-   finally{IDBObjectStore.prototype.put=put;}
+   finally{IDBObjectStore.prototype.put=put;IDBObjectStore.prototype.add=add;}
   },{proof:sendProof,dbName:sendBaseDb,receipt:sentResult.result.row.receiptEvidence.receipt,original:syntheticOriginal,mode});
   const storedResult=async()=>a.evaluate(async({dbName,id})=>{
    const db=await new Promise((resolve,reject)=>{const r=indexedDB.open(dbName);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
@@ -393,6 +395,17 @@ async function main(){
   await a.reload();await a.waitForFunction(()=>window.ready);
   assert.deepEqual(await captureResult(a,'prepare'),prepared[0]);assert.deepEqual(await storedResult(),baseOnly);
   assert.deepEqual(await a.evaluate(x=>snapshot(x),sixth),sixthBefore);
+  const adoptionQuota=await captureResult(a,'adopt-quota');assert.equal(adoptionQuota.error,'QuotaExceededError');
+  const adoptionState=page=>page.evaluate(async({dbName,projectId})=>{const base=CloudBaseStore.create({dbName,enableDevelopment:true});return {adoption:await base.readResultAdoption(projectId),selection:await base.readSelection(projectId),draft:await base.readDraft(projectId),reservation:await base.readSaveReservation(projectId)};},{dbName:sendBaseDb,projectId:sendProof.binding.projectId});
+  assert.equal((await adoptionState(a)).adoption,null);
+  const lostAdoption=await captureResult(a,'adopt-lost');assert.equal(lostAdoption.message,'adoption response lost');
+  const closed=await adoptionState(a);assert.equal(closed.draft,null);assert.equal(closed.selection.selection.snapshotId,sendProof.binding.requestId);assert.deepEqual(closed.reservation.reservation,sendProof.binding.reservation);
+  const adopted=await Promise.all([a,b].map(page=>captureResult(page,'adopt')));
+  for(const value of adopted)assert.equal(value.error,undefined,JSON.stringify(value));
+  assert.deepEqual(adopted[0],adopted[1]);assert.equal(adopted[0].result.state,'adopted-reserved-update-result');assert.deepEqual(adopted[0].result.row,linkedRow);assert.deepEqual(adopted[0].result.adoption,closed.adoption.adoption);
+  await a.reload();await a.waitForFunction(()=>window.ready);assert.deepEqual(await captureResult(a,'adopt'),adopted[0]);assert.deepEqual(await adoptionState(a),closed);
+  assert.deepEqual(await storedResult(),baseOnly);assert.deepEqual(await a.evaluate(x=>snapshot(x),sixth),sixthBefore);
+  assert.deepEqual(await a.evaluate(id=>updates.read(id),sendProof.binding.requestId),linkedRow);
   assert.deepEqual(errors,[]);
   console.log('Cloud update journal browser: PASS (legacy/reserved two-tab exclusion, exact retry, restart, lost response, quota rollback, one-way send attempts, v1/v2/v3 upgrade and immutable original history/bytes)');
  }finally{if(browser)await browser.close();await new Promise(r=>server.close(r));}

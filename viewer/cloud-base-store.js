@@ -93,9 +93,9 @@
    return {state:'stored-cloud-base',cacheState:'revalidation-required',snapshotId:row.id,projectId:s.id,observedRevision:s.revision,project:checked.project,originals:row.originals,assetCount:row.originals.length,totalBytes};
   }
   function open(){return new Promise((resolve,reject)=>{
-   const r=indexedDB.open(dbName,4);let blocked=false;
+   const r=indexedDB.open(dbName,5);let blocked=false;
    r.onblocked=()=>{blocked=true;reject(fail('CLOUD_BASE_BLOCKED'));};
-   r.onupgradeneeded=event=>{if(blocked){r.transaction.abort();return;}if(event.oldVersion<1)r.result.createObjectStore('snapshots',{keyPath:'id'});if(event.oldVersion<2){r.result.createObjectStore('selectionHeads',{keyPath:'projectId'});const h=r.result.createObjectStore('selectionHistory',{keyPath:'id'});h.createIndex('byProject','projectId');h.createIndex('byProjectGeneration',['projectId','generation'],{unique:true});}if(event.oldVersion<3){const d=r.result.createObjectStore('draftHeads',{keyPath:'projectId'});d.createIndex('byDraft','draftId',{unique:true});const h=r.result.createObjectStore('draftHistory',{keyPath:'id'});h.createIndex('byProject','projectId');h.createIndex('byDraftGeneration',['draftId','generation'],{unique:true});h.createIndex('byProjectGeneration',['projectId','generation'],{unique:true});}if(event.oldVersion<4){const reservations=r.result.createObjectStore('saveReservations',{keyPath:'id'});reservations.createIndex('byProject','projectId',{unique:true});reservations.createIndex('byDraft','draftId',{unique:true});}};
+   r.onupgradeneeded=event=>{if(blocked){r.transaction.abort();return;}if(event.oldVersion<1)r.result.createObjectStore('snapshots',{keyPath:'id'});if(event.oldVersion<2){r.result.createObjectStore('selectionHeads',{keyPath:'projectId'});const h=r.result.createObjectStore('selectionHistory',{keyPath:'id'});h.createIndex('byProject','projectId');h.createIndex('byProjectGeneration',['projectId','generation'],{unique:true});}if(event.oldVersion<3){const d=r.result.createObjectStore('draftHeads',{keyPath:'projectId'});d.createIndex('byDraft','draftId',{unique:true});const h=r.result.createObjectStore('draftHistory',{keyPath:'id'});h.createIndex('byProject','projectId');h.createIndex('byDraftGeneration',['draftId','generation'],{unique:true});h.createIndex('byProjectGeneration',['projectId','generation'],{unique:true});}if(event.oldVersion<4){const reservations=r.result.createObjectStore('saveReservations',{keyPath:'id'});reservations.createIndex('byProject','projectId',{unique:true});reservations.createIndex('byDraft','draftId',{unique:true});}if(event.oldVersion<5){const a=r.result.createObjectStore('resultAdoptions',{keyPath:'id'});a.createIndex('byProject','projectId',{unique:true});}};
    r.onerror=()=>reject(r.error||fail('CLOUD_BASE_OPEN'));
    r.onsuccess=()=>{if(blocked){r.result.close();return;}r.result.onversionchange=()=>r.result.close();resolve(r.result);};
   });}
@@ -198,9 +198,9 @@
   async function selectionTransaction({projectId,selectionId,snapshotId,commandId,requestId,signal,commit}){
    active(signal);const db=await open();
    try{active(signal);return await new Promise((resolve,reject)=>{
-    const tx=db.transaction(['snapshots','selectionHeads','selectionHistory','draftHeads','draftHistory','saveReservations'],commit?'readwrite':'readonly');let result,error;
+    const tx=db.transaction(['snapshots','selectionHeads','selectionHistory','draftHeads','draftHistory','saveReservations','resultAdoptions'],commit?'readwrite':'readonly');let result,error;
     tx.oncomplete=()=>resolve(result);tx.onabort=()=>reject(error||tx.error||fail('CLOUD_BASE_ABORT'));tx.onerror=()=>{};
-    const heads=tx.objectStore('selectionHeads'),history=tx.objectStore('selectionHistory'),snapshots=tx.objectStore('snapshots'),draftHeads=tx.objectStore('draftHeads'),draftHistory=tx.objectStore('draftHistory'),reservations=tx.objectStore('saveReservations');
+    const heads=tx.objectStore('selectionHeads'),history=tx.objectStore('selectionHistory'),snapshots=tx.objectStore('snapshots'),draftHeads=tx.objectStore('draftHeads'),draftHistory=tx.objectStore('draftHistory'),reservations=tx.objectStore('saveReservations'),adoptions=tx.objectStore('resultAdoptions');
     const request=(r,fn)=>{r.onsuccess=()=>{try{active(signal);fn(r.result===undefined?null:r.result);}catch(e){error=e;tx.abort();}};};
     const get=(store,key,fn)=>request(store.get(key),fn);
     request(history.index('byProject').getAll(projectId),projectHistory=>{
@@ -214,9 +214,12 @@
            const finish=command=>{
             request(reservations.index('byProject').get(projectId),reservation=>{
              const withRequested=requestedReservation=>{
-              result={head,headHistory,history:entry,snapshot,projectHistory,draftHead,draftRows,command,reservation,requestedReservation};
+              request(adoptions.index('byProject').get(projectId),adoption=>{
+              result={head,headHistory,history:entry,snapshot,projectHistory,draftHead,draftRows,command,reservation,requestedReservation,adoption};
+              assertAdoptionState(result,projectId);
               assertState(result,projectId);assertDraftState(result,projectId);assertReservationState(result,projectId);
-              if(commit)result=commit(result,heads,history,draftHeads,draftHistory,reservations);
+              if(commit)result=commit(result,heads,history,draftHeads,draftHistory,reservations,adoptions);
+              });
              };
              if(requestId)get(reservations,requestId,withRequested);else withRequested(null);
             });
@@ -291,7 +294,7 @@
    const rows=value.draftRows.slice().sort((a,b)=>a.generation-b.generation);
    for(let i=0;i<rows.length;i++){
     const r=rows[i];validateDraft(r);
-    if(r.projectId!==projectId||r.generation!==i+1||r.previousCommandId!==(i?rows[i-1].id:null)||r.draftId!==rows[0].draftId||r.ownerId!==rows[0].ownerId||r.createdAt!==rows[0].createdAt||canonical(r.baseSelection)!==canonical(value.head))throw fail('CLOUD_DRAFT_CORRUPT');
+    if(r.projectId!==projectId||r.generation!==i+1||r.previousCommandId!==(i?rows[i-1].id:null)||r.draftId!==rows[0].draftId||r.ownerId!==rows[0].ownerId||r.createdAt!==rows[0].createdAt||canonical(r.baseSelection)!==canonical(value.adoption?value.adoption.reservation.draft.baseSelection:value.head))throw fail('CLOUD_DRAFT_CORRUPT');
    }
    if(canonical(value.draftHead)!==canonical(rows.at(-1)||null))throw fail('CLOUD_DRAFT_CORRUPT');
    if(value.command!==null)validateDraft(value.command);
@@ -322,7 +325,7 @@
   async function readDraft(projectId,{signal}={}){
    if(!uuid(projectId))throw fail('CLOUD_DRAFT_INPUT');
    const value=await selectionTransaction({projectId,signal});active(signal);
-   return value.draftHead?verifyDraft(value.draftHead,value.snapshot,signal):null;
+   return value.draftHead&&!value.adoption?verifyDraft(value.draftHead,value.snapshot,signal):null;
   }
   async function checkedDraftCommit(request,entry,metadata,check){
    const recorded=await selectionTransaction({...request,commit:(value,heads,history,draftHeads,draftHistory)=>{
@@ -396,7 +399,8 @@
   async function readSaveReservation(projectId,{signal}={}){
    if(!uuid(projectId))throw fail('CLOUD_SAVE_RESERVATION_INPUT');
    const value=await selectionTransaction({projectId,signal});
-   return value.reservation?verifyReservation(value.reservation,value.snapshot,signal):null;
+   const snapshot=value.adoption?await operation('readonly',value.reservation.draft.baseSelection.snapshotId,null,signal):value.snapshot;
+   return value.reservation?verifyReservation(value.reservation,snapshot,signal):null;
   }
   async function reserveDraftSave({projectId,ownerId,requestId,expectedDraft,client,masterPassword,signal}={}){
    if(!uuid(projectId)||!uuid(ownerId)||!uuid(requestId))throw fail('CLOUD_SAVE_RESERVATION_INPUT');
@@ -435,7 +439,72 @@
    if(canonical(after.reservation)!==canonical(recorded)||canonical(after.requestedReservation)!==canonical(recorded))throw fail('CLOUD_SAVE_RESERVATION_CORRUPT');
    return verifyReservation(recorded,after.snapshot,signal);
   }
-  return {capture,captureExpected,read,revalidate,select,readSelection,beginDraft,readDraft,updateDraft,reserveDraftSave,readSaveReservation};
+  // One retained closure per project. The original draft head and reservation
+  // remain immutable evidence; a closure makes them unavailable for new work.
+  function validateAdoption(row){
+   if(!exact(row,['id','protocol','kind','projectId','reservation','selection','proposalSha256','adoptedAt','cacheState','adoptionSha256'])||!uuid(row.id)||row.protocol!==1||row.kind!=='cloud-result-adoption-development'||!uuid(row.projectId)||!hash(row.proposalSha256)||!hash(row.adoptionSha256)||!stamp(row.adoptedAt)||row.cacheState!=='revalidation-required')throw fail('CLOUD_ADOPTION_CORRUPT');
+   validateReservation(row.reservation);validateSelection(row.selection);
+   const r=row.reservation,s=row.selection,old=r.draft.baseSelection;
+   if(row.id!==r.id||row.projectId!==r.projectId||s.id!==r.id||s.snapshotId!==r.id||s.projectId!==r.projectId||s.generation!==old.generation+1||s.previousSelectionId!==old.id||s.observedRevision!==r.payload.expectedRevision+1||s.selectedAt!==row.adoptedAt)throw fail('CLOUD_ADOPTION_CORRUPT');
+  }
+  function assertAdoptionState(value,projectId){
+   const a=value.adoption;if(!a)return;
+   validateAdoption(a);
+   if(a.projectId!==projectId||canonical(a.reservation)!==canonical(value.reservation)||canonical(a.reservation.draft)!==canonical(value.draftHead)||canonical(a.selection)!==canonical(value.head)||!value.projectHistory.some(h=>canonical(h)===canonical(a.reservation.draft.baseSelection)))throw fail('CLOUD_ADOPTION_CORRUPT');
+  }
+  async function verifyAdoption(row,signal){
+   validateAdoption(row);const unsigned=structuredClone(row);delete unsigned.adoptionSha256;
+   if(await draftDigest(unsigned,'cloud-result-adoption-v1',signal)!==row.adoptionSha256||await previousDigest(row.reservation.draft.baseSelection,signal)!==row.selection.previousSelectionSha256)throw fail('CLOUD_ADOPTION_DIGEST');
+   const source=await operation('readonly',row.reservation.draft.baseSelection.snapshotId,null,signal);
+   await verifyReservation(row.reservation,source,signal);
+   const target=await operation('readonly',row.selection.snapshotId,null,signal);validateBinding(target,row.selection);await verify(target,signal);
+   const p=row.reservation.payload,t=target.snapshot;
+   if(t.display_name!==p.displayName||canonical(t.document)!==canonical(p.document)||canonical(t.asset_paths)!==canonical(p.assetPaths))throw fail('CLOUD_ADOPTION_CORRUPT');
+   return {state:'recorded-cloud-result-adoption',cacheState:'revalidation-required',adoption:structuredClone(row)};
+  }
+  async function readResultAdoption(projectId,{signal}={}){
+   if(!uuid(projectId))throw fail('CLOUD_ADOPTION_INPUT');
+   const value=await selectionTransaction({projectId,signal});
+   return value.adoption?verifyAdoption(value.adoption,signal):null;
+  }
+  // Low-level Base transition: the caller supplies historical correspondence,
+  // not authority. The binding orchestrator checks receipt/project/journal too.
+  async function adoptReservedResult({expectedReservation,expectedSnapshot,proposalSha256,client,masterPassword,signal,beforeCommit}={}){
+   const reservation=structuredClone(expectedReservation);validateReservation(reservation);
+   if(!exact(expectedSnapshot,snapshotKeys)||!hash(proposalSha256)||(beforeCommit!==undefined&&typeof beforeCommit!=='function'))throw fail('CLOUD_ADOPTION_INPUT');
+   const expected=selected(expectedSnapshot),p=reservation.payload,old=reservation.draft.baseSelection;
+   if(expected.id!==reservation.projectId||expected.revision!==p.expectedRevision+1||expected.display_name!==p.displayName||canonical(expected.document)!==canonical(p.document)||canonical(expected.asset_paths)!==canonical(p.assetPaths))throw fail('CLOUD_ADOPTION_INPUT');
+   const request={projectId:reservation.projectId,snapshotId:reservation.id,requestId:reservation.id,signal};
+   function check(value){
+    if(canonical(value.reservation)!==canonical(reservation)||canonical(value.requestedReservation)!==canonical(reservation)||canonical(value.draftHead)!==canonical(reservation.draft))throw fail('CLOUD_ADOPTION_STALE');
+    if(value.adoption){if(value.adoption.proposalSha256!==proposalSha256)throw fail('CLOUD_ADOPTION_REPLAY');return value.adoption;}
+    if(canonical(value.head)!==canonical(old))throw fail('CLOUD_ADOPTION_STALE');
+    return null;
+   }
+   const before=await selectionTransaction(request);check(before);
+   const source=await operation('readonly',old.snapshotId,null,signal);await verifyReservation(reservation,source,signal);
+   const observation=await captureExpected({snapshotId:reservation.id,expectedSnapshot:expected,client,masterPassword,signal});
+   const target=await operation('readonly',reservation.id,null,signal);validate(target);
+   if(target.snapshotSha256!==observation.snapshotSha256||canonical(target.snapshot)!==canonical(expected))throw fail('CLOUD_BASE_LOCAL_CHANGED');
+   const metadata=snapshotMetadata(target),adoptedAt=new Date().toISOString();
+   const selection={id:reservation.id,protocol:1,kind:'cloud-base-selection-development',projectId:reservation.projectId,generation:old.generation+1,previousSelectionId:old.id,previousSelectionSha256:await previousDigest(old,signal),snapshotId:reservation.id,snapshotSha256:target.snapshotSha256,observedRevision:expected.revision,selectedAt:adoptedAt,cacheState:'revalidation-required'};
+   const unsigned={id:reservation.id,protocol:1,kind:'cloud-result-adoption-development',projectId:reservation.projectId,reservation,selection,proposalSha256,adoptedAt,cacheState:'revalidation-required'};
+   const entry={...unsigned,adoptionSha256:await draftDigest(unsigned,'cloud-result-adoption-v1',signal)};validateAdoption(entry);
+   if(beforeCommit)await beforeCommit();active(signal);
+   const recorded=await selectionTransaction({...request,commit:(value,heads,history,draftHeads,draftHistory,reservations,adoptions)=>{
+    const prior=check(value);if(prior)return prior;
+    if(snapshotMetadata(value.snapshot)!==metadata)throw fail('CLOUD_BASE_LOCAL_CHANGED');
+    // Closure and new selection are atomic; old heads/history/reservation stay.
+    adoptions.add(entry);history.add(selection);heads.put(selection);return entry;
+   }});active(signal);
+   // A later cloud write or postcommit corruption leaves historical adoption,
+   // never a successful fresh return or a rollback/release.
+   await captureExpected({snapshotId:reservation.id,expectedSnapshot:expected,client,masterPassword,signal});
+   const after=await selectionTransaction(request);active(signal);
+   if(canonical(after.adoption)!==canonical(recorded))throw fail('CLOUD_ADOPTION_CORRUPT');
+   return verifyAdoption(recorded,signal);
+  }
+  return {adoptReservedResult,readResultAdoption,capture,captureExpected,read,revalidate,select,readSelection,beginDraft,readDraft,updateDraft,reserveDraftSave,readSaveReservation};
  }
  // Structural metadata validation only; original bytes require an instance read.
  function validateReservationRecord(value){const row=structuredClone(value);validateReservation(row);return row;}
