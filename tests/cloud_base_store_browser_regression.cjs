@@ -55,6 +55,10 @@ window.describe=async id=>{
  const r=await bases.read(id);if(!r)return null;
  return {...r,originals:await Promise.all(r.originals.map(async o=>({...o,blob:undefined,text:await o.blob.text(),bytes:o.blob.size,hash:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await o.blob.arrayBuffer())),x=>x.toString(16).padStart(2,'0')).join('')})))};
 };
+window.expectedCapture=async snapshotId=>{
+ const expectedSnapshot=Object.fromEntries(['protocol','id','revision','display_name','document','asset_paths','updated_at'].map(k=>[k,structuredClone(control.remote[k])]));
+ return bases.captureExpected({...args,snapshotId,expectedSnapshot});
+};
 window.rawChange=async(id,change)=>{
  const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',4);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
  try{await new Promise((resolve,reject)=>{const t=db.transaction('snapshots','readwrite'),s=t.objectStore('snapshots'),r=s.get(id);t.oncomplete=resolve;t.onabort=()=>reject(t.error);r.onsuccess=()=>{const row=r.result;if(change==='blob')row.originals[0].blob=new Blob(['x'.repeat(row.originals[0].blob.size)]);else row.unexpected='synthetic';s.put(row);};});}finally{db.close();}
@@ -132,6 +136,19 @@ async function main(){
   const msi=before.originals.find(o=>o.text==='msi');assert.equal(before.project.sections[0].msiSeries.MSI_A.blobId,msi.id);assert.equal(before.project.sections[0].msiSeries.MSI_B.blobId,msi.id);
   for(const secret of ['synthetic-master-secret','synthetic-remote-secret','synthetic-response-metadata','synthetic-session-metadata','a'.repeat(64)])assert.ok(!JSON.stringify(before).includes(secret));
   assert.equal(await a.evaluate(()=>control.writes),0);assert.equal(await b.evaluate(()=>control.writes),0);
+  // Two tabs may recover the same exact snapshot; neither rewrites its originals.
+  const exactId='abababab-abab-4bab-8bab-abababababab';
+  const exact=await Promise.all([a,b].map(page=>page.evaluate(snapshotId=>expectedCapture(snapshotId),exactId)));
+  assert.deepEqual(exact[0],exact[1]);assert.equal(exact[0].state,'stored-expected-cloud-base');assert.equal(exact[0].cacheState,'revalidation-required');
+  const exactBefore=await a.evaluate(snapshotId=>describe(snapshotId),exactId);
+  await a.reload();await a.waitForFunction(()=>window.ready);await a.evaluate(()=>setup());
+  assert.deepEqual(await a.evaluate(snapshotId=>expectedCapture(snapshotId),exactId),exact[0],'reload recovers original snapshot with fresh verification');
+  await a.evaluate(()=>{control.remote.revision=3;});
+  assert.equal(await a.evaluate(async snapshotId=>{try{await expectedCapture(snapshotId);return 'unexpected';}catch(e){return e.code;}},exactId),'CLOUD_BASE_EXPECTED_MISMATCH');
+  assert.deepEqual(await a.evaluate(snapshotId=>describe(snapshotId),exactId),exactBefore);
+  await a.evaluate(()=>setup());await a.evaluate(()=>{control.mode='corrupt';});
+  assert.equal(await a.evaluate(async snapshotId=>{try{await expectedCapture(snapshotId);return 'unexpected';}catch(e){return e.code;}},exactId),'CLOUD_ORIGINAL_MISMATCH');
+  assert.deepEqual(await a.evaluate(snapshotId=>describe(snapshotId),exactId),exactBefore);
   await a.reload();await a.waitForFunction(()=>window.ready);
   assert.deepEqual(await a.evaluate(id=>describe(id),id),before,'no transport or credentials available after reload');
   await a.evaluate(()=>setup());

@@ -305,3 +305,17 @@ receiptは厳密なjournal CASで保持し、最後にbindingと初回baseline�
 ### Stage 2Z-5E ブラウザfixture修正（1回目）
 
 CI 48541132228 attempt 1はUbuntu/Windowsの更新journalブラウザ試験で失敗した。原本文字列と初回project入力に同名のoriginal変数を用い、後者をBlobへ渡していた。実ChromiumでCLOUD_ORIGINAL_MISMATCHを再現し、原本fixtureの変数名と引渡しを分離した。成功結果の参照前にerror不在をassertし、同サイズの破損原本を渡した際の明示的な拒否試験も追加した。runtime検証の緩和、skip、timeout変更は行わない。ローカル代替Chromiumで対象試験を実行し、両OSの全体確認は修正HEADのCIで行う。
+
+## Stage 2Z-5F-A：期待結果に固定したsnapshot保存と復旧
+
+親HEAD 3728d8dのCI 48550817728 attempt 1でUbuntu/Windows/PostgreSQL、明示Chromium、Windows packagingの成功を確認後、`CloudBaseStore.captureExpected({snapshotId,expectedSnapshot,client,masterPassword,signal})`を追加した。これは保存結果を永続採用する前提部品であり、5Eとのorchestrator接続・採用証跡は後続工程である。
+
+expectedSnapshotはprotocol/id/revision/display_name/document/asset_paths/updated_atの厳密な7フィールドを要求し、await前にcloneして固定する。全getProject応答を隔離cloneし、期待値との完全一致を要求する。新しいsnapshotは既存captureによる全原本SHA-256/bytes、scientific roundtrip、元文書完全一致、転送上限検査後に単一rowをaddする。その後、保存rowとremoteを再検証する。異なるrevisionや同revision内の文書変更を、指定した保存結果として取り込まない。
+
+同じsnapshot IDが既に存在する場合は期待値一致を必須とし、保存原本とremote原本を再検証して同じrowを返す。二タブが同じIDを同時addした場合も、片方のCLOUD_BASE_EXISTSをこの完全一致再検証へ接続する。createdAt、digest、原本Blobを上書きしない。返すのは`stored-expected-cloud-base / revalidation-required`とsnapshot ID・project ID・観測revision・snapshot digestのmetadataである。旧captureの重複拒否契約は変更しない。
+
+quotaでaddが失敗すればrowは作られない。commit後の取消、検証応答消失、後続remote更新、原本破損では保存済みrowを削除せず未確定のまま保持する。同一IDでの再実行にもremote照合が必要であり、offline時は成功にしない。既存readはネットワークなしの歴史的検証として利用できるが、それを採用権限にしない。
+
+このAPIは期待値の由来、receipt、初回authority、journal、予約との対応を検証しない。呼出側の期待値はデータであって権限証跡ではない。異なるsnapshot IDへの同じ内容の保存も排除しない。remoteとBase DBは単一transactionではなく、保存後検証失敗でもrowが残り、最後の観測後にもremoteは更新できる。current selection/cache、draft、journal、初回fence/baselineは更新しない。採用・履歴解決・claim/予約解除・再送・通常UI有効化は行わない。
+
+合成単体試験で期待値の入力固定、完全一致retry、期待値不一致、quota、commit後取消と復旧、offline、同サイズ保存原本破損の拒否と保持を検証する。実Chromiumで同一IDの二タブcapture、reload後の再検証、後続revision拒否、同サイズremote原本破損拒否と既存原本保持を検証する。実Supabase・研究データは使用しない。次は5Eの現行binding/receipt再照会と本APIを接続し、request・予約・検証結果snapshotを結ぶ永続証跡と複数DB中断復旧を実装する。証跡が揃うまで解決/解除しない。

@@ -150,3 +150,7 @@ sendReservedが内部fresh検証・一方向試行CAS・server revision CAS保�
 ### Stage 2Z-5Eの追加境界
 
 verifyReservedResultは保持済み試行/receiptと現行bindingを必要とし、同一requestの受領再照会、予約payload/receiptに完全一致するremote文書、全原本SHA/bytes・scientific roundtripを検証する。前後のremote取得とlocal再照合の間に更新があれば拒否する。別端末が後続revisionへ進んだ場合は古いreceiptの結果をcurrentとして採用しない。返す観測はrevalidation-requiredで、永続採用証跡やcache更新、履歴解決/claim/予約解除は未実装。非原子的な確認境界を維持し、通常UI・本番・実データには未接続。次は特定の検証済み結果snapshotと採用証跡の永続化・中断復旧を設計する。
+
+### Stage 2Z-5F-Aの追加境界
+
+Base.captureExpectedはawait前固定した厳密7フィールドの期待snapshotだけを保存し、同一IDの競合・中断後には保存rowとremoteの全原本/scienceを再検証する。既存rowを上書きせず、postcommit失敗でも保持する。期待値はreceipt/authority検証の代替ではなく、出力は常にrevalidation-required。5Eとの接続、requestとsnapshotの一意な対応、永続採用証跡、複数DBの中断復旧は未実装。remote更新とBase DBのcommitは非原子的であり、最後の観測をcurrent cacheや新規送信権限としない。次工程で現行binding/receiptと対応証跡を接続するまで、初回fence・journal・claim・予約を変更しない。

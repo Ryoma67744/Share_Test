@@ -125,6 +125,29 @@
    // An abort after durable commit is ambiguous; keep the row for read(id).
    active(signal);return result;
   }
+  // Exact-result persistence primitive. The expectation is data, not authority
+  // or a reusable freshness permit. Every successful retry rechecks remote bytes.
+  async function captureExpected({snapshotId,expectedSnapshot,client,masterPassword,signal}={}){
+   if(!uuid(snapshotId)||!exact(expectedSnapshot,snapshotKeys)||!client||['getProject','readSession','download'].some(k=>typeof client[k]!=='function'))throw fail('CLOUD_BASE_INPUT');
+   const expected=selected(expectedSnapshot),encoded=canonical(expected),projectId=expected.id;
+   if(!uuid(projectId))throw fail('CLOUD_BASE_INPUT');
+   const wrapped={getProject:async(...args)=>{
+    const value=selected(await client.getProject(...args));active(signal);
+    if(canonical(value)!==encoded)throw fail('CLOUD_BASE_EXPECTED_MISMATCH');
+    return value;
+   },readSession:(...args)=>client.readSession(...args),download:(...args)=>client.download(...args)};
+   const existing=await operation('readonly',snapshotId,null,signal);active(signal);
+   if(existing&&canonical(existing.snapshot)!==encoded)throw fail('CLOUD_BASE_EXPECTED_MISMATCH');
+   if(!existing){
+    try{await capture({snapshotId,projectId,client:wrapped,masterPassword,signal});}
+    catch(error){if(error.code!=='CLOUD_BASE_EXISTS')throw error;}
+   }
+   // A racing insert or a response lost after add is recovered only if both
+   // stored and remote snapshots still equal the frozen expectation.
+   const row=await revalidateRow({snapshotId,client:wrapped,masterPassword,signal},projectId);active(signal);
+   if(canonical(row.snapshot)!==encoded)throw fail('CLOUD_BASE_EXPECTED_MISMATCH');
+   return {state:'stored-expected-cloud-base',cacheState:'revalidation-required',snapshotId,projectId,observedRevision:row.snapshot.revision,snapshotSha256:row.snapshotSha256};
+  }
   async function read(snapshotId,{signal}={}){
    if(!uuid(snapshotId))throw fail('CLOUD_BASE_INPUT');
    const row=await operation('readonly',snapshotId,null,signal);active(signal);
@@ -412,7 +435,7 @@
    if(canonical(after.reservation)!==canonical(recorded)||canonical(after.requestedReservation)!==canonical(recorded))throw fail('CLOUD_SAVE_RESERVATION_CORRUPT');
    return verifyReservation(recorded,after.snapshot,signal);
   }
-  return {capture,read,revalidate,select,readSelection,beginDraft,readDraft,updateDraft,reserveDraftSave,readSaveReservation};
+  return {capture,captureExpected,read,revalidate,select,readSelection,beginDraft,readDraft,updateDraft,reserveDraftSave,readSaveReservation};
  }
  // Structural metadata validation only; original bytes require an instance read.
  function validateReservationRecord(value){const row=structuredClone(value);validateReservation(row);return row;}

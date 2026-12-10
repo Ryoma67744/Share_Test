@@ -90,7 +90,7 @@ async function main(){
  const memory=memoryBase(),make=extra=>Base.create({indexedDB:memory.indexedDB,dbName:'cloud-base-dev-unit',enableDevelopment:true,subtle:webcrypto.subtle,...extra});
  assert.throws(()=>Base.create({indexedDB:memory.indexedDB,dbName:'cloud-base-dev-unit'}),/CLOUD_BASE_DISABLED/);
  for(const dbName of ['desi-projects','cloud-update-dev-unit','fixture-resolution-journal','cloud-base-dev-'])assert.throws(()=>make({dbName}),/CLOUD_BASE_INPUT/);
- const store=make();assert.deepEqual(Object.keys(store).sort(),['beginDraft','capture','read','readDraft','readSaveReservation','readSelection','reserveDraftSave','revalidate','select','updateDraft'],'no authority adoption, send, release or delete');
+ const store=make();assert.deepEqual(Object.keys(store).sort(),['beginDraft','capture','captureExpected','read','readDraft','readSaveReservation','readSelection','reserveDraftSave','revalidate','select','updateDraft'],'no authority adoption, send, release or delete');
  let f=await fixture(),before=structuredClone(f.c.remote);
  const args={snapshotId,projectId,client:f.client,masterPassword:'fixture-password'};
  const concurrent=await Promise.allSettled([store.capture(args),make().capture(args)]);
@@ -103,6 +103,45 @@ async function main(){
  const again=serialize({project:{...result.project,storageRevision:0},projectId,manifest:f.manifest,referenceBindings:refsOf(result.project),expectedStorageRevision:0});assert.deepEqual(again.document,f.saved.document);
  for(const r of result.originals)assert.equal(await r.blob.text(),await f.originals.get(r.path).text());
  assert.deepEqual(f.c.remote,before);
+ {
+ const exactArgs={...args,expectedSnapshot:structuredClone(f.c.remote)};
+ const exactResult=await store.captureExpected(exactArgs);assert.equal(exactResult.state,'stored-expected-cloud-base');assert.equal(exactResult.cacheState,'revalidation-required');
+ assert.deepEqual(await make().captureExpected(exactArgs),exactResult);assert.deepEqual(memory.rows.get(snapshotId),saved);
+ const wrong={expectedSnapshot:structuredClone(exactArgs.expectedSnapshot)};wrong.expectedSnapshot.revision=3;
+ await assert.rejects(store.captureExpected({...exactArgs,expectedSnapshot:wrong.expectedSnapshot}),/EXPECTED_MISMATCH/);
+ const newId='abababab-abab-4bab-8bab-abababababab';
+ const frozen=structuredClone(f.c.remote),pending=store.captureExpected({...args,snapshotId:newId,expectedSnapshot:frozen});frozen.revision=99;
+ assert.equal((await pending).observedRevision,2);const retained=structuredClone(memory.rows.get(newId));
+ f.c.getHook=()=>({...structuredClone(f.c.remote),revision:3});
+ await assert.rejects(store.captureExpected({...exactArgs,snapshotId:newId}),/EXPECTED_MISMATCH/);f.c.getHook=null;
+ assert.deepEqual(memory.rows.get(newId),retained);
+ memory.rows.delete(newId); // synthetic fixture cleanup, no runtime deletion API
+ }
+ {
+ const m=memoryBase(),b=Base.create({indexedDB:m.indexedDB,dbName:'cloud-base-dev-exact',enableDevelopment:true,subtle:webcrypto.subtle});
+ const input={...args,expectedSnapshot:structuredClone(f.c.remote)};
+ const changed=structuredClone(input.expectedSnapshot);changed.document.project.memo.freeNote='same revision different science';
+ await assert.rejects(b.captureExpected({...input,expectedSnapshot:changed}),/EXPECTED_MISMATCH/);assert.equal(m.rows.size,0,'different result rejected before add');
+ m.failNextCommit=true;await assert.rejects(b.captureExpected(input),{name:'QuotaExceededError'});assert.equal(m.rows.size,0);
+ const abort=new AbortController();m.afterCommit=()=>abort.abort();
+ await assert.rejects(b.captureExpected({...input,signal:abort.signal}),/CLOUD_BASE_CANCELLED/);m.afterCommit=null;
+ const committed=structuredClone(m.rows.get(snapshotId));assert.ok(committed,'commit followed by cancellation retains snapshot');
+ assert.equal((await b.captureExpected(input)).observedRevision,2);assert.deepEqual(m.rows.get(snapshotId),committed);
+ const originalGet=f.client.getProject;f.client.getProject=async()=>{throw Error('synthetic offline');};
+ await assert.rejects(b.captureExpected(input),/synthetic offline/);f.client.getProject=originalGet;assert.deepEqual(m.rows.get(snapshotId),committed);
+ m.rows.get(snapshotId).originals[0].blob=new Blob(['x'.repeat(committed.originals[0].blob.size)]);
+ await assert.rejects(b.captureExpected(input),/CLOUD_BASE_CORRUPT|CLOUD_ORIGINAL_MISMATCH/);
+ assert.equal(m.rows.size,1,'failed retry does not delete corrupt evidence');
+ }
+ {
+ const m=memoryBase(),b=Base.create({indexedDB:m.indexedDB,dbName:'cloud-base-dev-exact-postcommit',enableDevelopment:true,subtle:webcrypto.subtle});
+ const input={...args,expectedSnapshot:structuredClone(f.c.remote)};
+ m.afterCommit=()=>{f.c.getHook=()=>({...structuredClone(f.c.remote),revision:3});};
+ await assert.rejects(b.captureExpected(input),/EXPECTED_MISMATCH/);m.afterCommit=null;f.c.getHook=null;
+ assert.equal(m.rows.size,1,'remote advance after add leaves unresolved snapshot');
+ assert.equal(m.rows.get(snapshotId).snapshot.revision,2);
+ assert.equal((await b.captureExpected(input)).observedRevision,2);
+ }
  const networkBefore=f.c.reads;const reread=await make().read(snapshotId);assert.deepEqual(reread,result);assert.equal(f.c.reads,networkBefore,'read revalidates locally, without claiming current remote freshness');
  result.project.memo.freeNote='caller edit';result.originals[0].blob=new Blob(['caller edit']);assert.deepEqual(await store.read(snapshotId),reread);
  await assert.rejects(store.capture(args),/CLOUD_BASE_EXISTS/);assert.deepEqual(memory.rows.get(snapshotId),saved);
