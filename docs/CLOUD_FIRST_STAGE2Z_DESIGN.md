@@ -62,7 +62,7 @@
 
 ### 2Z-3：検証済みcloud候補のbase管理（保存・再検証・履歴付き選択CASを実装）
 
-[Stage 2Z-3A](CLOUD_FIRST_STAGE2Z3.md)の`CloudBaseStore`で、隔離DBへのimmutable snapshot追加と再起動後の全原本・科学的再検証を実装した。2Z-3Bで保存snapshotを現行cloud文書・全原本と照合する読み取り専用fresh gateを追加した。2Z-3Cで隔離base DB v2にselectionHeads/selectionHistoryを追加し、旧選択row全体のCASと世代管理、immutable履歴、offline完全一致retryを実装した。project/世代の一意indexと連続履歴の検査によりheadの欠落や巻き戻しを拒否する。対象projectの履歴を全件読む開発版であり、大量履歴への性能は未検証。新しい選択は内部でfresh検証し、headと履歴を単一transactionで記録する。古い操作のretryは履歴を返すだけでheadを巻き戻さない。commit後とreadSelectionでも原本・科学的内容を再検証する。draft/更新journalへの採用証跡の接続は未実装。選択headも過去の観測であり、戻り値は常にrevalidation-requiredとし、編集・保存や排他解除の許可にはしない。
+[Stage 2Z-3A](CLOUD_FIRST_STAGE2Z3.md)の`CloudBaseStore`で、隔離DBへのimmutable snapshot追加と再起動後の全原本・科学的再検証を実装した。2Z-3Bで保存snapshotを現行cloud文書・全原本と照合する読み取り専用fresh gateを追加した。2Z-3Cで隔離base DB v2にselectionHeads/selectionHistoryを追加し、旧選択row全体のCASと世代管理、immutable履歴、offline完全一致retryを実装した。project/世代の一意indexと連続履歴の検査によりheadの欠落や巻き戻しを拒否する。対象projectの履歴を全件読む開発版であり、大量履歴への性能は未検証。新しい選択は内部でfresh検証し、headと履歴を単一transactionで記録する。古い操作のretryは履歴を返すだけでheadを巻き戻さない。commit後とreadSelectionでも原本・科学的内容を再検証する。2Z-4Aでdraftを同じbase DBへ接続したが、更新journalへの採用証跡の接続は未実装。選択headも過去の観測であり、戻り値は常にrevalidation-requiredとし、編集・保存や排他解除の許可にはしない。
 
 - 2Z-1の読み取り専用検証を、候補の永続化・採用プロトコルへ接続する。認証付きでcloud文書を取得し、schema、cloud ID、revision、manifestを検証する。
 - 全原本を検証可能な仮領域へ取得し、SHA-256とbyte countを確認する。科学的復元と再シリアライズも照合する。
@@ -70,12 +70,14 @@
 - snapshotに観測revisionとdigestを結び付ける。後の編集・保存時にはそのbaseの古さを再確認する。
 - 途中失敗した候補で現在の安全なコピーを置き換えない。大容量処理の制限は別途測定し、単純に上限を上げない。
 
-### 2Z-4：管理された作業コピーとdraft（未実装）
+### 2Z-4：管理された作業コピーとdraft（2Z-4Aの隔離試作を実装）
+
+[Stage 2Z-4A](CLOUD_FIRST_STAGE2Z4.md)でbase DB v3にdraftHeads/draftHistoryを追加した。新規beginDraftは内部fresh再照合と選択CASを要求し、作成済みdraftは固定base・owner・原本manifestのもとでoffline編集CASできる。編集documentの全科学的round-trip、immutable command履歴、exact retry、世代・headの整合性を確認する。draftが残る間は新しいbase選択を拒否し、既存snapshot・初回fenceを保持する。通常UIやcloud送信、更新journalの解決・claim解除には未接続。以下のうち利用者向け競合処理と保存要求との連携は後続工程である。
 
 - fencedな初回baselineを変更せず、検証済みcloud baseから明確に区別された作業領域を作る。
 - 編集世代、base revision、原本参照、draftの所有権を永続化し、別タブの同時編集を扱う。
 - 他端末の新revisionを検出しても、未保存draftを自動置換しない。競合を表示し、保存や再取得の選択を明示する。
-- オフラインでは保存を送信しない。既に検証したsnapshotの閲覧と、将来許可するdraft編集の範囲をUI接続前に定義する。再接続時に自動送信しない。
+- オフラインでは保存を送信しない。隔離試作では固定baseのdraft読取・編集を可能とする。通常UIでの許可範囲はUI接続前に定義する。再接続時に自動送信しない。
 
 ### 2Z-5：通常保存のorchestration（未実装）
 
@@ -102,7 +104,7 @@
 
 ## UI・実環境へ進む前の未確定事項
 
-- 更新journalとbase選択履歴の連携、draftの世代管理、複数DB間の採用証跡と旧クライアント対策。base DB v2の履歴付き選択CASは2Z-3Cで実装したが、draftや送信要求の権限管理には未接続。
+- 更新journalとbase/draft履歴の連携、複数DB間の採用証跡と旧クライアント対策。base DB v3に選択・draft世代CASを実装したが、送信要求や既存authorityの権限管理には未接続。
 - cloud最新snapshotとdraftの採用を結ぶ永続証跡、複数DB間での中断・復旧手順。
 - 認証権限のUI、競合時の利用者操作、offline時に許可する操作。
 - 大容量MSIの合計サイズ・メモリ・ブラウザ容量・転送再開・partial uploadの扱い。

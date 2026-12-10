@@ -56,11 +56,11 @@ window.describe=async id=>{
  return {...r,originals:await Promise.all(r.originals.map(async o=>({...o,blob:undefined,text:await o.blob.text(),bytes:o.blob.size,hash:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await o.blob.arrayBuffer())),x=>x.toString(16).padStart(2,'0')).join('')})))};
 };
 window.rawChange=async(id,change)=>{
- const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',2);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+ const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',3);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
  try{await new Promise((resolve,reject)=>{const t=db.transaction('snapshots','readwrite'),s=t.objectStore('snapshots'),r=s.get(id);t.oncomplete=resolve;t.onabort=()=>reject(t.error);r.onsuccess=()=>{const row=r.result;if(change==='blob')row.originals[0].blob=new Blob(['x'.repeat(row.originals[0].blob.size)]);else row.unexpected='synthetic';s.put(row);};});}finally{db.close();}
 };
 window.selectionRows=async()=>{
- const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',2);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+ const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',3);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
  try{return await new Promise((resolve,reject)=>{const t=db.transaction(['selectionHeads','selectionHistory'],'readonly'),h=t.objectStore('selectionHeads').getAll(),r=t.objectStore('selectionHistory').getAll();t.oncomplete=()=>resolve({heads:h.result,history:r.result});t.onabort=()=>reject(t.error);});}finally{db.close();}
 };
 window.historicalReplay=async input=>{
@@ -68,20 +68,33 @@ window.historicalReplay=async input=>{
  const result=await bases.select({...input,client:{getProject:forbidden,readSession:forbidden,download:forbidden},masterPassword:'synthetic-master-secret'});
  return {result,calls};
 };
-window.versionUpgradeFixture=async(snapshotId,blocked)=>{
+window.draftRows=async()=>{
+ const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',3);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+ try{return await new Promise((resolve,reject)=>{const t=db.transaction(['draftHeads','draftHistory'],'readonly'),h=t.objectStore('draftHeads').getAll(),r=t.objectStore('draftHistory').getAll();t.oncomplete=()=>resolve({heads:h.result,history:r.result});t.onabort=()=>reject(t.error);});}finally{db.close();}
+};
+window.draftBeginReplay=async input=>{
+ let calls=0;const forbidden=()=>{calls++;throw Error('historical draft replay used network');};
+ const result=await bases.beginDraft({...input,client:{getProject:forbidden,readSession:forbidden,download:forbidden},masterPassword:'synthetic-master-secret'});
+ return {result,calls};
+};
+window.versionUpgradeFixture=async(snapshotId,blocked,oldVersion)=>{
  const open=(name,version,onUpgrade)=>new Promise((resolve,reject)=>{const r=indexedDB.open(name,version);r.onupgradeneeded=()=>onUpgrade?.(r.result);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
- const source=await open('cloud-base-dev-browser',2);let row;
- try{row=await new Promise((resolve,reject)=>{const t=source.transaction('snapshots','readonly'),r=t.objectStore('snapshots').get(snapshotId);t.oncomplete=()=>resolve(r.result);t.onabort=()=>reject(t.error);});}finally{source.close();}
- const name=blocked?'cloud-base-dev-blocked-selection':'cloud-base-dev-upgraded-selection';
- const old=await open(name,1,db=>db.createObjectStore('snapshots',{keyPath:'id'}));
- await new Promise((resolve,reject)=>{const t=old.transaction('snapshots','readwrite');t.objectStore('snapshots').add(row);t.oncomplete=resolve;t.onabort=()=>reject(t.error);});
+ const source=await open('cloud-base-dev-browser',3);let saved;
+ try{saved=await new Promise((resolve,reject)=>{const t=source.transaction(['snapshots','selectionHeads','selectionHistory'],'readonly'),snapshots=t.objectStore('snapshots').getAll(),heads=t.objectStore('selectionHeads').getAll(),history=t.objectStore('selectionHistory').getAll();t.oncomplete=()=>resolve({snapshots:snapshots.result,heads:heads.result,history:history.result});t.onabort=()=>reject(t.error);});}finally{source.close();}
+ const name='cloud-base-dev-upgrade-v'+oldVersion+(blocked?'-blocked':'-closed');
+ const old=await open(name,oldVersion,db=>{
+  db.createObjectStore('snapshots',{keyPath:'id'});
+  if(oldVersion===2){db.createObjectStore('selectionHeads',{keyPath:'projectId'});const h=db.createObjectStore('selectionHistory',{keyPath:'id'});h.createIndex('byProject','projectId');h.createIndex('byProjectGeneration',['projectId','generation'],{unique:true});}
+ });
+ await new Promise((resolve,reject)=>{const names=oldVersion===2?['snapshots','selectionHeads','selectionHistory']:['snapshots'],t=old.transaction(names,'readwrite');for(const row of saved.snapshots)t.objectStore('snapshots').add(row);if(oldVersion===2){for(const row of saved.heads)t.objectStore('selectionHeads').add(row);for(const row of saved.history)t.objectStore('selectionHistory').add(row);}t.oncomplete=resolve;t.onabort=()=>reject(t.error);});
  let changes=0;old.onversionchange=()=>{changes++;if(!blocked)old.close();};
  const upgraded=CloudBaseStore.create({dbName:name,enableDevelopment:true});let blockedError=null;
  if(blocked){try{await upgraded.read(snapshotId);blockedError='unexpected';}catch(e){blockedError=e.code||e.message;}finally{old.close();}}
- const observed=await upgraded.read(snapshotId);
- const db=await open(name,2);const version=db.version,stores=[...db.objectStoreNames].sort();db.close();
- let oldError;try{const stale=await open(name,1);stale.close();oldError='unexpected';}catch(e){oldError=e.name;}
- return {blockedError,changes,version,stores,oldError,snapshotId:observed.snapshotId,project:observed.project,originals:await Promise.all(observed.originals.map(async o=>await o.blob.text()))};
+ const observed=await upgraded.read(snapshotId),projectId=saved.heads[0].projectId;
+ const selection=oldVersion===2?await upgraded.readSelection(projectId):null,draft=await upgraded.readDraft(projectId);
+ const db=await open(name,3);const version=db.version,stores=[...db.objectStoreNames].sort();db.close();
+ let oldError;try{const stale=await open(name,oldVersion);stale.close();oldError='unexpected';}catch(e){oldError=e.name;}
+ return {blockedError,changes,version,stores,oldError,selection,draft,snapshotId:observed.snapshotId,project:observed.project,originals:await Promise.all(observed.originals.map(async o=>await o.blob.text()))};
 };
 window.ready=true;
 </script>`;
@@ -169,19 +182,79 @@ async function main(){
   for(const secret of ['synthetic-master-secret','synthetic-remote-secret','synthetic-session-metadata','a'.repeat(64)])assert.ok(!JSON.stringify(retained).includes(secret));
   assert.deepEqual(await a.evaluate(id=>describe(id),id),before,'selection history preserves earlier originals and science');
   assert.deepEqual(await a.evaluate(id=>describe(id),second),recovered);
-  for(const blocked of [false,true]){
-   const upgrade=await a.evaluate(({id,blocked})=>versionUpgradeFixture(id,blocked),{id,blocked});
-   assert.equal(upgrade.version,2);assert.deepEqual(upgrade.stores,['selectionHeads','selectionHistory','snapshots']);assert.ok(upgrade.changes>=1);assert.equal(upgrade.oldError,'VersionError');assert.equal(upgrade.blockedError,blocked?'CLOUD_BASE_BLOCKED':null);
-   assert.equal(upgrade.snapshotId,id);assert.deepEqual(upgrade.project,before.project);assert.deepEqual(upgrade.originals.sort(),['he','msi','photo']);
+  for(const oldVersion of [1,2])for(const blocked of [false,true]){
+   const upgrade=await a.evaluate(({id,blocked,oldVersion})=>versionUpgradeFixture(id,blocked,oldVersion),{id,blocked,oldVersion});
+   assert.equal(upgrade.version,3);assert.deepEqual(upgrade.stores,['draftHeads','draftHistory','selectionHeads','selectionHistory','snapshots']);assert.ok(upgrade.changes>=1);assert.equal(upgrade.oldError,'VersionError');assert.equal(upgrade.blockedError,blocked?'CLOUD_BASE_BLOCKED':null);
+   assert.equal(upgrade.snapshotId,id);assert.deepEqual(upgrade.project,before.project);assert.deepEqual(upgrade.originals.sort(),['he','msi','photo']);assert.equal(upgrade.draft,null);
+   assert.deepEqual(upgrade.selection,oldVersion===2?next:null,'v2 selection history survives additive v3 upgrade');
   }
+  // A fresh base is required to begin a draft; historical selection alone is insufficient.
+  const draftA='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',draftB='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const ownerA='cccccccc-cccc-4ccc-8ccc-cccccccccccc',ownerB='dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const commands=Array.from({length:12},(_,i)=>(60+i).toString().repeat(4)+'-eeee-4eee-8eee-eeeeeeeeeeee');
+  assert.equal(await a.evaluate(projectId=>bases.readDraft(projectId),projectId),null);
+  await a.evaluate(()=>setup());await b.evaluate(()=>setup());
+  await a.evaluate(()=>{control.remote.revision=3;});
+  const staleBase=await a.evaluate(async input=>{try{await bases.beginDraft({...args,...input});return 'unexpected';}catch(e){return e.code||e.message;}},{projectId,draftId:draftA,ownerId:ownerA,commandId:commands[0],expectedSelection:next.selection});
+  assert.equal(staleBase,'CLOUD_BASE_REMOTE_CHANGED');assert.equal(await a.evaluate(projectId=>bases.readDraft(projectId),projectId),null);
+  await a.evaluate(()=>setup());
+  const begins=[[a,draftA,ownerA,commands[0]],[b,draftB,ownerB,commands[1]]];
+  const begun=await Promise.all(begins.map(([page,draftId,ownerId,commandId])=>page.evaluate(async input=>{try{return {result:await bases.beginDraft({...args,...input})};}catch(e){return {error:e.code||e.message};}},{projectId,draftId,ownerId,commandId,expectedSelection:next.selection})));
+  assert.equal(begun.filter(r=>r.result).length,1);assert.equal(begun.find(r=>r.error).error,'CLOUD_DRAFT_BUSY');
+  const initialDraft=begun.find(r=>r.result).result,ownerId=initialDraft.draft.ownerId;
+  assert.equal(initialDraft.state,'stored-working-draft');assert.equal(initialDraft.cacheState,'revalidation-required');assert.equal(initialDraft.draft.generation,1);assert.equal(initialDraft.draft.previousCommandId,null);assert.equal(initialDraft.draft.previousDraftSha256,null);
+  assert.deepEqual(initialDraft.draft.baseSelection,next.selection);assert.equal(initialDraft.project.id,initialDraft.draft.draftId);assert.equal(Object.hasOwn(initialDraft.project,'storageRevision'),false);
+  assert.deepEqual(initialDraft.project.rois,recovered.project.rois);assert.deepEqual(initialDraft.project.meta.msiRatios,recovered.project.meta.msiRatios);assert.deepEqual(initialDraft.project.sections[0].meta.alignment,recovered.project.sections[0].meta.alignment);
+  const beginInput={projectId,draftId:initialDraft.draft.draftId,ownerId,commandId:initialDraft.draft.id,expectedSelection:next.selection};
+  await a.reload();await a.waitForFunction(()=>window.ready);
+  assert.deepEqual(await a.evaluate(projectId=>bases.readDraft(projectId),projectId),initialDraft);
+  const beginRetry=await a.evaluate(input=>draftBeginReplay(input),beginInput);assert.equal(beginRetry.calls,0);assert.deepEqual(beginRetry.result,initialDraft);
+  // Two cooperative clients sharing an owner still need exact generation CAS.
+  const docA=structuredClone(initialDraft.draft.document),docB=structuredClone(initialDraft.draft.document);
+  docA.project.memo.freeNote='draft A edit';docB.project.memo.freeNote='draft B edit';
+  const editInputs=[{projectId,ownerId,commandId:commands[2],expectedDraft:initialDraft.draft,document:docA},{projectId,ownerId,commandId:commands[3],expectedDraft:initialDraft.draft,document:docB}];
+  const edits=await Promise.all([a,b].map((page,i)=>page.evaluate(async input=>{try{return {result:await bases.updateDraft(input)};}catch(e){return {error:e.code||e.message};}},editInputs[i])));
+  assert.equal(edits.filter(r=>r.result).length,1);assert.equal(edits.find(r=>r.error).error,'CLOUD_DRAFT_STALE');
+  const editIndex=edits.findIndex(r=>r.result),edited=edits[editIndex].result,editInput=editInputs[editIndex];
+  assert.equal(edited.draft.generation,2);assert.equal(edited.draft.previousCommandId,initialDraft.draft.id);assert.equal(edited.draft.createdAt,initialDraft.draft.createdAt);assert.match(edited.draft.previousDraftSha256,/^[a-f0-9]{64}$/);
+  assert.deepEqual(await b.evaluate(projectId=>bases.readDraft(projectId),projectId),edited);
+  const thirdDocument=structuredClone(edited.draft.document);thirdDocument.project.memo.freeNote='retained after lost response';thirdDocument.project.rois[0].polyMsi[1]=[2,0];thirdDocument.project.meta.msiRatios.definitions[0].denominatorMin=0.01;thirdDocument.project.sections[0].meta.alignment.HE.bySource.x.T_he_to_msi[4]=5;
+  const thirdInput={projectId,ownerId,commandId:commands[4],expectedDraft:edited.draft,document:thirdDocument};
+  const lostDraft=await a.evaluate(async input=>{try{await bases.updateDraft(input);throw Error('synthetic draft response lost');}catch(e){return e.message;}},thirdInput);assert.equal(lostDraft,'synthetic draft response lost');
+  await a.reload();await a.waitForFunction(()=>window.ready);
+  const third=await a.evaluate(projectId=>bases.readDraft(projectId),projectId);
+  assert.equal(third.draft.generation,3);assert.deepEqual(third.draft.document,thirdDocument);assert.deepEqual(third.project.rois,thirdDocument.project.rois);assert.deepEqual(third.project.meta.msiRatios,thirdDocument.project.meta.msiRatios);assert.deepEqual(third.project.sections[0].meta.alignment,thirdDocument.project.sections[0].meta.alignment);
+  assert.deepEqual(await a.evaluate(input=>bases.updateDraft(input),thirdInput),third,'exact response-loss retry keeps original update timestamp');
+  assert.deepEqual(await a.evaluate(input=>bases.updateDraft(input),editInput),edited,'historical edit retry returns its original generation');
+  const oldBegin=await a.evaluate(input=>draftBeginReplay(input),beginInput);assert.equal(oldBegin.calls,0);assert.deepEqual(oldBegin.result,initialDraft);
+  assert.deepEqual(await a.evaluate(projectId=>bases.readDraft(projectId),projectId),third,'historical draft commands never rewind current draft');
+  const staleEdit=await a.evaluate(async input=>{try{await bases.updateDraft(input);return 'unexpected';}catch(e){return e.code||e.message;}},{...editInput,commandId:commands[5]});assert.equal(staleEdit,'CLOUD_DRAFT_STALE');
+  const otherOwner=ownerId===ownerA?ownerB:ownerA;
+  const ownership=await a.evaluate(async input=>{try{await bases.updateDraft(input);return 'unexpected';}catch(e){return e.code||e.message;}},{...thirdInput,commandId:commands[5],ownerId:otherOwner,expectedDraft:third.draft});assert.equal(ownership,'CLOUD_DRAFT_BUSY');
+  const reused=await a.evaluate(async input=>{try{await bases.updateDraft(input);return 'unexpected';}catch(e){return e.code||e.message;}},{...editInput,document:thirdDocument});assert.equal(reused,'CLOUD_DRAFT_REPLAY');
+  // Scientific edits may not rebind originals or remove their layer contracts.
+  const changedManifest=structuredClone(thirdDocument);changedManifest.originalManifest.requestId='ffffffff-ffff-4fff-8fff-ffffffffffff';
+  const badAlignment=structuredClone(thirdDocument);badAlignment.project.sections[0].meta.alignment={bySource:{x:{T_he_to_msi:[1,0,0,1,0,0]}}};
+  for(const [document,code] of [[changedManifest,'CLOUD_DRAFT_BASE'],[badAlignment,'CLOUD_SCIENCE_ALIGNMENT_INVALID']]){
+   const refused=await a.evaluate(async input=>{try{await bases.updateDraft(input);return 'unexpected';}catch(e){return e.code||e.message;}},{projectId,ownerId,commandId:commands[5],expectedDraft:third.draft,document});assert.equal(refused,code);assert.deepEqual(await a.evaluate(projectId=>bases.readDraft(projectId),projectId),third);
+  }
+  await a.evaluate(()=>setup());
+  const selectWhileDraft=await a.evaluate(async input=>{try{await bases.select({...args,...input});return 'unexpected';}catch(e){return e.code||e.message;}},{projectId,snapshotId:id,selectionId:selectStale,expectedSelection:next.selection});assert.equal(selectWhileDraft,'CLOUD_DRAFT_BUSY');
+  assert.deepEqual(await a.evaluate(input=>historicalReplay(input),nextInput),{result:next,calls:0},'historical selection replay does not replace active draft base');
+  assert.deepEqual(await a.evaluate(projectId=>bases.readSelection(projectId),projectId),next);assert.deepEqual(await a.evaluate(id=>describe(id),id),before);assert.deepEqual(await a.evaluate(id=>describe(id),second),recovered);
+  const draftStored=await a.evaluate(()=>draftRows());assert.equal(draftStored.heads.length,1);assert.equal(draftStored.history.length,3);assert.deepEqual(draftStored.heads[0],third.draft);
+  for(const secret of ['synthetic-master-secret','synthetic-remote-secret','synthetic-session-metadata','a'.repeat(64)])assert.ok(!JSON.stringify(draftStored).includes(secret));
+  assert.equal(await a.evaluate(()=>control.writes),0);assert.equal(await b.evaluate(()=>control.writes),0);
+
   await a.evaluate(id=>rawChange(id,'blob'),second);
   const damaged=await a.evaluate(async id=>{try{await bases.read(id);return 'unexpected';}catch(e){return e.code||e.message;}},second);assert.match(damaged,/CLOUD_(ORIGINAL|BASE|RESTORE)_/);
   const corruptSelection=await a.evaluate(async projectId=>{try{await bases.readSelection(projectId);return 'unexpected';}catch(e){return e.code||e.message;}},projectId);assert.match(corruptSelection,/CLOUD_(ORIGINAL|BASE|RESTORE)_/);
+  const corruptDraft=await a.evaluate(async projectId=>{try{await bases.readDraft(projectId);return 'unexpected';}catch(e){return e.code||e.message;}},projectId);assert.match(corruptDraft,/CLOUD_(ORIGINAL|BASE|RESTORE)_/);
   assert.deepEqual(await b.evaluate(id=>describe(id),id),before,'damage to another snapshot does not erase valid snapshot');
   await b.evaluate(id=>rawChange(id,'field'),id);
   const unreviewed=await b.evaluate(async id=>{try{await bases.read(id);return 'unexpected';}catch(e){return e.code||e.message;}},id);assert.equal(unreviewed,'CLOUD_BASE_CORRUPT');
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
-  console.log('Cloud base store browser: PASS (atomic two-tab capture, local reload verification, immutable separate snapshots, lost response, original SHA and science preservation, corruption refusal, historical selection CAS and replay, additive version upgrade and blocked refusal, isolated DB and no network writes)');
+  console.log('Cloud base store browser: PASS (atomic two-tab capture, local reload verification, immutable separate snapshots, lost response, original SHA and science preservation, corruption refusal, historical selection CAS and replay, additive version upgrade and blocked refusal, draft ownership and generation CAS, scientific draft retention and exact retries, isolated DB and no network writes)');
  }finally{if(browser)await browser.close();await new Promise(r=>server.close(r));}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

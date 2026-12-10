@@ -1,6 +1,6 @@
 # Stage 2Z-3A〜3C — 検証済みcloud snapshotと履歴付きbase選択
 
-`viewer/cloud-base-store.js`は、Stage 2Z-1の独立候補を隔離された開発用IndexedDBへimmutable snapshotとして保存し、再起動後に原本・科学的内容を再検証して取り出す。Stage 2Z-3Cでは、保存済みsnapshotを基準として選ぶ履歴と世代を同じ隔離DBに記録する。選択headは過去の検証結果を指すものであり、最新cacheの保証、authority採用、編集、通常保存、更新要求の解決・claim解除は実装しない。通常UIに接続せず、PR #295はDraftを維持する。
+`viewer/cloud-base-store.js`は、Stage 2Z-1の独立候補を隔離された開発用IndexedDBへimmutable snapshotとして保存し、再起動後に原本・科学的内容を再検証して取り出す。Stage 2Z-3Cでは、保存済みsnapshotを基準として選ぶ履歴と世代を同じ隔離DBに記録する。選択headは過去の検証結果を指すものであり、最新cacheの保証、authority採用、通常保存、更新要求の解決・claim解除は実装しない。隔離draftの作成・ローカル編集は後続の[Stage 2Z-4A](CLOUD_FIRST_STAGE2Z4.md)に記載する。選択履歴だけでdraft作成やcloud送信を許可しない。通常UIに接続せず、PR #295はDraftを維持する。
 
 ## APIと所有範囲
 
@@ -24,7 +24,7 @@ await bases.select({
 });
 ```
 
-snapshotIdは呼出し側が送信前に選んだUUIDであり、cloud保存のrequest IDではない。DB名は`cloud-base-dev-`接頭辞を要求し、既存project DB・初回journal・更新journalを開かない。2Z-3A/3Bはversion 1の`snapshots` storeを使用した。2Z-3Cではversion 2へ追加upgradeし、既存のsnapshotIdをkeyとする`snapshots`を保持したまま`selectionHeads`と`selectionHistory`を追加する。snapshotの変更・削除、編集許可のAPIはない。cloud projectごとの選択headを記録するが、local project/draft/更新journalとの採用証跡への接続や最新cacheの保証は後続工程とする。
+snapshotIdは呼出し側が送信前に選んだUUIDであり、cloud保存のrequest IDではない。DB名は`cloud-base-dev-`接頭辞を要求し、既存project DB・初回journal・更新journalを開かない。2Z-3A/3Bはversion 1の`snapshots` storeを使用した。2Z-3Cではversion 2へ追加upgradeし、既存のsnapshotIdをkeyとする`snapshots`を保持したまま`selectionHeads`と`selectionHistory`を追加する。最新の2Z-4Aではversion 3へ追加upgradeし、draftHeads/draftHistoryも同じDBへ保持する。snapshotの変更・削除APIはない。cloud projectごとの選択headを記録するが、local project/更新journalとの採用証跡への接続や最新cacheの保証は後続工程とする。
 
 同じcloudの別revisionを異なるsnapshotIdとして併存でき、古いsnapshotは残る。同じsnapshotIdの再保存は内容が一致していても拒否する。応答を失った場合は同じIDを`read`し、自動で新IDへ置き換えない。結果だけで更新journalのpendingやactive claimを解除してはならない。
 
@@ -59,7 +59,7 @@ readは単一readonly transactionで一つのrowを取得する。厳密な構�
 | DB upgrade blocked | 拒否し、遅れて届くupgradeをabort、成功接続も閉じる。versionchangeでは接続を閉じる。 |
 | 再起動後に原本・文書が破損 | readで拒否する。自動削除・既存cacheへの上書きをしない。 |
 
-cloud確認、snapshot DB、project DB、初回/更新journal DBは単一transactionにならない。2Z-3Aは一つのsnapshot rowを原子的に保存する。2Z-3Cは同じsnapshot DB内の選択headと履歴を原子的に記録する。cloudの確認、draft世代、project/journalとの採用証跡を含む原子性は保証しない。
+cloud確認、snapshot DB、project DB、初回/更新journal DBは単一transactionにならない。2Z-3Aは一つのsnapshot rowを原子的に保存する。2Z-3Cは同じsnapshot DB内の選択headと履歴を原子的に記録する。2Z-4Aでは同じDB内のdraft世代と選択固定も原子的に扱う。cloudの確認や別project/journal DBとの採用証跡を含む原子性は保証しない。
 
 既定の原本単体・合計上限は各256 MiB。これは原本byte countのguardであり、ブラウザの最大メモリやIDB quotaの保証ではない。保存前再検証とIDB structured cloneにもメモリ・時間を要する。全snapshotの累積容量制限、GC、disk-backed/resumable転送、複数GBの実運用は対象外。上限だけを引き上げて対応済みとしない。
 
@@ -67,7 +67,7 @@ cloud確認、snapshot DB、project DB、初回/更新journal DBは単一transac
 
 `tests/cloud_base_store_regression.cjs`と明示的なCI browser stepの`tests/cloud_base_store_browser_regression.cjs`を使用する。すべて合成文書・合成blob・合成transportと隔離DBで検証し、実Supabaseや既存研究データを使わない。テスト結果は対象HEADのCIで確認し、この文書だけで合格扱いしない。
 
-Local only、公開リンク、初回fence/authority、project/index/blob、既存journalの実装は変更しない。2Z-3Cでsnapshotを選択するCAS・世代管理を実装した。次はdraftとの結び付け、更新保存後の検証済み採用証跡を設計・実装する。履歴解決・claim解除は必要な採用証跡とfresh検証がそろってから接続する。
+Local only、公開リンク、初回fence/authority、project/index/blob、既存journalの実装は変更しない。2Z-3Cでsnapshotを選択するCAS・世代管理を実装した。2Z-4Aで隔離draftとの結び付けを追加した。更新保存後の検証済み採用証跡は未実装である。履歴解決・claim解除は必要な採用証跡とfresh検証がそろってから接続する。
 
 ## Stage 2Z-3B — base選択前のfresh再照合gate
 
@@ -86,7 +86,7 @@ remote検証後に同じlocal rowを再読する。ID、記録時刻、snapshot 
 - 新storeやDB versionを導入する場合は旧clientの接続、blocked/versionchange、既存immutable snapshotの保持を実ブラウザで検証する。
 - project/journalとの複数DB間停止を扱うdurable採用証跡が揃うまで、更新要求の解決・claim解除へ接続しない。
 
-2Z-3B時点ではこのfresh gateまでを実装した。履歴付き選択の永続CASは下記2Z-3Cで追加した。draft管理、採用証跡は未実装。単体試験でremote変更・全remote原本破損・通信断・ローカルrow/原本の途中改変・取消・無書込みを検証し、既存browser suiteにも再照合と失敗時snapshot保持を追加した。実Supabase接続はしていない。
+2Z-3B時点ではこのfresh gateまでを実装した。履歴付き選択の永続CASは下記2Z-3Cで追加した。draft管理は2Z-4Aで隔離試作を追加し、更新保存の採用証跡は未実装。単体試験でremote変更・全remote原本破損・通信断・ローカルrow/原本の途中改変・取消・無書込みを検証し、既存browser suiteにも再照合と失敗時snapshot保持を追加した。実Supabase接続はしていない。
 
 
 ## Stage 2Z-3C — 履歴付きbase選択の永続CAS
@@ -155,10 +155,14 @@ snapshotのmetadata比較は原本Blobの同一性を証明しない。任意の
 
 開発版は対象projectの全選択履歴を読み出し、世代順に並べて構造を検査する。履歴数に比例する読取メモリを要し、並べ替えコストも生じるため、長期運用での履歴量・性能上限は未検証。履歴のGC・削除や本番向けの集約方式は導入していない。
 
-draft世代、local projectとの対応、未解決更新要求、更新保存後の採用証跡との連動は未実装である。これらを複数DB間の停止・再起動から復旧可能なプロトコルへ接続するまで、authority変更、draft編集、送信、要求解決、claim解除、通常UI接続に使用しない。
+2Z-3C時点で未実装だったdraft世代管理は、2Z-4Aで同じDB内の隔離試作として追加した。local projectとの対応、未解決更新要求、更新保存後の採用証跡との連動は未実装である。複数DB間の停止・再起動から復旧可能なプロトコルへ接続するまで、選択履歴をauthority変更、cloud送信、要求解決、claim解除、通常UI接続に使用しない。
 
 ### 追加回帰試験
 
 単体試験に、同じ旧headからの競合、完全一致offline retry、head進行後の履歴再取得、ID再利用拒否、旧rowの完全一致、project不一致、呼出し元引数の途中変更、世代上限、quota rollback、commit直後取消、remote/原本変更、CAS直前metadata改変、同サイズBlob改変後の未確定記録保持、head/履歴破損、履歴を残したhead欠落、過去headへの巻き戻しを追加する。
 
 実Chromium試験には、二タブ競合、再読込、応答消失後のoffline retry、履歴による巻き戻し防止、snapshot・科学的内容の保持、原本破損拒否、v1 snapshotを保持した追加upgrade、versionchange、blockedからの復旧、固定v1再接続拒否を追加する。すべて隔離した合成DB・合成transportを使用する。追加テストの存在は実行合格を意味せず、合格状況は対象HEADの実行結果で確認する。
+
+## Stage 2Z-4A以降の選択制約
+
+最新DB versionは3であり、選択transactionはdraftHeads/draftHistoryも含めて整合性を確認する。作業draftが残っている場合、新しいselectはCLOUD_DRAFT_BUSYで拒否する。同一selectionIdの完全一致historical retryはheadやdraftを書き換えないため利用可能である。既存snapshot・選択履歴は保持し、draftの終了・解除APIはまだ設けない。詳細は[Stage 2Z-4A](CLOUD_FIRST_STAGE2Z4.md)を参照する。上記のv2構造・導入経緯は2Z-3C時点の記録である。

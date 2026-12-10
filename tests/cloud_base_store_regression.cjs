@@ -43,8 +43,8 @@ function refsOf(p){
  for(const item of p.meta?.roiMedia?.items||[])refs.push({label:'roiMedia/'+item.id,blobId:item.blobId});return refs;
 }
 function memoryBase(){
- const rows=new Map(),heads=new Map(),history=new Map(),operations=[],stores={snapshots:rows,selectionHeads:heads,selectionHistory:history};let tail=Promise.resolve();
- const control={rows,heads,history,operations,failNextCommit:false,beforeTransaction:null,afterCommit:null};
+ const rows=new Map(),heads=new Map(),history=new Map(),draftHeads=new Map(),draftHistory=new Map(),operations=[],stores={snapshots:rows,selectionHeads:heads,selectionHistory:history,draftHeads,draftHistory};let tail=Promise.resolve();
+ const control={rows,heads,history,draftHeads,draftHistory,operations,failNextCommit:false,beforeTransaction:null,afterCommit:null};
  const db={close(){},transaction(name,mode){
   const names=Array.isArray(name)?name:[name];for(const n of names)assert.ok(stores[n]);
   let release,done=false,count=0,drafts;
@@ -62,7 +62,7 @@ function memoryBase(){
       else if(op==='getAll')req.result=structuredClone([...draft.values()]);
       else if(op==='byProject')req.result=structuredClone([...draft.values()].filter(r=>r.projectId===value));
       else {
-       assert.equal(mode,'readwrite');const key=store==='selectionHeads'?value.projectId:value.id;
+       assert.equal(mode,'readwrite');const key=['selectionHeads','draftHeads'].includes(store)?value.projectId:value.id;
        if(op==='add'&&draft.has(key))throw Error('ConstraintError');
        draft.set(key,structuredClone(value));
       }
@@ -80,7 +80,7 @@ function memoryBase(){
    return {get:id=>issue('get',id),getAll:()=>issue('getAll'),put:r=>issue('put',r),add:r=>issue('add',r),index:n=>{assert.equal(n,'byProject');return {getAll:id=>issue('byProject',id)};}};
   }};return tx;
  }};
- control.indexedDB={open(name,version){assert.match(name,/^cloud-base-dev-/);assert.equal(version,2);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
+ control.indexedDB={open(name,version){assert.match(name,/^cloud-base-dev-/);assert.equal(version,3);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
  return control;
 }
 const snapshotId='44444444-4444-4444-8444-444444444444',secondId='55555555-5555-4555-8555-555555555555';
@@ -88,7 +88,7 @@ async function main(){
  const memory=memoryBase(),make=extra=>Base.create({indexedDB:memory.indexedDB,dbName:'cloud-base-dev-unit',enableDevelopment:true,subtle:webcrypto.subtle,...extra});
  assert.throws(()=>Base.create({indexedDB:memory.indexedDB,dbName:'cloud-base-dev-unit'}),/CLOUD_BASE_DISABLED/);
  for(const dbName of ['desi-projects','cloud-update-dev-unit','fixture-resolution-journal','cloud-base-dev-'])assert.throws(()=>make({dbName}),/CLOUD_BASE_INPUT/);
- const store=make();assert.deepEqual(Object.keys(store).sort(),['capture','read','readSelection','revalidate','select'],'no authority adoption, edits, release or delete');
+ const store=make();assert.deepEqual(Object.keys(store).sort(),['beginDraft','capture','read','readDraft','readSelection','revalidate','select','updateDraft'],'no authority adoption, send, release or delete');
  let f=await fixture(),before=structuredClone(f.c.remote);
  const args={snapshotId,projectId,client:f.client,masterPassword:'fixture-password'};
  const concurrent=await Promise.allSettled([store.capture(args),make().capture(args)]);
@@ -231,6 +231,76 @@ async function main(){
  await assert.rejects(sb.select({...params,selectionId:ids[6],expectedSelection:undefined}),/CLOUD_BASE_SELECTION_INPUT/);
  assert.deepEqual(await sb.readSelection(projectId),fifth);assert.deepEqual(sm.rows.get(snapshotId),original);
  }
- console.log('Cloud base store: PASS (atomic immutable snapshots, concurrent duplicate rejection, scientific/original revalidation, offline restart, quota rollback, separate revisions, cancellation, limits, corruption, credentials)');
+ {
+ // Development working copies preserve the original base and all edit versions.
+ const m=memoryBase(),b=Base.create({indexedDB:m.indexedDB,dbName:'cloud-base-dev-drafts',enableDevelopment:true,subtle:webcrypto.subtle}),f=await fixture();
+ const ids=Array.from({length:24},(_,i)=>(80+i).toString(16).padStart(8,'0')+'-6666-4666-8666-666666666666');
+ const remote={client:f.client,masterPassword:'fixture-password'};
+ await b.capture({projectId,snapshotId,...remote});const snapshot=structuredClone(m.rows.get(snapshotId));
+ const selected=(await b.select({projectId,snapshotId,selectionId:ids[0],expectedSelection:null,...remote})).selection;
+ assert.equal(await b.readDraft(projectId),null);
+ const attempts=ids.slice(1,3).map((commandId,i)=>({projectId,draftId:ids[3+i],ownerId:ids[5+i],commandId,expectedSelection:selected,...remote}));
+ f.c.remote.revision=3;await assert.rejects(b.beginDraft(attempts[0]),/CLOUD_BASE_REMOTE_CHANGED/);f.c.remote.revision=2;
+ assert.equal(m.draftHeads.size,0);assert.equal(m.draftHistory.size,0);
+ m.failNextCommit=true;await assert.rejects(b.beginDraft(attempts[0]),/quota/);assert.equal(m.draftHeads.size,0);assert.equal(m.draftHistory.size,0);assert.deepEqual(m.rows.get(snapshotId),snapshot);
+ const race=await Promise.allSettled(attempts.map(a=>b.beginDraft(a)));assert.equal(race.filter(r=>r.status==='fulfilled').length,1);assert.equal(race.find(r=>r.status==='rejected').reason.code,'CLOUD_DRAFT_BUSY');
+ const first=race.find(r=>r.status==='fulfilled').value,begin=attempts.find(a=>a.commandId===first.draft.id),ownerId=first.draft.ownerId;
+ assert.equal(first.state,'stored-working-draft');assert.equal(first.cacheState,'revalidation-required');assert.equal(first.draft.generation,1);assert.equal(first.project.id,begin.draftId);assert.equal(first.project.storageRevision,undefined);
+ assert.deepEqual(first.draft.document,snapshot.snapshot.document);assert.deepEqual(first.project.rois,f.project.rois);assert.deepEqual(first.project.meta.msiRatios,f.project.meta.msiRatios);
+ assert.deepEqual(await b.readDraft(projectId),first);assert.deepEqual(m.rows.get(snapshotId),snapshot);assert.equal(m.draftHistory.size,1);
+ const offline={getProject(){throw Error('unexpected network');},readSession(){throw Error('unexpected network');},download(){throw Error('unexpected network');}};
+ assert.deepEqual(await b.beginDraft({...begin,client:offline}),first);
+ await assert.rejects(b.beginDraft({...begin,ownerId:ids[7],client:offline}),/CLOUD_DRAFT_REPLAY/);
+ await assert.rejects(b.select({projectId,snapshotId,selectionId:ids[7],expectedSelection:selected,client:offline}),/CLOUD_DRAFT_BUSY/);
+ assert.equal((await b.select({projectId,snapshotId,selectionId:ids[0],expectedSelection:null,client:offline})).selection.id,selected.id,'historical selection replay still works');
+ const edited=structuredClone(first.draft.document);edited.project.memo.freeNote='edited draft';edited.project.meta.msiRatios.definitions[0].name='edited ratio';edited.project.rois[0].polyMsi[0]=[2,3];
+ const input={projectId,ownerId,expectedDraft:first.draft,document:edited};
+ const edits=await Promise.allSettled(ids.slice(8,10).map(commandId=>b.updateDraft({...input,commandId})));
+ assert.equal(edits.filter(r=>r.status==='fulfilled').length,1);assert.equal(edits.find(r=>r.status==='rejected').reason.code,'CLOUD_DRAFT_STALE');
+ const second=edits.find(r=>r.status==='fulfilled').value;assert.equal(second.draft.generation,2);assert.equal(second.project.memo.freeNote,'edited draft');assert.equal(second.project.meta.msiRatios.definitions[0].name,'edited ratio');assert.deepEqual(second.project.rois[0].polyMsi[0],[2,3]);
+ assert.deepEqual(second.draft.document.originalManifest,snapshot.snapshot.document.originalManifest);assert.deepEqual(m.rows.get(snapshotId),snapshot);assert.deepEqual(m.draftHistory.get(first.draft.id),first.draft);
+ assert.deepEqual(await b.updateDraft({...input,commandId:second.draft.id}),second);
+ const nextDocument=structuredClone(second.draft.document);nextDocument.project.memo.freeNote='third draft';
+ const third=await b.updateDraft({projectId,ownerId,commandId:ids[10],expectedDraft:second.draft,document:nextDocument});
+ assert.deepEqual(await b.updateDraft({...input,commandId:second.draft.id}),second);assert.deepEqual(await b.beginDraft({...begin,client:offline}),first);assert.deepEqual(await b.readDraft(projectId),third,'historical retry does not roll back edited draft');
+ await assert.rejects(b.updateDraft({...input,commandId:second.draft.id,document:nextDocument}),/CLOUD_DRAFT_REPLAY/);
+ await assert.rejects(b.updateDraft({...input,commandId:ids[11]}),/CLOUD_DRAFT_STALE/);
+ await assert.rejects(b.updateDraft({projectId,ownerId:ids[7],commandId:ids[11],expectedDraft:third.draft,document:nextDocument}),/CLOUD_DRAFT_BUSY/);
+ const badManifest=structuredClone(nextDocument);badManifest.originalManifest.requestId=ids[15];
+ await assert.rejects(b.updateDraft({projectId,ownerId,commandId:ids[11],expectedDraft:third.draft,document:badManifest}),/CLOUD_DRAFT_BASE/);
+ const badScience=structuredClone(nextDocument);badScience.project.sections[0].meta.alignment={bySource:{x:{T_he_to_msi:[1,0,0,1,0,0]}}};
+ await assert.rejects(b.updateDraft({projectId,ownerId,commandId:ids[11],expectedDraft:third.draft,document:badScience}),/CLOUD_SCIENCE_ALIGNMENT_INVALID/);
+ const badRefs=structuredClone(nextDocument);delete badRefs.project.sections[0].images.HE;
+ await assert.rejects(b.updateDraft({projectId,ownerId,commandId:ids[11],expectedDraft:third.draft,document:badRefs}),/CLOUD_DOCUMENT_REFERENCE/);
+ const unsafe=structuredClone(nextDocument);unsafe.project.masterPassword='synthetic-secret';await assert.rejects(b.updateDraft({projectId,ownerId,commandId:ids[11],expectedDraft:third.draft,document:unsafe}),/CLOUD_DOCUMENT_/);
+ assert.equal(m.draftHistory.size,3);assert.deepEqual(await b.readDraft(projectId),third);
+ // Frozen input prevents an intervening caller mutation from changing payload.
+ const mutableDoc=structuredClone(nextDocument),mutableExpected=structuredClone(third.draft);
+ const nextPromise=b.updateDraft({projectId,ownerId,commandId:ids[11],expectedDraft:mutableExpected,document:mutableDoc});mutableDoc.project.memo.freeNote='caller mutated';mutableExpected.generation=100;
+ const fourth=await nextPromise;assert.equal(fourth.draft.generation,4);assert.equal(fourth.project.memo.freeNote,'third draft');
+ m.failNextCommit=true;await assert.rejects(b.updateDraft({projectId,ownerId,commandId:ids[12],expectedDraft:fourth.draft,document:nextDocument}),/quota/);assert.equal(m.draftHistory.size,4);assert.deepEqual(await b.readDraft(projectId),fourth);
+ const abort=new AbortController();m.afterCommit=()=>abort.abort();const lost={projectId,ownerId,commandId:ids[12],expectedDraft:fourth.draft,document:nextDocument};
+ await assert.rejects(b.updateDraft({...lost,signal:abort.signal}),/CLOUD_BASE_CANCELLED/);m.afterCommit=null;
+ const fifth=await b.updateDraft(lost);assert.equal(fifth.draft.generation,5);assert.deepEqual(await b.readDraft(projectId),fifth);
+ const oldHead=structuredClone(m.draftHeads.get(projectId)),history=structuredClone([...m.draftHistory]);m.draftHeads.delete(projectId);
+ await assert.rejects(b.readDraft(projectId),/CLOUD_DRAFT_CORRUPT/);await assert.rejects(b.beginDraft({...begin,commandId:ids[13],client:offline}),/CLOUD_DRAFT_CORRUPT/);assert.deepEqual([...m.draftHistory],history);
+ m.draftHeads.set(projectId,first.draft);await assert.rejects(b.readDraft(projectId),/CLOUD_DRAFT_CORRUPT/);m.draftHeads.set(projectId,oldHead);
+ m.draftHistory.get(fifth.draft.id).document.project.memo.freeNote='corrupt history';await assert.rejects(b.readDraft(projectId),/CLOUD_DRAFT_CORRUPT/);m.draftHistory.set(fifth.draft.id,structuredClone(fifth.draft));
+ const originalBlob=m.rows.get(snapshotId).originals[0].blob;m.rows.get(snapshotId).originals[0].blob=new Blob([new Uint8Array(originalBlob.size)]);
+ await assert.rejects(b.readDraft(projectId),/CLOUD_ORIGINAL_MISMATCH/);m.rows.set(snapshotId,structuredClone(snapshot));
+ await assert.rejects(b.updateDraft({projectId,ownerId,commandId:ids[13],expectedDraft:{...fifth.draft,generation:Number.MAX_SAFE_INTEGER},document:nextDocument}),/CLOUD_DRAFT_INPUT/);
+ assert.deepEqual(await b.readDraft(projectId),fifth);assert.deepEqual(m.rows.get(snapshotId),snapshot);assert.deepEqual(m.heads.get(projectId),selected);
+ }
+ {
+ // Creation and base replacement share the same atomic boundary.
+ const m=memoryBase(),b=Base.create({indexedDB:m.indexedDB,dbName:'cloud-base-dev-draft-vs-selection',enableDevelopment:true,subtle:webcrypto.subtle}),f=await fixture(),remote={client:f.client,masterPassword:'fixture-password'};
+ const selectionId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',nextSelectionId='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',draftId='cccccccc-cccc-4ccc-8ccc-cccccccccccc',ownerId='dddddddd-dddd-4ddd-8ddd-dddddddddddd',commandId='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+ await b.capture({projectId,snapshotId,...remote});const old=(await b.select({projectId,snapshotId,selectionId,expectedSelection:null,...remote})).selection;
+ const race=await Promise.allSettled([b.beginDraft({projectId,draftId,ownerId,commandId,expectedSelection:old,...remote}),b.select({projectId,snapshotId,selectionId:nextSelectionId,expectedSelection:old,...remote})]);
+ assert.equal(race.filter(r=>r.status==='fulfilled').length,1);assert.match(race.find(r=>r.status==='rejected').reason.code,/CLOUD_DRAFT_(BUSY|STALE)/);
+ const draft=await b.readDraft(projectId),selection=await b.readSelection(projectId);
+ if(draft){assert.deepEqual(draft.draft.baseSelection,old);assert.deepEqual(selection.selection,old);}else assert.equal(selection.selection.id,nextSelectionId);
+ }
+ console.log('Cloud base store: PASS (atomic immutable snapshots, concurrent duplicate rejection, scientific/original revalidation, offline restart, quota rollback, separate revisions, cancellation, limits, corruption, credentials, draft generation CAS and immutable edit recovery)');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
