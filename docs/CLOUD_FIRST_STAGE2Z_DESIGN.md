@@ -1,6 +1,6 @@
 # Stage 2Z — 通常クラウド保存とキャッシュ更新の設計案
 
-本書はStage 2Yに続く通常保存の設計案である。以下の通常保存、最新cloudのcheckout、作業コピー、複数要求journalは未実装であり、通常UIも有効化しない。PR #295はDraftを維持し、mainへのマージ、本番SQL・Storage変更、既存研究データの移行を行わない。
+本書はStage 2Yに続く通常保存の設計案である。2Z-1の独立した最新cloud候補の読み取り・完全性検証を実装した。複数要求journal、候補の永続採用、作業コピー、通常保存は引き続き未実装であり、通常UIも有効化しない。実装済みという記載は、実Supabase検証や本番利用の完了を意味しない。PR #295はDraftを維持し、mainへのマージ、本番SQL・Storage変更、既存研究データの移行を行わない。
 
 ## 現行コードから確認できる前提
 
@@ -36,9 +36,9 @@
 
 ## 段階的な実装
 
-### 2Z-1：最新cloud候補の読み取り専用検証
+### 2Z-1：最新cloud候補の読み取り専用検証（実装済み）
 
-最初の安全な実装単位は、最新cloud文書と全原本から独立した候補を復元・検証する開発専用APIとする。初回履歴、journal、project DB、cache、draftへ書き込まず、通常UIも接続しない。
+`viewer/cloud-latest-candidate.js`の`CloudLatestCandidate.verifyLatestCloud`として、最新cloud文書と全原本から独立した候補を復元・検証する開発専用APIを実装した。詳細は[Stage 2Z-1](CLOUD_FIRST_STAGE2Z1.md)を参照する。初回履歴、journal、project DB、cache、draftへ書き込まず、通常UIも接続しない。元端末のauthorityやpending journalを必要としない独立coreであり、candidateの永続採用・編集・保存権限は与えない。
 
 - `getProject`でcloud identity、revision、文書とmanifestを取得・検査する。
 - 同じrevision用の`readSession`と`download`を用い、manifestのbyte countとSHA-256で全原本を照合する。
@@ -46,9 +46,9 @@
 - 完了前にcloudを再取得し、同じrevision・文書・manifestであることを確認する。途中更新、原本不一致、取消、offline、取得上限超過は成功にしない。
 - 結果は観測時点で検証した候補とrevisionであり、永続的な最新保証、local採用、編集権限、新しい保存要求の許可ではない。
 
-合成transportによる回帰テストから始める。実Supabase接続は隔離環境を確認した後に行う。この読み取り専用段階は、通常保存のUI仕様や新journal配置を未確定のままでも安全に進められる。
+合成transportによる回帰テストを追加する。実Supabase接続は隔離環境を確認した後に行う。既定の原本単体・合計上限は各256 MiBであり、最大メモリ消費の保証ではない。研究データ文書・原本は変更しないが、実環境のread session RPCは一時的なcapabilityをserverに記録する。実行結果は対象commitごとに確認する。
 
-### 2Z-2：複数要求journalの隔離試作
+### 2Z-2：複数要求journalの隔離試作（未実装）
 
 合成DBだけで動作する開発専用journalとその回帰テストを追加する。通常UI・remote送信へは接続しない。
 
@@ -60,7 +60,7 @@
 
 初回resolved rowを新形式へ無断で移動したり、空きrowに戻したりしない。要求IDとcloud/localのunique制約・履歴参照方式は、試作の結果を踏まえて確定する。
 
-### 2Z-3：検証済みcloud候補のbase管理
+### 2Z-3：検証済みcloud候補のbase管理（未実装）
 
 - 2Z-1の読み取り専用検証を、候補の永続化・採用プロトコルへ接続する。認証付きでcloud文書を取得し、schema、cloud ID、revision、manifestを検証する。
 - 全原本を検証可能な仮領域へ取得し、SHA-256とbyte countを確認する。科学的復元と再シリアライズも照合する。
@@ -68,14 +68,14 @@
 - snapshotに観測revisionとdigestを結び付ける。後の編集・保存時にはそのbaseの古さを再確認する。
 - 途中失敗した候補で現在の安全なコピーを置き換えない。大容量処理の制限は別途測定し、単純に上限を上げない。
 
-### 2Z-4：管理された作業コピーとdraft
+### 2Z-4：管理された作業コピーとdraft（未実装）
 
 - fencedな初回baselineを変更せず、検証済みcloud baseから明確に区別された作業領域を作る。
 - 編集世代、base revision、原本参照、draftの所有権を永続化し、別タブの同時編集を扱う。
 - 他端末の新revisionを検出しても、未保存draftを自動置換しない。競合を表示し、保存や再取得の選択を明示する。
 - オフラインでは保存を送信しない。既に検証したsnapshotの閲覧と、将来許可するdraft編集の範囲をUI接続前に定義する。再接続時に自動送信しない。
 
-### 2Z-5：通常保存のorchestration
+### 2Z-5：通常保存のorchestration（未実装）
 
 1. current authority、初回履歴、検証済みbase、draft世代、active claimの状態を確認する。
 2. 借用leaseで原本と科学的文書を固定・検証し、保存payloadを作成する。

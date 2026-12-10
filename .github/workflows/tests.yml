@@ -145,6 +145,8 @@ jobs:
         run: node tests/cloud_authority_browser_regression.cjs
       - name: Cloud pending resolution history across tabs and databases
         run: node tests/cloud_pending_resolution_browser_regression.cjs
+      - name: Latest cloud candidate integrity without cache writes
+        run: node tests/cloud_latest_candidate_browser_regression.cjs
       - name: Archive import ownership and crash recovery
         run: node tests/archive_browser_regression.cjs
       - name: Publish snapshots and local receipts in the real viewer
