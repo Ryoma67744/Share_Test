@@ -86,7 +86,7 @@ async function main(){
  const memory=memoryBase(),make=extra=>Base.create({indexedDB:memory.indexedDB,dbName:'cloud-base-dev-unit',enableDevelopment:true,subtle:webcrypto.subtle,...extra});
  assert.throws(()=>Base.create({indexedDB:memory.indexedDB,dbName:'cloud-base-dev-unit'}),/CLOUD_BASE_DISABLED/);
  for(const dbName of ['desi-projects','cloud-update-dev-unit','fixture-resolution-journal','cloud-base-dev-'])assert.throws(()=>make({dbName}),/CLOUD_BASE_INPUT/);
- const store=make();assert.deepEqual(Object.keys(store).sort(),['capture','read'],'no adoption, current pointer, edits, release or delete');
+ const store=make();assert.deepEqual(Object.keys(store).sort(),['capture','read','revalidate'],'no adoption, current pointer, edits, release or delete');
  let f=await fixture(),before=structuredClone(f.c.remote);
  const args={snapshotId,projectId,client:f.client,masterPassword:'fixture-password'};
  const concurrent=await Promise.allSettled([store.capture(args),make().capture(args)]);
@@ -140,6 +140,26 @@ async function main(){
  memory.rows.set(snapshotId,{...saved,unexpected:'not-reviewed'});await assert.rejects(store.read(snapshotId),/CLOUD_BASE_CORRUPT/);
  memory.rows.set(snapshotId,structuredClone(saved));
  assert.deepEqual(await make().read(snapshotId),reread);
+ // Revalidation must verify both local and current remote bytes without writes.
+ const fresh=await fixture(),revalidateArgs={snapshotId,client:fresh.client,masterPassword:'fixture-password'};
+ const writeCount=()=>memory.operations.filter(o=>o.mode==='readwrite').length;
+ const writesBefore=writeCount(),proof=await store.revalidate(revalidateArgs);
+ assert.equal(proof.state,'cloud-base-revalidated');assert.equal(proof.cacheState,'revalidation-required');assert.equal(proof.snapshotSha256,saved.snapshotSha256);
+ assert.equal(fresh.c.downloads.length,3);assert.equal(fresh.c.reads,2);assert.equal(writeCount(),writesBefore);assert.deepEqual(memory.rows.get(snapshotId),saved);
+ for(const mutate of [r=>{r.revision++;},r=>{r.document.project.memo.freeNote='changed';},r=>{r.updated_at='2026-12-11T00:00:00Z';}]){
+  const g=await fixture();mutate(g.c.remote);await assert.rejects(store.revalidate({...revalidateArgs,client:g.client}),/CLOUD_BASE_REMOTE_CHANGED/);assert.equal(g.c.downloads.length,0);
+ }
+ for(const boundary of ['final-remote','remote-bytes','offline','local-row','local-bytes']){
+  const g=await fixture();
+  if(boundary==='final-remote')g.c.getHook=n=>{const value=structuredClone(g.c.remote);if(n===2)value.revision++;return value;};
+  if(boundary==='remote-bytes')g.c.downloadHook=path=>new Blob([new Uint8Array(g.originals.get(path).size)]);
+  if(boundary==='offline')g.c.getHook=()=>{throw Error('synthetic offline');};
+  if(boundary==='local-row'||boundary==='local-bytes')g.c.getHook=n=>{if(n===2){const changed=structuredClone(saved);if(boundary==='local-row')changed.createdAt='2026-12-08T00:00:00Z';else changed.originals[0].blob=new Blob([new Uint8Array(changed.originals[0].blob.size)]);memory.rows.set(snapshotId,changed);}return structuredClone(g.c.remote);};
+  await assert.rejects(store.revalidate({...revalidateArgs,client:g.client}),/CLOUD_|synthetic offline/);memory.rows.set(snapshotId,structuredClone(saved));
+ }
+ const missing=await fixture();await assert.rejects(store.revalidate({...revalidateArgs,snapshotId:'99999999-9999-4999-8999-999999999999',client:missing.client}),/CLOUD_BASE_MISSING/);assert.equal(missing.c.reads,0);
+ await assert.rejects(store.revalidate({...revalidateArgs,signal:abort.signal}),/CLOUD_BASE_CANCELLED/);
+ assert.equal(writeCount(),writesBefore);assert.deepEqual(memory.rows.get(snapshotId),saved);
  console.log('Cloud base store: PASS (atomic immutable snapshots, concurrent duplicate rejection, scientific/original revalidation, offline restart, quota rollback, separate revisions, cancellation, limits, corruption, credentials)');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

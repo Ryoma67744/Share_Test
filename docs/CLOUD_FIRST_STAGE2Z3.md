@@ -61,3 +61,22 @@ cloud確認、snapshot DB、project DB、初回/更新journal DBは単一transac
 `tests/cloud_base_store_regression.cjs`と明示的なCI browser stepの`tests/cloud_base_store_browser_regression.cjs`を使用する。すべて合成文書・合成blob・合成transportと隔離DBで検証し、実Supabaseや既存研究データを使わない。テスト結果は対象HEADのCIで確認し、この文書だけで合格扱いしない。
 
 Local only、公開リンク、初回fence/authority、project/index/blob、既存journalの実装は変更しない。次はsnapshotからcurrent-baseを選択するCAS・世代管理、draftとの結び付け、更新保存後の検証済み採用証跡を設計・実装する。履歴解決・claim解除は必要な採用証跡とfresh検証がそろってから接続する。
+
+## Stage 2Z-3B — base選択前のfresh再照合gate
+
+`revalidate({snapshotId,client,masterPassword,signal})`を追加した。保存済みrowと原本をまずローカルで再検証し、同じcloud IDについて認証付き取得を行う。最初と最後のremote文書が保存済みの7フィールドと完全一致する場合に限り、Stage 2Z-1を通して全remote原本のSHA-256/byte countと科学的round-tripを照合する。新revision・同revision内の文書変更・更新時刻やasset順の変更は拒否する。最初のremote比較で不一致ならダウンロードしない。
+
+remote検証後に同じlocal rowを再読する。ID、記録時刻、snapshot digest、元文書の変化を拒否し、原本と科学的内容も再検証する。途中の別タブ直接改変や破損を成功扱いしない。snapshotは書き換えず、readwrite transactionを使用しない。失敗しても元snapshotを保持し、別revisionへ自動差し替えしない。
+
+成功結果は`state: cloud-base-revalidated`、snapshotId、projectId、observedRevision、snapshotSha256、`cacheState: revalidation-required`。これは二つの照合時点の証跡であり、最新状態をロックするものではない。認証情報・原本・復元projectは証跡に含めない。返り値の構造やdigestだけから後続の編集・保存権限を付与してはならない。
+
+### 次の永続CASへ接続する設計条件
+
+- current-baseの世代とsnapshot ID/digestを同じDB transactionで確認する。snapshotのimmutable rowは上書きしない。
+- current-base選択の記録をauthorityや編集許可と混同しない。初回のfenced baselineは固定したまま保持する。
+- 選択前のfresh gateをorchestrator内で実行し、その直後のCASは期待する旧世代・snapshot・未解決要求・draft世代に結び付ける。古いgate結果だけを引数に渡して成功させない。
+- cloudの最終確認とlocal CASは原子的ではないため、選択済みbaseにも観測revisionを明記する。保存時点で再照合とserver revision CASを必須とする。
+- 新storeやDB versionを導入する場合は旧clientの接続、blocked/versionchange、既存immutable snapshotの保持を実ブラウザで検証する。
+- project/journalとの複数DB間停止を扱うdurable採用証跡が揃うまで、更新要求の解決・claim解除へ接続しない。
+
+2Z-3Bではこのfresh gateまでを実装した。current-baseの永続CAS、draft管理、採用証跡は未実装。単体試験でremote変更・全remote原本破損・通信断・ローカルrow/原本の途中改変・取消・無書込みを検証し、既存browser suiteにも再照合と失敗時snapshot保持を追加した。実Supabase接続はしていない。

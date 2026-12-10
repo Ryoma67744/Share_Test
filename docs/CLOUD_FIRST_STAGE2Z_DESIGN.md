@@ -62,7 +62,7 @@
 
 ### 2Z-3：検証済みcloud候補のbase管理（immutable保存・再検証を部分実装）
 
-[Stage 2Z-3A](CLOUD_FIRST_STAGE2Z3.md)の`CloudBaseStore`で、隔離DBへのimmutable snapshot追加と再起動後の全原本・科学的再検証を実装した。current-base採用、draft/更新journalへの接続は未実装。戻り値は常にrevalidation-requiredとし、保存や排他解除の許可にはしない。
+[Stage 2Z-3A](CLOUD_FIRST_STAGE2Z3.md)の`CloudBaseStore`で、隔離DBへのimmutable snapshot追加と再起動後の全原本・科学的再検証を実装した。2Z-3Bで保存snapshotを現行cloud文書・全原本と照合する読み取り専用fresh gateを追加した。current-baseの永続CAS、draft/更新journalへの接続は未実装。戻り値は常にrevalidation-requiredとし、保存や排他解除の許可にはしない。
 
 - 2Z-1の読み取り専用検証を、候補の永続化・採用プロトコルへ接続する。認証付きでcloud文書を取得し、schema、cloud ID、revision、manifestを検証する。
 - 全原本を検証可能な仮領域へ取得し、SHA-256とbyte countを確認する。科学的復元と再シリアライズも照合する。

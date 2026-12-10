@@ -87,6 +87,18 @@ async function main(){
   assert.equal(await a.evaluate(()=>control.writes),0);assert.equal(await b.evaluate(()=>control.writes),0);
   await a.reload();await a.waitForFunction(()=>window.ready);
   assert.deepEqual(await a.evaluate(id=>describe(id),id),before,'no transport or credentials available after reload');
+  await a.evaluate(()=>setup());
+  const proof=await a.evaluate(snapshotId=>bases.revalidate({...args,snapshotId}),id);
+  assert.equal(proof.state,'cloud-base-revalidated');assert.equal(proof.cacheState,'revalidation-required');assert.equal(proof.observedRevision,2);
+  assert.deepEqual(await a.evaluate(id=>describe(id),id),before);
+  // A second tab observes a newer revision; the stored base is retained.
+  await b.evaluate(()=>{control.remote.revision=3;});
+  const advanced=await b.evaluate(async snapshotId=>{try{await bases.revalidate({...args,snapshotId});return 'unexpected';}catch(e){return e.code;}},id);
+  assert.equal(advanced,'CLOUD_BASE_REMOTE_CHANGED');assert.deepEqual(await b.evaluate(id=>describe(id),id),before);
+  await a.evaluate(()=>{control.mode='corrupt';});
+  const badRemote=await a.evaluate(async snapshotId=>{try{await bases.revalidate({...args,snapshotId});return 'unexpected';}catch(e){return e.code;}},id);
+  assert.equal(badRemote,'CLOUD_ORIGINAL_MISMATCH');assert.deepEqual(await a.evaluate(id=>describe(id),id),before);
+  await a.evaluate(()=>setup());
   // Caller changes a detached copy; immutable stored scientific data survives.
   await a.evaluate(async id=>{const r=await bases.read(id);r.project.memo.freeNote='caller edit';r.originals[0].blob=new Blob(['caller edit']);},id);
   assert.deepEqual(await a.evaluate(id=>describe(id),id),before);

@@ -103,7 +103,27 @@
    if(row&&row.id!==snapshotId)throw fail('CLOUD_BASE_CORRUPT');
    return row?verify(row,signal):null;
   }
-  return {capture,read};
+  // Read-only gate for future base-selection CAS. Neither this observation
+  // nor its digest grants authority, current-cache adoption or send permission.
+  async function revalidate({snapshotId,client,masterPassword,signal}={}){
+   if(!uuid(snapshotId)||!client||['getProject','readSession','download'].some(k=>typeof client[k]!=='function'))throw fail('CLOUD_BASE_INPUT');
+   const row=await operation('readonly',snapshotId,null,signal);active(signal);
+   if(!row)throw fail('CLOUD_BASE_MISSING');
+   if(row.id!==snapshotId)throw fail('CLOUD_BASE_CORRUPT');
+   await verify(row,signal);
+   const expected=canonical(row.snapshot);
+   const wrapped={getProject:async(...args)=>{
+    const value=selected(await client.getProject(...args));
+    if(canonical(value)!==expected)throw fail('CLOUD_BASE_REMOTE_CHANGED');
+    return value;
+   },readSession:(...args)=>client.readSession(...args),download:(...args)=>client.download(...args)};
+   await latest.verifyLatestCloud({enableDevelopment:true,client:wrapped,masterPassword,projectId:row.snapshot.id,candidateId:snapshotId,signal,subtle,maxBytes,maxTotalBytes});active(signal);
+   const after=await operation('readonly',snapshotId,null,signal);active(signal);
+   if(!after||after.id!==row.id||after.createdAt!==row.createdAt||after.snapshotSha256!==row.snapshotSha256||canonical(after.snapshot)!==expected)throw fail('CLOUD_BASE_LOCAL_CHANGED');
+   await verify(after,signal);
+   return {state:'cloud-base-revalidated',snapshotId,projectId:row.snapshot.id,observedRevision:row.snapshot.revision,snapshotSha256:row.snapshotSha256,cacheState:'revalidation-required'};
+  }
+  return {capture,read,revalidate};
  }
  return {create};
 });
