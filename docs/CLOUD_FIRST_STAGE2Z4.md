@@ -300,3 +300,8 @@ receiptは厳密なjournal CASで保持し、最後にbindingと初回baseline�
 取消、offline、原本破損、同revision内文書変更、照合途中更新、別DB変化でもpending/試行/receipt/active claim/予約/初回原本を保持し、再送や解除を行わない。受領の完全一致再保持は既存時刻を維持する。各DBとremoteの確認は非原子的であり、最後の観測後の更新を止めるlockでも永続的fresh権限でもない。初回baseline原本の再hash保証とは別である。
 
 単体試験に実Latestを用いた全原本検証、完全一致retry、入力固定、receipt必須/不存在、後続revision/同revision内変更、最終get変更、同サイズ原本破損、上限、通信断/取消、baseline変更と履歴保持を追加。Chromiumは実Base/project/journalと合成remoteで二タブ検証・後続revision拒否・reload再検証・初回原本/履歴保持を追加。通常UI、実Supabase、既存研究データへ未接続。実行結果は対象HEADのCIで区別する。次は検証結果を特定snapshotと結ぶ永続採用証跡と中断復旧を設計し、証跡確定まで履歴解決/claim/予約解除を行わない。
+
+
+### Stage 2Z-5E ブラウザfixture修正（1回目）
+
+CI 48541132228 attempt 1はUbuntu/Windowsの更新journalブラウザ試験で失敗した。原本文字列と初回project入力に同名のoriginal変数を用い、後者をBlobへ渡していた。実ChromiumでCLOUD_ORIGINAL_MISMATCHを再現し、原本fixtureの変数名と引渡しを分離した。成功結果の参照前にerror不在をassertし、同サイズの破損原本を渡した際の明示的な拒否試験も追加した。runtime検証の緩和、skip、timeout変更は行わない。ローカル代替Chromiumで対象試験を実行し、両OSの全体確認は修正HEADのCIで行う。

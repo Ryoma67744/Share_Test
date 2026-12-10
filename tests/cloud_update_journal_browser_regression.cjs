@@ -5,7 +5,7 @@ const {chromium}=require('playwright');
 const root=path.resolve(__dirname,'..');
 const scripts=['project-store-safety.js',...['project-archive.js','msi-ratio-model.js','cloud-migration-preview.js','cloud-integrity.js','cloud-document.js','cloud-scientific-restore.js','cloud-save-preflight.js','cloud-pending-journal.js','cloud-pending-recovery.js','cloud-authority.js','cloud-pending-resolution.js','cloud-latest-candidate.js','cloud-base-store.js','cloud-update-provenance.js','cloud-update-journal.js','cloud-update-binding.js'].map(n=>'viewer/'+n)];
 const sources=new Map(scripts.map(n=>['/'+n,fs.readFileSync(path.join(root,n),'utf8')]));
-const original='synthetic resolution original';
+const syntheticOriginal='synthetic resolution original';
 const harness=`<!doctype html><meta charset="utf-8"><title>Cloud resolution fixture</title>${scripts.map(n=>'<script src="/'+n+'"></script>').join('')}<script>
 const connection=ProjectStoreSafety.createDatabaseConnection({name:'fixture-resolution-projects',version:ProjectStoreSafety.VERSION,writerProtocol:ProjectStoreSafety.WRITER_PROTOCOL});
 const tx=async(names,mode)=>(await connection.open()).transaction(names,mode);
@@ -29,14 +29,14 @@ window.configure=input=>{
   recoverReceipt:async()=>{control.networkReads++;if(control.offline)throw Error('synthetic offline');return structuredClone(control.receipt);},
   getProject:async()=>{control.networkReads++;if(control.offline)throw Error('synthetic offline');return structuredClone(control.remote);},
   readSession:async()=>({revision:1}),
-  download:async()=>{control.downloads++;return new Blob(['${original}']);},
+  download:async()=>{control.downloads++;return new Blob(['${syntheticOriginal}']);},
   saveProject:()=>{throw Error('unexpected remote save');},upload:()=>{throw Error('unexpected remote upload');}
  }};
 };
 window.seed=async suffix=>{
  const projectId='11111111-1111-4111-8111-11111111111'+suffix,requestId='22222222-2222-4222-8222-22222222222'+suffix,localId='resolution-local-'+suffix;
  const blobId=localId+'-raw';
- await dev.putBlob({id:blobId,filename:'original.bin',blob:new Blob(['${original}'])});
+ await dev.putBlob({id:blobId,filename:'original.bin',blob:new Blob(['${syntheticOriginal}'])});
  const p=await dev.putProject({id:localId,displayName:'Synthetic resolution '+suffix,memo:{freeNote:'Retain scientific interpretation'},sections:[{id:'s',images:{HE:{blobId}},meta:{pixelSizeUm:25}}],rois:[]},{createOnly:true});
  const input=await CloudSavePreflight.withPrepared({storage:dev,localId,expectedStorageRevision:p.storageRevision,projectId,requestId},async ctx=>{
   const value={projectId,requestId,localId,expectedStorageRevision:p.storageRevision,expectedRevision:0,...ctx.snapshot};
@@ -67,7 +67,7 @@ window.prepareReserved=async({input,initialHistory,requestId})=>{
  const check=(pw,id)=>{if(pw!==masterPassword||id!==projectId)throw Error('wrong reserved fixture scope');};
  const client={getProject:async(pw,id)=>{check(pw,id);return structuredClone(remote);},
   readSession:async(pw,id,revision)=>{check(pw,id);if(revision!==1)throw Error('wrong reserved revision');return structuredClone(session);},
-  download:async(id,ticket,assetPath,options)=>{if(id!==projectId||ticket.revision!==1||!input.assetPaths.includes(assetPath)||options.expectedBytes!==new Blob(['${original}']).size)throw Error('wrong reserved original');return new Blob(['${original}']);},
+  download:async(id,ticket,assetPath,options)=>{if(id!==projectId||ticket.revision!==1||!input.assetPaths.includes(assetPath)||options.expectedBytes!==new Blob(['${syntheticOriginal}']).size)throw Error('wrong reserved original');return new Blob(['${syntheticOriginal}']);},
   saveProject:()=>{throw Error('unexpected reserved remote save');},upload:()=>{throw Error('unexpected reserved upload');}};
  window.lastReservedClient=client;window.lastReservedPassword=masterPassword;
  const dbName='cloud-base-dev-reserved-'+crypto.randomUUID();window.lastReservedBaseName=dbName;
@@ -319,16 +319,18 @@ async function main(){
   await a.reload();await a.waitForFunction(()=>window.ready);
   assert.deepEqual(await a.evaluate(id=>updates.read(id),sendProof.binding.requestId),sentResult.result.row);
   assert.deepEqual(await a.evaluate(x=>snapshot(x),sixth),sixthBefore);
-  const verifyResult=async(page,revision=2)=>page.evaluate(async({proof,dbName,receipt,original,revision})=>{
+  const verifyResult=async(page,revision=2,originalBytes=syntheticOriginal)=>page.evaluate(async({proof,dbName,receipt,original,revision})=>{
    const payload=proof.binding.reservation.payload,baseStore=CloudBaseStore.create({dbName,enableDevelopment:true});
    let downloads=0;
    const client={recoverReceipt:async()=>receipt,getProject:async()=>({protocol:1,id:payload.projectId,revision,display_name:payload.displayName,document:structuredClone(payload.document),asset_paths:structuredClone(payload.assetPaths),updated_at:receipt.updated_at}),
     readSession:async(pw,id,rev)=>({protocol:1,bucket:'cloud-originals-v1',project_id:id,revision:rev,token:'a'.repeat(64),expires_at:new Date(Date.now()+60000).toISOString()}),
     download:async()=>{downloads++;return new Blob([original]);},saveProject:()=>{throw Error('unexpected resend');}};
    try{return {result:await CloudUpdateBinding.verifyReservedResult({enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal:updates,client,masterPassword:'synthetic-result'}),downloads};}catch(e){return {error:e.code,downloads};}
-  },{proof:sendProof,dbName:sendBaseDb,receipt:sentResult.result.row.receiptEvidence.receipt,original,revision});
+  },{proof:sendProof,dbName:sendBaseDb,receipt:sentResult.result.row.receiptEvidence.receipt,original:originalBytes,revision});
   const verifiedResults=await Promise.all([a,b].map(page=>verifyResult(page)));
+  for(const value of verifiedResults)assert.equal(value.error,undefined,JSON.stringify(value));
   assert.deepEqual(verifiedResults[0],verifiedResults[1]);assert.equal(verifiedResults[0].result.state,'verified-reserved-update-result');assert.equal(verifiedResults[0].result.cacheState,'revalidation-required');assert.equal(verifiedResults[0].downloads,1);assert.deepEqual(verifiedResults[0].result.row,sentResult.result.row);
+  assert.deepEqual(await verifyResult(a,2,syntheticOriginal.toUpperCase()),{error:'CLOUD_ORIGINAL_MISMATCH',downloads:1});
   assert.deepEqual(await verifyResult(a,3),{error:'CLOUD_BINDING_RESULT_CHANGED',downloads:0});
   await a.reload();await a.waitForFunction(()=>window.ready);
   assert.deepEqual(await verifyResult(a),verifiedResults[0]);
