@@ -347,3 +347,31 @@ Base/project/initial journal/update journal/remoteは単一transactionではな�
 単体試験は厳密schema/digest、stale CAS、二重記録の完全一致retry、初回時刻保持、quota rollback、入力固定、commit後取消、応答消失、baseline変化、破損read拒否を検証する。実Chromiumは実project/base/initial/update DBと合成remoteを用い、snapshotのみ保存済み状態、二タブ競合、対応記録後の応答消失/取消/remote進行、reload、offline/同サイズ破損拒否、初回履歴・原本保持を検証する。次工程はこの歴史的対応と特定snapshotを基にした採用手順・採用証跡の設計実装である。採用完了と現在のfreshnessを分離し、必要な証跡が揃うまで解決/解除を行わない。
 
 本工程のローカル検証は全非browser回帰127/127、最終対象unit、`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/tmp/chromium`による実Chromium更新journal回帰、syntax/diffチェックが合格した。初回の新規browser試験でDOMExceptionの数値codeを名称として比較していたfixtureを修正し、QuotaExceededErrorの名称を明示比較した。runtimeの拒否条件・既存assert・timeoutは緩和していない。両OS/PostgreSQLと全明示browserの最終結果は新HEADのCIで確認する。
+
+## Stage 2Z-5G-A：採用元と採用先を分離した準備証跡
+
+親88e96016のCI 48575043688 attempt 1（Ubuntu/Windows/PostgreSQL、全明示Chromium、Windows packaging）の成功を確認後、`CloudUpdateBinding.prepareResultAdoption`を追加した。5F-Bの対応rowを採用済みと読み替えず、将来の採用transactionが照合すべき元状態と候補を一つのdetached proposalに固定する。
+
+このAPIは開発opt-inを要求し、期待provenanceをawait前にcloneする。初回authority/baselineを保持し、内部で`captureReservedResult`を毎回実行する。過去のproposalや観測結果を入力としてfresh検証を省略しない。同一requestのreceipt、全remote原本/science、実Base snapshot、現行bindingとjournal対応を再検証した後、次の固定形式を構成する。
+
+| proposalのフィールド | 内容 |
+|---|---|
+| protocol / kind | 1 / cloud-result-adoption-proposal-development |
+| origin | 初回localId・initialRequestId・frozenStorageRevision。draft世代に読み替えない。 |
+| source | selectionId・selectionGeneration・draftId・draftGeneration・ownerId。採用前の状態を指定する。 |
+| target | 5F-Bの厳密6フィールドsnapshot metadata。受領revisionの結果候補を指定する。 |
+| expectedJournal | 元要求/proof・試行・receipt・snapshot対応・各初回時刻を含む完全なpending row。 |
+
+全proposalを`cloud-result-adoption-proposal-v1`ドメインのSHA-256で束縛する。hash後にも現行binding/journal全rowと初回authority/baselineを再照合する。成功出力は`prepared-reserved-update-adoption / revalidation-required`、proposal、proposalSha256である。認証情報やセッションtokenを含めない。完全一致の再準備は元時刻を保持した同じproposalを返すが、毎回remote照合を要求する。
+
+proposalはメモリ内の歴史的な採用準備であり、採用完了や再利用可能な権限ではない。永続proposalを読み込むvalidator/採用APIはまだない。外部から渡されたproposalのdigestだけを信頼する経路を追加しない。5F-B内部でsnapshot/対応が保存され得るが、採用準備失敗でもそれらを削除しない。DB versionは変更しない。
+
+### 次の採用transactionの条件
+
+現行BaseのassertDraftStateはdraftと現在selectionを結び、assertReservationStateは予約と現在draftを結ぶ。従ってselectionだけを結果snapshotへ更新する実装は不正である。後続ではBase内で旧selection/draft/予約の完全一致CAS、結果snapshotのmetadata照合、immutable採用履歴の追加、旧作業状態の終了を単一transactionとして設計する。元draft履歴・予約payload・原本は削除せず、終了履歴とactive状態を分離する。更新journal側の解決はBase採用証跡の永続化とは別transactionになるため、採用済み・journal未解決の同一request復旧経路が必要である。
+
+採用時にも実snapshot原本/scienceとremoteを再検証する。remote更新とlocal commitは非原子的であり、後続revisionを古いreceipt結果としてcurrentにしない。採用履歴は過去の完了を示し、現在cacheのfreshnessや次の保存許可は別検証とする。今回、current selectionの変更、draft終了、履歴解決、claim/予約解除は実装しない。初回fence/baseline、Local only、公開リンク、通常UIを変更しない。
+
+合成単体試験は証跡の完全一致/domain digest、origin/source/targetの分離、入力固定、receipt不存在・後続revision拒否、hash中取消・baseline変化時の失敗と履歴保持を検証する。実Chromiumでは実DB・合成remoteで二タブの同一準備、reload後再準備、元原本/初回履歴/snapshotの保持を検証する。実Supabaseステージングは未検証、本番・研究データは未操作。
+
+本工程のローカル検証は全非browser127/127、最終対象unit、実Chromium更新journal回帰（/tmp/chromium）、syntax/diffチェックが合格した。両OS・PostgreSQL・全明示browserの結果は新HEADのCIで確認する。

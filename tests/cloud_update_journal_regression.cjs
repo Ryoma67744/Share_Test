@@ -495,6 +495,26 @@ async function main(){
  await assert.rejects(Binding.captureReservedResult({...captureArgs,baseStore:{...captureBase,captureExpected:async()=>({...snapshot,snapshotSha256:'0'.repeat(64)})}}),/RESULT_DIGEST/);
  await assert.rejects(Binding.captureReservedResult({...captureArgs,client:{...resultClient,getProject:async()=>({...savedRemote,revision:3})}}),/RESULT_CHANGED/);
  assert.deepEqual(await sender.j.read(linked.id),captured.row);assert.deepEqual(await f.journal.read(projectId),history);assert.deepEqual(proof,proofCopy);assert.equal(sender.counts().sends,1);
+ const proposalResult=await Binding.prepareResultAdoption(captureArgs);
+ assert.equal(proposalResult.state,'prepared-reserved-update-adoption');assert.equal(proposalResult.cacheState,'revalidation-required');
+ assert.deepEqual(proposalResult.proposal.expectedJournal,captured.row);assert.deepEqual(proposalResult.proposal.origin,proof.binding.origin);
+ assert.deepEqual(proposalResult.proposal.target,snapshot);assert.equal(proposalResult.proposal.source.draftGeneration,proof.binding.reservation.draft.generation);
+ assert.equal(proposalResult.proposal.source.selectionGeneration,proof.binding.reservation.draft.baseSelection.generation);
+ assert.equal(proposalResult.proposalSha256,await hash(proposalResult.proposal,'cloud-result-adoption-proposal-v1'));
+ assert.deepEqual(await Binding.prepareResultAdoption(captureArgs),proposalResult);
+ const proposalCaller=structuredClone(proof),preparing=Binding.prepareResultAdoption({...captureArgs,expectedProvenance:proposalCaller});proposalCaller.binding.origin.localId='changed';assert.deepEqual(await preparing,proposalResult);
+ await assert.rejects(Binding.prepareResultAdoption({...captureArgs,enableDevelopment:false}),/DISABLED/);
+ await assert.rejects(Binding.prepareResultAdoption({...captureArgs,client:{...resultClient,recoverReceipt:async()=>null}}),/RECEIPT_CHANGED/);
+ await assert.rejects(Binding.prepareResultAdoption({...captureArgs,client:{...resultClient,getProject:async()=>({...savedRemote,revision:3})}}),/RESULT_CHANGED/);
+ const proposalAbort=new AbortController();
+ const hashing={digest:async(algorithm,bytes)=>{
+  if(new TextDecoder().decode(bytes).startsWith('cloud-result-adoption-proposal-v1'))proposalAbort.abort();
+  return webcrypto.subtle.digest(algorithm,bytes);
+ }};
+ await assert.rejects(Binding.prepareResultAdoption({...captureArgs,subtle:hashing,signal:proposalAbort.signal}),/CANCELLED/);
+ const changedHashing={digest:async(algorithm,bytes)=>{if(new TextDecoder().decode(bytes).startsWith('cloud-result-adoption-proposal-v1'))current.baseline.storageRevision=6;return webcrypto.subtle.digest(algorithm,bytes);}};
+ await assert.rejects(Binding.prepareResultAdoption({...captureArgs,subtle:changedHashing}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;
+ assert.deepEqual(await sender.j.read(linked.id),captured.row);assert.deepEqual(await f.journal.read(projectId),history);
  console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

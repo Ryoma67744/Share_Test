@@ -215,5 +215,37 @@
   const final=await unchanged(recorded);
   return {state:'recorded-reserved-update-result-snapshot',cacheState:'revalidation-required',row:final};
  }
- return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult};
+ // Build a detached, digest-bound proposal from this invocation's verified
+ // durable result. It is historical preparation, never an adoption capability.
+ async function prepareResultAdoption(args={}){
+  if(args.enableDevelopment!==true)throw fail('CLOUD_BINDING_DISABLED');
+  if(typeof args.storage?.readCloudAuthority!=='function')throw fail('CLOUD_BINDING_INPUT');
+  const expected=provenance.validatePrepared(args.expectedProvenance),frozen={...args,expectedProvenance:expected};
+  const {signal,subtle=globalThis.crypto?.subtle}=frozen;
+  if(!subtle||typeof subtle.digest!=='function')throw fail('CLOUD_HASH_UNAVAILABLE');
+  const active=()=>{if(signal?.aborted)throw fail('CLOUD_BINDING_CANCELLED');};
+  const b=expected.binding;
+  const baseline=structuredClone(await frozen.storage.readCloudAuthority(b.origin.localId));active();
+  if(!baseline?.baseline||!same(baseline.authority,b.initialHistory.resolution.authority))throw fail('CLOUD_BINDING_AUTHORITY_CHANGED');
+  // Neither a caller's cached observation nor a prior proposal bypasses this.
+  const result=await captureReservedResult(frozen);active();
+  const row=structuredClone(result.row),draft=b.reservation.draft,selection=draft.baseSelection;
+  const proposal={protocol:1,kind:'cloud-result-adoption-proposal-development',
+   origin:structuredClone(b.origin),
+   source:{selectionId:selection.id,selectionGeneration:selection.generation,draftId:draft.draftId,draftGeneration:draft.generation,ownerId:draft.ownerId},
+   target:structuredClone(row.resultSnapshot.snapshot),expectedJournal:row};
+  function canonical(v){
+   if(v===null||typeof v==='string'||typeof v==='boolean'||(typeof v==='number'&&Number.isFinite(v)))return JSON.stringify(v);
+   if(Array.isArray(v))return '['+v.map(canonical).join(',')+']';
+   if(v&&typeof v==='object'&&(Object.getPrototypeOf(v)===Object.prototype||Object.getPrototypeOf(v)===null))return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}';
+   throw fail('CLOUD_BINDING_ADOPTION_INPUT');
+  }
+  const raw=await subtle.digest('SHA-256',new TextEncoder().encode('cloud-result-adoption-proposal-v1\n'+canonical(proposal)));active();
+  const proposalSha256=Array.from(new Uint8Array(raw),x=>x.toString(16).padStart(2,'0')).join('');
+  const after=await bindReserved(frozen);active();
+  if(!same(after.row,row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+  if(!same(baseline,await frozen.storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');
+  active();return {state:'prepared-reserved-update-adoption',cacheState:'revalidation-required',proposal,proposalSha256};
+ }
+ return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult,prepareResultAdoption};
 });

@@ -160,3 +160,9 @@ Base.captureExpectedはawait前固定した厳密7フィールドの期待snapsh
 `captureReservedResult`は現行binding・同一request受領再照会・5Eの全remote原本/science検証を内部実行し、receipt/予約payloadに固定したsnapshotをrequest IDで`captureExpected`へ保存する。更新journal v4の`recordResultSnapshot`は同じpending rowへの厳密対応追加CASであり、receipt/payloadから期待snapshot digestを再計算する。同一retryで初回時刻と証跡を保持し、Base保存のみ／対応記録済みの途中状態を区別して復旧する。記録後も実Base/remoteとbindingを再照合する。v1/v2/v3履歴を保持し、古い固定version接続を拒否する。
 
 対応証跡は歴史的参照であり、採用完了・current cache・fresh権限ではない。低レベルjournal APIは他DBの実在を保証しない。全DB/remoteは非原子的で、postcommit失敗でもsnapshot/対応/receipt/claim/予約を保持する。後続remote revisionを古い保存結果として取り込まない。初回authority/fence/baseline、通常UI、Local only、公開リンクは変更しない。次は特定snapshotと対応履歴に基づく採用手順・採用証跡を設計する。解決/解除はまだ行わない。
+
+### Stage 2Z-5G-A：採用準備と原子的遷移の境界
+
+`prepareResultAdoption`は内部5F-Bのfresh検証を経て、origin（初回identity）、source（旧selection/draft世代とowner）、target（結果snapshot）、expectedJournal全rowをdomain-separated digest付きproposalへ固定する。hash後もbinding/journal/baselineを再照合する。出力はdetachedなprepared-reserved-update-adoption/revalidation-requiredで、永続採用やfresh権限ではない。
+
+現行Baseはdraftと現在selection、予約と現在draftの一致を検査するため、selectionのみの更新は禁止する。次の採用実装は旧状態の完全一致CAS・結果snapshot照合・immutable採用履歴追加・作業状態終了をBase内の単一transactionにまとめ、履歴と原本を保持する必要がある。journal解決は別DBのため採用済み/journal未解決の復旧を設計する。今回DB version、selection、draft状態、claim/予約は変更しない。過去proposalの再利用で現在原本/remote確認を省略するAPIは持たない。

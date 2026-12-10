@@ -351,7 +351,7 @@ async function main(){
     if(mode==='cancel')controller.abort();
     return row;
    }};
-   try{return {result:await CloudUpdateBinding.captureReservedResult({enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal:wrapped,client,masterPassword:'synthetic-result',signal:controller.signal}),saves};}
+   try{return {result:await CloudUpdateBinding[mode==='prepare'?'prepareResultAdoption':'captureReservedResult']({enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal:wrapped,client,masterPassword:'synthetic-result',signal:controller.signal}),saves};}
    catch(e){return {error:typeof e.code==='string'?e.code:e.name,message:e.message,saves};}
    finally{IDBObjectStore.prototype.put=put;}
   },{proof:sendProof,dbName:sendBaseDb,receipt:sentResult.result.row.receiptEvidence.receipt,original:syntheticOriginal,mode});
@@ -383,6 +383,15 @@ async function main(){
   await a.reload();await a.waitForFunction(()=>window.ready);
   assert.deepEqual(await captureResult(a),linkedResult,'reload retries revalidate without replacing the association');
   assert.deepEqual(await storedResult(),baseOnly);
+  assert.deepEqual(await a.evaluate(x=>snapshot(x),sixth),sixthBefore);
+  const prepared=await Promise.all([a,b].map(page=>captureResult(page,'prepare')));
+  for(const value of prepared)assert.equal(value.error,undefined,JSON.stringify(value));
+  assert.deepEqual(prepared[0],prepared[1]);assert.equal(prepared[0].result.state,'prepared-reserved-update-adoption');
+  assert.equal(prepared[0].result.cacheState,'revalidation-required');assert.deepEqual(prepared[0].result.proposal.expectedJournal,linkedRow);
+  assert.deepEqual(prepared[0].result.proposal.origin,sendProof.binding.origin);
+  assert.deepEqual(prepared[0].result.proposal.target,linkedRow.resultSnapshot.snapshot);
+  await a.reload();await a.waitForFunction(()=>window.ready);
+  assert.deepEqual(await captureResult(a,'prepare'),prepared[0]);assert.deepEqual(await storedResult(),baseOnly);
   assert.deepEqual(await a.evaluate(x=>snapshot(x),sixth),sixthBefore);
   assert.deepEqual(errors,[]);
   console.log('Cloud update journal browser: PASS (legacy/reserved two-tab exclusion, exact retry, restart, lost response, quota rollback, one-way send attempts, v1/v2/v3 upgrade and immutable original history/bytes)');
