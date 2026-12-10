@@ -1,6 +1,6 @@
-# Stage 2Z-4A/B — 作業draft・編集履歴CASと保存要求の固定
+# Stage 2Z-4A–D — 作業draft・保存予約・履歴対応証跡
 
-Stage 2Z-4Aでは`viewer/cloud-base-store.js`に`beginDraft`、`updateDraft`、`readDraft`を追加した。Stage 2Z-4Bでは`reserveDraftSave`と`readSaveReservation`を追加し、作業draftの特定世代を保存要求ID・payloadへ固定する。検証済みsnapshot・選択履歴と同じ開発用DB内に作業文書を置き、科学的内容の編集、世代CAS、操作履歴による再取得を試作する。通常UI、既存project store、初回authority/fence、更新journal、cloud送信には接続しない。PR #295はDraftを維持する。
+Stage 2Z-4Aでは`viewer/cloud-base-store.js`に`beginDraft`、`updateDraft`、`readDraft`を追加した。Stage 2Z-4Bでは`reserveDraftSave`と`readSaveReservation`を追加し、作業draftの特定世代を保存要求ID・payloadへ固定する。検証済みsnapshot・選択履歴と同じ開発用DB内に作業文書を置き、科学的内容の編集、世代CAS、操作履歴による再取得を試作する。2Z-4Cで初回履歴と予約を結ぶ読み取り専用adapterを、2Z-4Dでその証跡の厳密な検証と更新journalへの低レベルclaimを追加する。通常UI、既存project storeの現行authority確認、cloud送信には接続しない。初回authority/fenceを変更しない。PR #295はDraftを維持する。
 
 この工程で編集できるのは、明示した`cloud-base-dev-*` DB内の作業draftだけである。初回authorityが固定したlocal baselineや研究データを編集可能に戻さない。選択履歴の存在だけでは新しいdraftを作れず、初回作成時に内部でfreshなcloud再照合を行う。作成済みdraftのローカル更新は保存予約前ならofflineでも可能だが、cloud保存権限やcloudの現在revisionとの一致を意味しない。保存予約後は新しい編集世代を拒否する。
 
@@ -114,7 +114,7 @@ Stage 2Z-4AのDB v3はv1/v2のsnapshot・selection storeを保持し、以下を
 
 追加試験の存在はCIや実Chromiumの合格を意味しない。実際の結果は対象HEADの実行結果で確認する。実Supabase・既存研究データは使用しない。
 
-保存予約は以下のStage 2Z-4Bで実装する。残工程は、初回authority・更新journalとdraftの対応、保存予約から実送信への接続、保存結果の検証済み採用証跡、複数DB間停止からの復旧、競合の利用者操作、owner移譲とdraft終了、通常cloud保存・受領復旧、UI接続である。必要な採用証跡とfresh検証がそろうまで更新要求の解決・claim解除を実装しない。本番反映・研究データ移行は独立したステージング検証と所定の承認の後に扱う。
+保存予約は以下のStage 2Z-4B、歴史的なidentity対応は2Z-4C/Dで実装する。残工程は、初回project/journalの現行状態確認、保存予約と更新journalを扱うorchestration、実送信への接続、保存結果の検証済み採用証跡、複数DB間停止からの復旧、競合の利用者操作、owner移譲とdraft終了、通常cloud保存・受領復旧、UI接続である。必要な採用証跡とfresh検証がそろうまで更新要求の解決・claim解除を実装しない。本番反映・研究データ移行は独立したステージング検証と所定の承認の後に扱う。
 
 
 ## Stage 2Z-4B：保存対象draftとrequest IDの永続予約
@@ -177,7 +177,7 @@ cloud最終確認とIDB transactionは原子的ではない。検証直後に他
 
 **既存`CloudUpdateJournal`への接続はこの工程で行わない。** そのinput.localIdは初回resolved履歴のlocalIdと一致する必要がある。一方、隔離draftIdとdraft.generationは初回local identity／storageRevisionとは異なる。shapeを満たすためにdraftIdや編集世代を旧フィールドへ代入しない。予約payloadの6フィールドdigestも、localId・expectedStorageRevisionを含む既存pending payload digestとは別物である。
 
-次工程では初回authority・origin local ID、予約draft、選択base、更新要求を明示的な証跡で関連付ける。base DB、更新journal DB、既存project DB、cloudを単一transactionにできない制約を前提とし、途中停止後にも同じ予約と要求へ接続できるprotocolを設計する。必要な採用証跡とfresh検証がそろうまで、更新履歴の解決やclaim解除、予約解除を追加しない。
+後続の2Z-4C/Dでは初回authority・origin local ID、予約draft、選択base、更新要求を明示的な履歴証跡で関連付ける。base DB、更新journal DB、既存project DB、cloudを単一transactionにできない制約を前提とし、途中停止後にも同じ予約と要求へ接続する。現行状態を確認するorchestratorは未実装であり、必要な採用証跡とfresh検証がそろうまで、更新履歴の解決やclaim解除、予約解除を追加しない。
 
 unit／実Chromium回帰に、予約競合、編集との競合、exact retry、応答消失・再起動、quota、取消、入力変更、原本・科学的内容の保持、破損拒否、v3→v4 upgradeを追加する。追加コードの存在と実行合格は区別し、CI結果は対象HEADで確認する。実Supabase・既存研究データ・通常UIの検証や有効化は行わない。
 
@@ -192,6 +192,44 @@ unit／実Chromium回帰に、予約競合、編集との競合、exact retry、
 
 これは**履歴上の対応の検証だけ**であり、8フィールドjournal入力を生成せず、claimを作らず、送信・採用・解除もしない。frozenStorageRevisionを現在の書込み可能local revisionと解釈しない。元project DBの現在authority/原本を読み直す処理と、初回journalの再読CASは未接続。渡された履歴は現在の権限の証明ではない。cloud通信なしでありfresh検証を意味しない。再読後の将来の変更も排除しない。
 
-次工程は、この証跡の厳密な永続形式と更新journalへの予約連携、初回project/journalの現行状態確認を実装すること。別DB間のcommit前後に停止した場合も同じrequestを保持し、予約だけ残った状態／journalまで作られた状態を区別して復旧する。必要な採用証跡がそろうまで解決・claim解除しない。
+この証跡の厳密な永続形式と低レベルの更新journal claimは次の2Z-4Dで追加する。初回project/journalの現行状態確認と複数DBのorchestrationは未実装である。別DB間のcommit前後に停止した場合も同じrequestを保持し、予約だけ残った状態／journalまで作られた状態を区別して復旧する。必要な採用証跡がそろうまで解決・claim解除しない。
 
 合成試験は実CloudBaseStoreの予約を使い、由来とdraft世代の分離、原本/science検証、履歴digest改ざん、cloud不一致、古いbase、取消、予約欠落・再読変化、入力clone、決定的retry、書込みと通信の不存在を確認する。unitと全CIの実行結果は対象HEADで区別する。
+
+## Stage 2Z-4D：厳密な履歴証跡と更新journalの永続claim
+
+Stage 2Z-4Cのprepared envelopeを、独立した更新journalへ保持する低レベルAPIを追加する。履歴上のidentity対応を永続化する工程であり、初回project DBの現在authority確認、初回journalの再読、cloudへの送信や結果採用を行うorchestratorではない。
+
+### metadata検証と原本検証の分離
+
+`CloudBaseStore.validateReservationRecord`は予約row・draft・baseSelection・6フィールドpayloadの厳密な構造と対応を検査するためのexportである。原本Blobを読み取らず、全原本SHA-256や科学的round-tripを実行しない。通常の`readSaveReservation`が行う原本・科学的検証を代替しない。
+
+`CloudUpdateProvenance.validatePrepared`はprepared envelopeとbindingを厳密に検査し、余分なフィールドやidentity不一致を拒否する。`verifyPrepared`はmetadataの構造検査に加え、以下をdomain-separated canonical JSONから再計算する。
+
+| digest | 対象 |
+|---|---|
+| 初回pending digest | 初回resolved履歴の元8フィールドinput。authorityのpayloadSha256と照合。 |
+| draft document digest | 予約された編集document全体。 |
+| draft row digest | baseSelection・owner・世代等を含む予約draft全row。 |
+| reservation payload digest | 純粋なcloud保存用6フィールドpayload。 |
+| binding digest | origin、workingCopy、初回履歴全体、予約全体を含むbinding。 |
+
+これらの検証は保存された証跡内部の整合性を扱う。`snapshotSha256`や`previous*Sha256`は包含するrow／bindingのdigestに固定された履歴参照であり、この証跡に含まれない過去snapshot・直前rowを取得して再計算するものではない。元snapshot Blobの実在、現在の原本bytes、科学的復元、現在のbase selection/draft head、初回project/journalの現在状態、cloud revisionの鮮度を証明しない。実CloudBaseStoreを使う`prepare`の原本検証を維持し、将来の送信許可前には現行状態と全原本・科学的内容を改めてfreshに検証する。同一originの任意writerが証跡を書き換えることへの認証機構ではない。
+
+### 予約形式のclaimと完全一致retry
+
+`CloudUpdateJournal.claimReserved({provenance, signal})`はprepared envelopeを複製・検証し、更新journal DB v2の既存`requests` storeに新形式のrowを記録する。詳細は[Stage 2Z-2文書](CLOUD_FIRST_STAGE2Z2.md)を参照する。rowは`kind: 'cloud-reserved-update-development'`、`state: 'pending'`、元request ID、初回createdAt、prepared envelope全体、activeProjectId/activeLocalIdを保持する。activeLocalIdは`binding.origin.localId`を使用し、draftIdやdraft.generationを旧inputのlocalId／expectedStorageRevisionへ変換しない。
+
+従来形式と予約形式を同じcatalogで検査し、同一cloud/local identityを別のactive requestが占有する場合は拒否する。履歴とclaimは同じrowへの一回のaddとして単一transactionで確定する。同じrequest ID・完全一致provenanceのretryは保存済みrowを返し、createdAtと既に保持されたreceiptEvidenceを変更しない。異なる証跡による同一request IDの再利用、staleなreceipt CASを拒否する。既存の8フィールド`claim`の振る舞いは維持する。
+
+`read`と`retainReceipt`は新形式にも対応する。receiptは予約payloadのcloud/request IDとexpectedRevision + 1を照合し、元rowとの完全一致CASで追加する。受領情報を保持してもpending・active claim・base側予約は解除しない。保存証跡を読み出せても、編集・送信・authority変更・最新cacheとしての採用は許可されない。
+
+DB v2へのupgradeは既存要求履歴を保持し、初回journalには触れない。固定v1 clientの再接続は拒否され、versionchange/blocked時はfail closedとする。base DBはv4のままであり、原本・選択・draft・予約の形式を移行しない。
+
+### 複数DB間の停止と残工程
+
+base DBの予約と更新journalのclaimは単一transactionにならない。予約を先に固定した状態でclaimするため、claim前に止まれば元予約だけが残り、claim後に応答を失えば両方が残る。後者は同じrequest IDのreadまたは完全一致retryで回復する。取消やquota失敗を理由にbase側予約を解放せず、別request IDに置換しない。journal内のcommit失敗だけがその新規rowとclaimを一緒にrollbackする。
+
+次工程は、元project DBの現行authority・初回journal・実base reservationの再読を管理するorchestrator、保存時fresh照合とserver revision CAS、検証済み保存結果の採用証跡、同じrequestによる中断復旧である。readbackは別DB間の変化を検出する一部であり、分散lockや全体の原子性を与えない。採用証跡とfresh検証がそろうまで履歴解決・claim解除・予約解除を追加しない。
+
+合成unit／実Chromium試験では、厳密な構造とdigest改変拒否、旧形式との排他、同じrequestの完全一致retryとreceipt保持、二タブ競合、再起動・応答消失・取消・quota、v1履歴を保持するv2 upgrade、既存原本・初回履歴の保持を検証対象とする。追加試験の実行結果は対象HEADのCIで確認し、実Supabase・本番・既存研究データの検証済みとは扱わない。

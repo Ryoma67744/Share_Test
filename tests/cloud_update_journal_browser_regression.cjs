@@ -3,7 +3,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),path=require('node:path'),{createHash}=require('node:crypto');
 const {chromium}=require('playwright');
 const root=path.resolve(__dirname,'..');
-const scripts=['project-store-safety.js',...['project-archive.js','msi-ratio-model.js','cloud-migration-preview.js','cloud-integrity.js','cloud-document.js','cloud-scientific-restore.js','cloud-save-preflight.js','cloud-pending-journal.js','cloud-pending-recovery.js','cloud-authority.js','cloud-pending-resolution.js','cloud-update-journal.js'].map(n=>'viewer/'+n)];
+const scripts=['project-store-safety.js',...['project-archive.js','msi-ratio-model.js','cloud-migration-preview.js','cloud-integrity.js','cloud-document.js','cloud-scientific-restore.js','cloud-save-preflight.js','cloud-pending-journal.js','cloud-pending-recovery.js','cloud-authority.js','cloud-pending-resolution.js','cloud-latest-candidate.js','cloud-base-store.js','cloud-update-provenance.js','cloud-update-journal.js'].map(n=>'viewer/'+n)];
 const sources=new Map(scripts.map(n=>['/'+n,fs.readFileSync(path.join(root,n),'utf8')]));
 const original='synthetic resolution original';
 const harness=`<!doctype html><meta charset="utf-8"><title>Cloud resolution fixture</title>${scripts.map(n=>'<script src="/'+n+'"></script>').join('')}<script>
@@ -59,6 +59,38 @@ window.snapshot=async input=>{
  return {project,index,raw:{id:raw.id,filename:raw.filename,bytes:bytes.byteLength,hash},pins:pins.filter(p=>p.projectId===input.localId),
   authorities:prefs.filter(p=>p.kind==='cloud-authority-development'&&p.localId===input.localId),journal:await journal.read(input.projectId),
   marker:await dev.readCloudAdoptionMarker(input.projectId),fence:await dev.readCloudWriteFence(input.localId)};
+};
+window.prepareReserved=async({input,initialHistory,requestId})=>{
+ const projectId=input.projectId,masterPassword='synthetic-reserved-secret';
+ const remote={protocol:1,id:projectId,revision:1,display_name:input.displayName,document:structuredClone(input.document),asset_paths:structuredClone(input.assetPaths),updated_at:initialHistory.resolution.authority.receipt.updated_at};
+ const session={protocol:1,bucket:'cloud-originals-v1',token:'a'.repeat(64),expires_at:new Date(Date.now()+600000).toISOString(),project_id:projectId,revision:1};
+ const check=(pw,id)=>{if(pw!==masterPassword||id!==projectId)throw Error('wrong reserved fixture scope');};
+ const client={getProject:async(pw,id)=>{check(pw,id);return structuredClone(remote);},
+  readSession:async(pw,id,revision)=>{check(pw,id);if(revision!==1)throw Error('wrong reserved revision');return structuredClone(session);},
+  download:async(id,ticket,assetPath,options)=>{if(id!==projectId||ticket.revision!==1||!input.assetPaths.includes(assetPath)||options.expectedBytes!==new Blob(['${original}']).size)throw Error('wrong reserved original');return new Blob(['${original}']);},
+  saveProject:()=>{throw Error('unexpected reserved remote save');},upload:()=>{throw Error('unexpected reserved upload');}};
+ const bases=CloudBaseStore.create({dbName:'cloud-base-dev-reserved-'+crypto.randomUUID(),enableDevelopment:true});
+ const common={projectId,client,masterPassword},snapshotId=crypto.randomUUID(),selectionId=crypto.randomUUID();
+ await bases.capture({...common,snapshotId});
+ const selected=await bases.select({...common,snapshotId,selectionId,expectedSelection:null});
+ const ownerId=crypto.randomUUID(),draftId=crypto.randomUUID(),commandId=crypto.randomUUID();
+ const begun=await bases.beginDraft({...common,ownerId,draftId,commandId,expectedSelection:selected.selection});
+ await bases.reserveDraftSave({...common,ownerId,requestId,expectedDraft:begun.draft});
+ return CloudUpdateProvenance.prepare({enableDevelopment:true,baseStore:bases,projectId,initialHistory});
+};
+window.journalUpgradeFixture=async({rows,provenance,blocked})=>{
+ const open=(name,version,onUpgrade)=>new Promise((resolve,reject)=>{const r=indexedDB.open(name,version);r.onupgradeneeded=()=>onUpgrade?.(r.result);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+ const name='cloud-update-dev-upgrade-'+(blocked?'blocked':'closed');
+ const old=await open(name,1,db=>db.createObjectStore('requests',{keyPath:'id'}));
+ await new Promise((resolve,reject)=>{const t=old.transaction('requests','readwrite');for(const row of rows)t.objectStore('requests').add(row);t.oncomplete=resolve;t.onabort=()=>reject(t.error);});
+ let changes=0;old.onversionchange=()=>{changes++;if(!blocked)old.close();};
+ const upgraded=CloudUpdateJournal.create({dbName:name,enableDevelopment:true});let blockedError=null;
+ if(blocked){try{await upgraded.read(rows[0].id);blockedError='unexpected';}catch(e){blockedError=e.code||e.message;}finally{old.close();}}
+ const retained=await Promise.all(rows.map(row=>upgraded.read(row.id)));
+ const reserved=await upgraded.claimReserved({provenance});
+ const db=await open(name,2),version=db.version,stores=[...db.objectStoreNames];db.close();
+ let oldError;try{const stale=await open(name,1);stale.close();oldError='unexpected';}catch(e){oldError=e.name;}
+ return {blockedError,changes,version,stores,oldError,retained,reserved};
 };
 window.updates=CloudUpdateJournal.create({dbName:'cloud-update-dev-browser',enableDevelopment:true});
 window.ready=true;
@@ -127,8 +159,73 @@ async function main(){
   assert.deepEqual(await a.evaluate(value=>updates.retainReceipt(value),{expectedRow:pending,receipt:receipt2}),afterLoss);
   assert.equal(afterLoss.state,'pending');assert.equal(afterLoss.activeProjectId,next.projectId);
   assert.deepEqual(await a.evaluate(x=>snapshot(x),second),secondBefore);
+  // Reserved requests use strict provenance from actual isolated base/draft APIs.
+  const third=await a.evaluate(()=>seed('3'));
+  const thirdHistory=await a.evaluate(async()=>{await CloudPendingResolution.resolveVerifiedPending(args);return journal.read(args.projectId);});
+  const thirdBefore=await a.evaluate(x=>snapshot(x),third);
+  const reservedIds=['88888888-8888-4888-8888-888888888888','99999999-9999-4999-8999-999999999999'];
+  const proofs=await Promise.all([a,b].map((page,i)=>page.evaluate(value=>prepareReserved(value),{input:third,initialHistory:thirdHistory,requestId:reservedIds[i]})));
+  const cancelled=await a.evaluate(async provenance=>{const controller=new AbortController();controller.abort();try{await updates.claimReserved({provenance,signal:controller.signal});return 'unexpected';}catch(e){return e.code;}},proofs[0]);
+  assert.equal(cancelled,'CLOUD_UPDATE_CANCELLED');
+  assert.equal(await a.evaluate(id=>updates.read(id),reservedIds[0]),null);
+  const quota=await a.evaluate(async provenance=>{
+   const add=IDBObjectStore.prototype.add;let attempts=0;
+   IDBObjectStore.prototype.add=function(...args){if(this.name==='requests'){attempts++;throw new DOMException('synthetic quota','QuotaExceededError');}return add.apply(this,args);};
+   try{await updates.claimReserved({provenance});return {error:'unexpected',attempts};}catch(e){return {error:e.name,attempts};}finally{IDBObjectStore.prototype.add=add;}
+  },proofs[0]);
+  assert.deepEqual(quota,{error:'QuotaExceededError',attempts:1});
+  assert.equal(await a.evaluate(id=>updates.read(id),reservedIds[0]),null,'aborted reservation does not leave an active claim');
+  const reservedRace=await Promise.all([a,b].map((page,i)=>page.evaluate(async provenance=>{try{return {row:await updates.claimReserved({provenance})};}catch(e){return {error:e.code};}},proofs[i])));
+  assert.equal(reservedRace.filter(x=>x.row).length,1);assert.equal(reservedRace.find(x=>x.error).error,'CLOUD_UPDATE_BUSY');
+  const reserved=reservedRace.find(x=>x.row).row,proof=proofs.find(p=>p.binding.requestId===reserved.id),otherProof=proofs.find(p=>p.binding.requestId!==reserved.id);
+  assert.equal(reserved.kind,'cloud-reserved-update-development');assert.equal(reserved.state,'pending');
+  assert.equal(reserved.activeLocalId,third.localId);assert.equal(reserved.activeProjectId,third.projectId);
+  assert.equal(reserved.provenance.cacheState,'revalidation-required');
+  assert.equal(Object.hasOwn(reserved,'input'),false,'draft generation is never synthesized as local storage revision');
+  const exactRetries=await Promise.all([a,b].map(page=>page.evaluate(provenance=>updates.claimReserved({provenance}),proof)));
+  for(const retry of exactRetries)assert.deepEqual(retry,reserved,'two-tab exact retries preserve the original timestamp');
+  const changedProof=await a.evaluate(value=>prepareReserved(value),{input:third,initialHistory:thirdHistory,requestId:reserved.id});
+  assert.notDeepEqual(changedProof,proof);
+  assert.equal(await a.evaluate(async provenance=>{try{await updates.claimReserved({provenance});return 'unexpected';}catch(e){return e.code;}},changedProof),'CLOUD_UPDATE_STALE');
+  const reservedReceipt={protocol:1,id:third.projectId,request_id:reserved.id,revision:2,updated_at:receipt.updated_at};
+  const reservedRetained=await Promise.all([a,b].map(page=>page.evaluate(value=>updates.retainReceipt(value),{expectedRow:reserved,receipt:reservedReceipt})));
+  assert.deepEqual(reservedRetained[0],reservedRetained[1]);
+  await a.reload();await a.waitForFunction(()=>window.ready);
+  assert.deepEqual(await a.evaluate(id=>updates.read(id),reserved.id),reservedRetained[0]);
+  assert.deepEqual(await a.evaluate(provenance=>updates.claimReserved({provenance}),proof),reservedRetained[0],'offline exact retry preserves retained receipt');
+  assert.equal(await a.evaluate(async provenance=>{try{await updates.claimReserved({provenance});return 'unexpected';}catch(e){return e.code;}},otherProof),'CLOUD_UPDATE_BUSY','receipt does not release reserved claim');
+  const legacyThird=structuredClone(third);legacyThird.expectedRevision=1;legacyThird.requestId=otherProof.binding.requestId;legacyThird.document.originalManifest.requestId=legacyThird.requestId;
+  assert.equal(await a.evaluate(async value=>{try{await updates.claim(value);return 'unexpected';}catch(e){return e.code;}},{input:legacyThird,initialHistory:thirdHistory}),'CLOUD_UPDATE_BUSY','reserved request blocks legacy claim');
+  const firstProof=await a.evaluate(value=>prepareReserved(value),{input:original,initialHistory:history,requestId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'});
+  assert.equal(await a.evaluate(async provenance=>{try{await updates.claimReserved({provenance});return 'unexpected';}catch(e){return e.code;}},firstProof),'CLOUD_UPDATE_BUSY','legacy request blocks reserved claim');
+  assert.deepEqual(await a.evaluate(x=>snapshot(x),third),thirdBefore,'new claim and receipt preserve original bytes, science, fence and initial resolved history');
+  assert.deepEqual(await a.evaluate(x=>snapshot(x),original),before);
+  assert.deepEqual(await a.evaluate(x=>snapshot(x),second),secondBefore);
+
+  // A successful transaction followed by response loss remains discoverable.
+  const fourth=await a.evaluate(()=>seed('4'));
+  const fourthHistory=await a.evaluate(async()=>{await CloudPendingResolution.resolveVerifiedPending(args);return journal.read(args.projectId);});
+  const fourthBefore=await a.evaluate(x=>snapshot(x),fourth);
+  const lostProof=await a.evaluate(value=>prepareReserved(value),{input:fourth,initialHistory:fourthHistory,requestId:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'});
+  const reservedLost=await a.evaluate(async provenance=>{try{await updates.claimReserved({provenance});throw Error('synthetic reserved response lost');}catch(e){return e.message;}},lostProof);
+  assert.equal(reservedLost,'synthetic reserved response lost');
+  await a.reload();await a.waitForFunction(()=>window.ready);
+  const recovered=await a.evaluate(id=>updates.read(id),lostProof.binding.requestId);
+  assert.deepEqual(recovered.provenance,lostProof);
+  assert.deepEqual(await b.evaluate(provenance=>updates.claimReserved({provenance}),lostProof),recovered);
+  assert.equal(recovered.activeLocalId,fourth.localId);assert.equal(recovered.state,'pending');
+  assert.deepEqual(await a.evaluate(x=>snapshot(x),fourth),fourthBefore);
+
+  for(const blocked of [false,true]){
+   const upgraded=await a.evaluate(value=>journalUpgradeFixture(value),{rows:[retained[0],afterLoss],provenance:proof,blocked});
+   assert.equal(upgraded.version,2);assert.deepEqual(upgraded.stores,['requests']);
+   assert.equal(upgraded.changes,1);assert.equal(upgraded.oldError,'VersionError');
+   assert.equal(upgraded.blockedError,blocked?'CLOUD_UPDATE_BLOCKED':null);
+   assert.deepEqual(upgraded.retained,[retained[0],afterLoss],'v1 upgrade retains all legacy rows and receipts');
+   assert.deepEqual(upgraded.reserved.provenance,proof);assert.equal(upgraded.reserved.state,'pending');
+  }
   assert.deepEqual(errors,[]);
-  console.log('Cloud update journal browser: PASS (two-tab exclusion, restart, lost response, immutable initial history and original bytes)');
+  console.log('Cloud update journal browser: PASS (legacy/reserved two-tab exclusion, exact retry, restart, lost response, quota rollback, v1 upgrade and immutable original history/bytes)');
  }finally{if(browser)await browser.close();await new Promise(r=>server.close(r));}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

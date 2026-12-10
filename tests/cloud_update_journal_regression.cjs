@@ -59,7 +59,7 @@ async function fixture(){
 }
 function memoryUpdate(){
  const rows=new Map(),operations=[];let tail=Promise.resolve();
- const control={rows,operations,failNextCommit:false};
+ const control={rows,operations,failNextCommit:false,afterCommit:null};
  const db={close(){},transaction(name,mode){
   assert.equal(name,'requests');let release,done=false,count=0,draft;
   const previous=tail;tail=new Promise(r=>{release=r;});
@@ -86,17 +86,40 @@ function memoryUpdate(){
       if(done||count)return;
       if(control.failNextCommit){control.failNextCommit=false;tx.error=Object.assign(Error('quota'),{name:'QuotaExceededError'});tx.abort();return;}
       done=true;if(mode==='readwrite'){rows.clear();for(const [k,v] of draft)rows.set(k,structuredClone(v));}
-      tx.oncomplete?.();release();
+      if(mode==='readwrite')control.afterCommit?.();tx.oncomplete?.();release();
      });
     }));return req;
    }
    return {get:id=>issue('get',id),getAll:()=>issue('getAll'),put:r=>issue('put',r),add:r=>issue('add',r)};
   }};return tx;
  }};
- control.indexedDB={open(name,version){assert.equal(version,1);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
+ control.indexedDB={open(name,version){assert.equal(version,2);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
  return control;
 }
 const Update=require('../viewer/cloud-update-journal.js');
+function canonical(v){
+ if(v===null||typeof v!=='object')return JSON.stringify(v);
+ if(Array.isArray(v))return '['+v.map(canonical).join(',')+']';
+ return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}';
+}
+async function hash(value,domain){return Buffer.from(await webcrypto.subtle.digest('SHA-256',new TextEncoder().encode(domain+'\n'+canonical(value)))).toString('hex');}
+async function rehashProof(proof){
+ const b=proof.binding,r=b.reservation,d=r.draft;
+ d.documentSha256=await hash(d.document,'cloud-working-document-v1');
+ r.draftSha256=await hash(d,'cloud-working-draft-v1');
+ r.payloadSha256=await hash(r.payload,'cloud-save-reservation-payload-v1');
+ proof.bindingSha256=await hash(b,'cloud-update-provenance-v1');return proof;
+}
+async function reservedProof(history,id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'){
+ const a=history.resolution.authority,projectId=history.projectId;
+ const selection={id:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',protocol:1,kind:'cloud-base-selection-development',projectId,generation:1,previousSelectionId:null,previousSelectionSha256:null,snapshotId:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',snapshotSha256:'1'.repeat(64),observedRevision:1,selectedAt:at,cacheState:'revalidation-required'};
+ const document=structuredClone(history.input.document);
+ const draft={id:'dddddddd-dddd-4ddd-8ddd-dddddddddddd',draftId:'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',ownerId:'ffffffff-ffff-4fff-8fff-ffffffffffff',projectId,protocol:1,kind:'cloud-working-draft-development',generation:1,previousCommandId:null,previousDraftSha256:null,baseSelection:selection,document,documentSha256:'0'.repeat(64),createdAt:at,updatedAt:at,cacheState:'revalidation-required'};
+ const payload={projectId,requestId:id,expectedRevision:1,displayName:document.project.displayName.trim(),document:structuredClone(document),assetPaths:document.originalManifest.assets.map(a=>a.path).sort()};payload.document.originalManifest.requestId=id;
+ const reservation={id,protocol:1,kind:'cloud-save-reservation-development',state:'reserved',createdAt:at,projectId,draftId:draft.draftId,draft,draftSha256:'0'.repeat(64),payload,payloadSha256:'0'.repeat(64),cacheState:'revalidation-required'};
+ const binding={protocol:1,kind:'cloud-update-provenance-development',projectId,requestId:id,origin:{localId:a.localId,initialRequestId:a.requestId,frozenStorageRevision:a.localStorageRevision},workingCopy:{draftId:draft.draftId,ownerId:draft.ownerId,commandId:draft.id,generation:draft.generation,selectionId:selection.id,snapshotId:selection.snapshotId,cloudRevision:1},initialHistory:structuredClone(history),reservation,cacheState:'revalidation-required'};
+ return rehashProof({state:'prepared-historical-update-provenance',cacheState:'revalidation-required',binding,bindingSha256:'0'.repeat(64)});
+}
 async function main(){
  const f=await fixture(),history=await f.journal.resolveVerifiedAuthority(f.args),memory=memoryUpdate();
  const make=()=>Update.create({indexedDB:memory.indexedDB,dbName:'cloud-update-dev-unit',enableDevelopment:true,subtle:webcrypto.subtle});
@@ -160,7 +183,91 @@ async function main(){
  assert.equal(different.filter(r=>r.status==='fulfilled').length,1);assert.equal(different.find(r=>r.status==='rejected').reason.code,'CLOUD_UPDATE_STALE');
  const malformed=structuredClone(retained);malformed.receiptEvidence.receipt.token='synthetic';memory.rows.set(saved.id,malformed);
  await assert.rejects(journal.read(saved.id),/CLOUD_UPDATE_RECEIPT/);
- assert.deepEqual(Object.keys(q).sort(),['claim','read','retainReceipt'],'no release or send API');
- console.log('Cloud update journal: PASS (atomic claims, duplicate denial, immutable history, restart reads, quota rollback, frozen inputs, corruption, opt-in)');
+ assert.deepEqual(Object.keys(q).sort(),['claim','claimReserved','read','retainReceipt'],'no release or send API');
+ // Reserved draft provenance is retained in a separate row variant; the
+ // initial local identity and frozen revision never become a draft generation.
+ const proof=await reservedProof(history),proofCopy=structuredClone(proof),boundMemory=memoryUpdate();
+ const bound=()=>Update.create({indexedDB:boundMemory.indexedDB,dbName:'cloud-update-dev-reserved',enableDevelopment:true,subtle:webcrypto.subtle});
+ const boundJournal=bound(),claimArgs={provenance:proof};
+ const together=await Promise.all([boundJournal.claimReserved(claimArgs),bound().claimReserved(claimArgs)]);
+ assert.deepEqual(together[0],together[1]);const boundRow=together[0];
+ assert.equal(boundRow.kind,'cloud-reserved-update-development');assert.equal(boundRow.state,'pending');assert.equal(boundRow.id,proof.binding.requestId);
+ assert.deepEqual(boundRow.provenance,proofCopy);assert.equal(boundRow.activeProjectId,projectId);assert.equal(boundRow.activeLocalId,'local');
+ assert.equal(boundRow.provenance.binding.origin.frozenStorageRevision,5);assert.equal(boundRow.provenance.binding.workingCopy.generation,1);
+ assert.ok(!Object.hasOwn(boundRow,'input'));assert.equal(boundMemory.rows.size,1);assert.deepEqual(await bound().read(boundRow.id),boundRow);
+ assert.deepEqual(await boundJournal.claimReserved(claimArgs),boundRow);assert.deepEqual(proof,proofCopy);
+ const changedProof=structuredClone(proof);changedProof.binding.reservation.createdAt='2026-12-10T00:00:00Z';await rehashProof(changedProof);
+ await assert.rejects(boundJournal.claimReserved({provenance:changedProof}),/CLOUD_UPDATE_STALE/);
+ const proofRaceMemory=memoryUpdate(),proofRace=()=>Update.create({indexedDB:proofRaceMemory.indexedDB,dbName:'cloud-update-dev-reserved-race',enableDevelopment:true,subtle:webcrypto.subtle});
+ const competing=await Promise.allSettled([proof,changedProof].map(provenance=>proofRace().claimReserved({provenance})));
+ assert.equal(competing.filter(r=>r.status==='fulfilled').length,1);assert.equal(competing.find(r=>r.status==='rejected').reason.code,'CLOUD_UPDATE_STALE');assert.equal(proofRaceMemory.rows.size,1);
+ assert.deepEqual(await proofRace().read(boundRow.id),competing.find(r=>r.status==='fulfilled').value);
+ const replacement=await reservedProof(history,'abababab-abab-4aba-8aba-abababababab');
+ await assert.rejects(boundJournal.claimReserved({provenance:replacement}),/CLOUD_UPDATE_BUSY/);
+ await assert.rejects(boundJournal.claim({input:next,initialHistory:history}),/CLOUD_UPDATE_BUSY/);
+ // Legacy and reserved rows exclude each other regardless of which came first.
+ const legacyMemory=memoryUpdate(),legacy=Update.create({indexedDB:legacyMemory.indexedDB,dbName:'cloud-update-dev-legacy-first',enableDevelopment:true,subtle:webcrypto.subtle});
+ await legacy.claim(args);await assert.rejects(legacy.claimReserved(claimArgs),/CLOUD_UPDATE_BUSY/);
+ const sameLegacyId=await reservedProof(history,input.requestId);await assert.rejects(legacy.claimReserved({provenance:sameLegacyId}),/CLOUD_UPDATE_STALE/);
+ // Origin-local exclusion also spans cloud IDs; project exclusion spans origins.
+ const aliasProof=await reservedProof(aliasHistory,'acacacac-acac-4aca-8aca-acacacacacac');
+ await assert.rejects(boundJournal.claimReserved({provenance:aliasProof}),/CLOUD_UPDATE_BUSY/);
+ const otherOrigin=await reservedProof(otherLocalHistory,'adadadad-adad-4ada-8ada-adadadadadad');
+ await assert.rejects(boundJournal.claimReserved({provenance:otherOrigin}),/CLOUD_UPDATE_BUSY/);
+ const rsReceipt={protocol:1,id:projectId,request_id:boundRow.id,revision:2,updated_at:at};
+ const receiptRows=await Promise.all([boundJournal.retainReceipt({expectedRow:boundRow,receipt:rsReceipt}),bound().retainReceipt({expectedRow:boundRow,receipt:rsReceipt})]);
+ assert.deepEqual(receiptRows[0],receiptRows[1]);const withReceipt=receiptRows[0];
+ const withoutReceipt=structuredClone(withReceipt);delete withoutReceipt.receiptEvidence;assert.deepEqual(withoutReceipt,boundRow);
+ assert.deepEqual(await bound().claimReserved(claimArgs),withReceipt,'retry never removes receipt evidence or changes first timestamps');
+ assert.deepEqual(await bound().read(boundRow.id),withReceipt);
+ await assert.rejects(boundJournal.retainReceipt({expectedRow:boundRow,receipt:{...rsReceipt,revision:3}}),/CLOUD_UPDATE_RECEIPT/);
+ await assert.rejects(boundJournal.retainReceipt({expectedRow:boundRow,receipt:{...rsReceipt,updated_at:'2026-12-11T00:00:00Z'}}),/CLOUD_UPDATE_STALE/);
+ const newMemory=memoryUpdate(),newJournal=Update.create({indexedDB:newMemory.indexedDB,dbName:'cloud-update-dev-reserved-abort',enableDevelopment:true,subtle:webcrypto.subtle});
+ newMemory.failNextCommit=true;await assert.rejects(newJournal.claimReserved(claimArgs),{name:'QuotaExceededError'});assert.equal(newMemory.rows.size,0);
+ const preAbort=new AbortController();preAbort.abort();await assert.rejects(newJournal.claimReserved({...claimArgs,signal:preAbort.signal}),/CLOUD_UPDATE_CANCELLED|CLOUD_UPDATE_PROVENANCE_CANCELLED/);assert.equal(newMemory.rows.size,0);
+ const mutableProof=structuredClone(proof),inflight=newJournal.claimReserved({provenance:mutableProof});mutableProof.binding.origin.localId='changed';mutableProof.binding.reservation.payload.document.project.displayName='changed';
+ const frozenRow=await inflight;assert.deepEqual(frozenRow.provenance,proofCopy);
+ const lostMemory=memoryUpdate(),lostJournal=Update.create({indexedDB:lostMemory.indexedDB,dbName:'cloud-update-dev-reserved-lost',enableDevelopment:true,subtle:webcrypto.subtle}),lostSignal=new AbortController();
+ lostMemory.afterCommit=()=>lostSignal.abort();await assert.rejects(lostJournal.claimReserved({...claimArgs,signal:lostSignal.signal}),/CLOUD_UPDATE_CANCELLED|CLOUD_UPDATE_PROVENANCE_CANCELLED/);
+ assert.equal(lostMemory.rows.size,1);lostMemory.afterCommit=null;const durable=structuredClone([...lostMemory.rows.values()][0]);assert.deepEqual(await lostJournal.claimReserved(claimArgs),durable);assert.deepEqual(await lostJournal.read(durable.id),durable);
+ const lostReceiptSignal=new AbortController();lostMemory.afterCommit=()=>lostReceiptSignal.abort();
+ await assert.rejects(lostJournal.retainReceipt({expectedRow:durable,receipt:rsReceipt,signal:lostReceiptSignal.signal}),/CLOUD_UPDATE_CANCELLED|CLOUD_UPDATE_PROVENANCE_CANCELLED/);
+ lostMemory.afterCommit=null;const durableReceipt=structuredClone([...lostMemory.rows.values()][0]);assert.deepEqual(durableReceipt.receiptEvidence.receipt,rsReceipt);
+ assert.deepEqual(await lostJournal.claimReserved(claimArgs),durableReceipt);assert.deepEqual(await lostJournal.retainReceipt({expectedRow:durable,receipt:rsReceipt}),durableReceipt);
+ // Strict nested schema and every named digest fail closed on write and read.
+ const mutations=[p=>{p.extra='secret';},p=>{p.binding.extra='secret';},p=>{p.binding.origin.extra='secret';},p=>{p.binding.origin.localId='wrong';},p=>{p.binding.origin.frozenStorageRevision++;},p=>{p.binding.workingCopy.generation++;},p=>{p.binding.reservation.extra='secret';},p=>{p.binding.reservation.draft.extra='secret';},p=>{p.binding.reservation.draft.baseSelection.extra='secret';},p=>{p.binding.reservation.payload.extra='secret';},p=>{p.binding.initialHistory.input.document.project.displayName='tampered';},p=>{p.bindingSha256='0'.repeat(64);},p=>{p.binding.reservation.draft.documentSha256='0'.repeat(64);},p=>{p.binding.reservation.draftSha256='0'.repeat(64);},p=>{p.binding.reservation.payloadSha256='0'.repeat(64);}];
+ for(const mutate of mutations){
+  const damagedProof=structuredClone(proof);mutate(damagedProof);
+  await assert.rejects(newJournal.claimReserved({provenance:damagedProof}),/CLOUD_/);
+  boundMemory.rows.set(boundRow.id,{...structuredClone(boundRow),provenance:damagedProof});await assert.rejects(boundJournal.read(boundRow.id),/CLOUD_/);
+ }
+ // Recompute every digest after adding unknown fields: schema rejection must
+ // not depend only on a stale outer hash, and no invalid claim may be stored.
+ const invalidMemory=memoryUpdate(),invalidJournal=Update.create({indexedDB:invalidMemory.indexedDB,dbName:'cloud-update-dev-reserved-invalid',enableDevelopment:true,subtle:webcrypto.subtle});
+ const strictMutations=[p=>{p.extra='secret';},p=>{p.binding.extra='secret';},p=>{p.binding.origin.extra='secret';},p=>{p.binding.workingCopy.extra='secret';},p=>{p.binding.reservation.extra='secret';},p=>{p.binding.reservation.draft.extra='secret';},p=>{p.binding.reservation.draft.baseSelection.extra='secret';},p=>{p.binding.reservation.payload.extra='secret';}];
+ for(const mutate of strictMutations){
+  const damaged=structuredClone(proof);mutate(damaged);await rehashProof(damaged);
+  await assert.rejects(invalidJournal.claimReserved({provenance:damaged}),/CLOUD_/);assert.equal(invalidMemory.rows.size,0);
+  boundMemory.rows.set(boundRow.id,{...structuredClone(boundRow),provenance:damaged});await assert.rejects(boundJournal.read(boundRow.id),/CLOUD_/);
+ }
+ // Inner domain separation is independently checked even when every enclosing
+ // digest correctly reflects the changed evidence.
+ const wrongDomains=[];
+ let wrong=structuredClone(proof);wrong.binding.reservation.draft.documentSha256=await hash(wrong.binding.reservation.draft.document,'cloud-working-draft-v1');wrong.binding.reservation.draftSha256=await hash(wrong.binding.reservation.draft,'cloud-working-draft-v1');wrong.bindingSha256=await hash(wrong.binding,'cloud-update-provenance-v1');wrongDomains.push(wrong);
+ wrong=structuredClone(proof);wrong.binding.reservation.draftSha256=await hash(wrong.binding.reservation.draft,'cloud-working-document-v1');wrong.bindingSha256=await hash(wrong.binding,'cloud-update-provenance-v1');wrongDomains.push(wrong);
+ wrong=structuredClone(proof);wrong.binding.reservation.payloadSha256=await hash(wrong.binding.reservation.payload,'cloud-update-provenance-v1');wrong.bindingSha256=await hash(wrong.binding,'cloud-update-provenance-v1');wrongDomains.push(wrong);
+ wrong=structuredClone(proof);wrong.bindingSha256=await hash(wrong.binding,'cloud-save-reservation-payload-v1');wrongDomains.push(wrong);
+ wrong=structuredClone(proof);wrong.binding.initialHistory.input.document.project.memo={freeNote:'altered initial history'};await rehashProof(wrong);wrongDomains.push(wrong);
+ for(const damaged of wrongDomains){
+  await assert.rejects(invalidJournal.claimReserved({provenance:damaged}),/CLOUD_UPDATE_PROVENANCE_DIGEST/);assert.equal(invalidMemory.rows.size,0);
+  boundMemory.rows.set(boundRow.id,{...structuredClone(boundRow),provenance:damaged});await assert.rejects(boundJournal.read(boundRow.id),/CLOUD_UPDATE_PROVENANCE_DIGEST/);
+ }
+ boundMemory.rows.set(boundRow.id,structuredClone(withReceipt));
+ for(const mutate of [r=>{r.activeLocalId='wrong';},r=>{r.activeProjectId=otherId;},r=>{r.input=input;},r=>{r.receiptEvidence.receipt.token='secret';}]){
+  const damagedRow=structuredClone(withReceipt);mutate(damagedRow);boundMemory.rows.set(boundRow.id,damagedRow);await assert.rejects(boundJournal.read(boundRow.id),/CLOUD_/);
+ }
+ boundMemory.rows.set(boundRow.id,structuredClone(withReceipt));assert.deepEqual(await boundJournal.read(boundRow.id),withReceipt);
+ assert.deepEqual(await f.journal.read(projectId),history);assert.deepEqual(proof,proofCopy);
+ console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

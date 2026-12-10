@@ -26,6 +26,34 @@
   if(!remote||typeof remote!=='object')throw fail('CLOUD_BASE_CORRUPT');
   return structuredClone(Object.fromEntries(snapshotKeys.map(k=>[k,remote[k]])));
  }
+  const selectionKeys=['id','protocol','kind','projectId','generation','previousSelectionId','previousSelectionSha256','snapshotId','snapshotSha256','observedRevision','selectedAt','cacheState'];
+  const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+  function validateSelection(row){
+   if(!exact(row,selectionKeys)||!uuid(row.id)||row.protocol!==1||row.kind!=='cloud-base-selection-development'||!uuid(row.projectId)||!positive(row.generation)||!uuid(row.snapshotId)||!hash(row.snapshotSha256)||!positive(row.observedRevision)||row.observedRevision===Number.MAX_SAFE_INTEGER||!stamp(row.selectedAt)||row.cacheState!=='revalidation-required')throw fail('CLOUD_BASE_SELECTION_CORRUPT');
+   if(row.generation===1?(row.previousSelectionId!==null||row.previousSelectionSha256!==null):(!uuid(row.previousSelectionId)||row.previousSelectionId===row.id||!hash(row.previousSelectionSha256)))throw fail('CLOUD_BASE_SELECTION_CORRUPT');
+  }
+  const draftKeys=['id','draftId','ownerId','projectId','protocol','kind','generation','previousCommandId','previousDraftSha256','baseSelection','document','documentSha256','createdAt','updatedAt','cacheState'];
+  function validateDraft(row){
+   if(!exact(row,draftKeys)||!uuid(row.id)||!uuid(row.draftId)||!uuid(row.ownerId)||!uuid(row.projectId)||row.protocol!==1||row.kind!=='cloud-working-draft-development'||!positive(row.generation)||!hash(row.documentSha256)||!stamp(row.createdAt)||!stamp(row.updatedAt)||row.cacheState!=='revalidation-required')throw fail('CLOUD_DRAFT_CORRUPT');
+   validateSelection(row.baseSelection);
+   if(row.baseSelection.projectId!==row.projectId)throw fail('CLOUD_DRAFT_CORRUPT');
+   if(row.generation===1?(row.previousCommandId!==null||row.previousDraftSha256!==null||row.createdAt!==row.updatedAt):(!uuid(row.previousCommandId)||row.previousCommandId===row.id||!hash(row.previousDraftSha256)))throw fail('CLOUD_DRAFT_CORRUPT');
+   doc.validateDocument({document:row.document,projectId:row.projectId,assetPaths:row.document?.originalManifest?.assets?.map(a=>a.path)});
+  }
+  const reservationKeys=['id','protocol','kind','state','createdAt','projectId','draftId','draft','draftSha256','payload','payloadSha256','cacheState'];
+  function savePayload(draft,requestId){
+   const document=structuredClone(draft.document);
+   document.originalManifest.requestId=requestId;
+   const displayName=document.project.displayName?.trim();
+   if(typeof displayName!=='string'||!displayName||displayName.length>300)throw fail('CLOUD_SAVE_RESERVATION_INPUT');
+   return {projectId:draft.projectId,requestId,expectedRevision:draft.baseSelection.observedRevision,displayName,document,assetPaths:document.originalManifest.assets.map(a=>a.path).sort()};
+  }
+  function validateReservation(row){
+   if(!exact(row,reservationKeys)||!uuid(row.id)||row.protocol!==1||row.kind!=='cloud-save-reservation-development'||row.state!=='reserved'||!stamp(row.createdAt)||!uuid(row.projectId)||!uuid(row.draftId)||!hash(row.draftSha256)||!hash(row.payloadSha256)||row.cacheState!=='revalidation-required')throw fail('CLOUD_SAVE_RESERVATION_CORRUPT');
+   validateDraft(row.draft);
+   if(row.draft.projectId!==row.projectId||row.draft.draftId!==row.draftId||row.id===row.draft.document.originalManifest.requestId||canonical(row.payload)!==canonical(savePayload(row.draft,row.id)))throw fail('CLOUD_SAVE_RESERVATION_CORRUPT');
+   doc.validateDocument({projectId:row.projectId,document:row.payload.document,assetPaths:row.payload.assetPaths});
+  }
  function create({indexedDB=globalThis.indexedDB,dbName,enableDevelopment=false,subtle=globalThis.crypto?.subtle,maxBytes=limit,maxTotalBytes=limit}={}){
   if(enableDevelopment!==true)throw fail('CLOUD_BASE_DISABLED');
   if(!indexedDB||typeof indexedDB.open!=='function'||typeof dbName!=='string'||!/^cloud-base-dev-[A-Za-z0-9_-]+$/.test(dbName)||!positive(maxBytes)||!positive(maxTotalBytes))throw fail('CLOUD_BASE_INPUT');
@@ -127,12 +155,6 @@
   async function revalidate(args){
    const row=await revalidateRow(args);
    return {state:'cloud-base-revalidated',snapshotId:row.id,projectId:row.snapshot.id,observedRevision:row.snapshot.revision,snapshotSha256:row.snapshotSha256,cacheState:'revalidation-required'};
-  }
-  const selectionKeys=['id','protocol','kind','projectId','generation','previousSelectionId','previousSelectionSha256','snapshotId','snapshotSha256','observedRevision','selectedAt','cacheState'];
-  const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
-  function validateSelection(row){
-   if(!exact(row,selectionKeys)||!uuid(row.id)||row.protocol!==1||row.kind!=='cloud-base-selection-development'||!uuid(row.projectId)||!positive(row.generation)||!uuid(row.snapshotId)||!hash(row.snapshotSha256)||!positive(row.observedRevision)||row.observedRevision===Number.MAX_SAFE_INTEGER||!stamp(row.selectedAt)||row.cacheState!=='revalidation-required')throw fail('CLOUD_BASE_SELECTION_CORRUPT');
-   if(row.generation===1?(row.previousSelectionId!==null||row.previousSelectionSha256!==null):(!uuid(row.previousSelectionId)||row.previousSelectionId===row.id||!hash(row.previousSelectionSha256)))throw fail('CLOUD_BASE_SELECTION_CORRUPT');
   }
   const selectionResult=selection=>({state:'recorded-cloud-base-selection',cacheState:'revalidation-required',selection:structuredClone(selection)});
   async function previousDigest(row,signal){
@@ -242,14 +264,6 @@
    validateBinding(after,recorded);await verify(after,signal);
    return selectionResult(recorded);
   }
-  const draftKeys=['id','draftId','ownerId','projectId','protocol','kind','generation','previousCommandId','previousDraftSha256','baseSelection','document','documentSha256','createdAt','updatedAt','cacheState'];
-  function validateDraft(row){
-   if(!exact(row,draftKeys)||!uuid(row.id)||!uuid(row.draftId)||!uuid(row.ownerId)||!uuid(row.projectId)||row.protocol!==1||row.kind!=='cloud-working-draft-development'||!positive(row.generation)||!hash(row.documentSha256)||!stamp(row.createdAt)||!stamp(row.updatedAt)||row.cacheState!=='revalidation-required')throw fail('CLOUD_DRAFT_CORRUPT');
-   validateSelection(row.baseSelection);
-   if(row.baseSelection.projectId!==row.projectId)throw fail('CLOUD_DRAFT_CORRUPT');
-   if(row.generation===1?(row.previousCommandId!==null||row.previousDraftSha256!==null||row.createdAt!==row.updatedAt):(!uuid(row.previousCommandId)||row.previousCommandId===row.id||!hash(row.previousDraftSha256)))throw fail('CLOUD_DRAFT_CORRUPT');
-   doc.validateDocument({document:row.document,projectId:row.projectId,assetPaths:row.document?.originalManifest?.assets?.map(a=>a.path)});
-  }
   function assertDraftState(value,projectId){
    const rows=value.draftRows.slice().sort((a,b)=>a.generation-b.generation);
    for(let i=0;i<rows.length;i++){
@@ -342,20 +356,6 @@
    await verifyDraft(entry,before.snapshot,signal);
    return checkedDraftCommit(request,entry,snapshotMetadata(before.snapshot),check);
   }
-  const reservationKeys=['id','protocol','kind','state','createdAt','projectId','draftId','draft','draftSha256','payload','payloadSha256','cacheState'];
-  function savePayload(draft,requestId){
-   const document=structuredClone(draft.document);
-   document.originalManifest.requestId=requestId;
-   const displayName=document.project.displayName?.trim();
-   if(typeof displayName!=='string'||!displayName||displayName.length>300)throw fail('CLOUD_SAVE_RESERVATION_INPUT');
-   return {projectId:draft.projectId,requestId,expectedRevision:draft.baseSelection.observedRevision,displayName,document,assetPaths:document.originalManifest.assets.map(a=>a.path).sort()};
-  }
-  function validateReservation(row){
-   if(!exact(row,reservationKeys)||!uuid(row.id)||row.protocol!==1||row.kind!=='cloud-save-reservation-development'||row.state!=='reserved'||!stamp(row.createdAt)||!uuid(row.projectId)||!uuid(row.draftId)||!hash(row.draftSha256)||!hash(row.payloadSha256)||row.cacheState!=='revalidation-required')throw fail('CLOUD_SAVE_RESERVATION_CORRUPT');
-   validateDraft(row.draft);
-   if(row.draft.projectId!==row.projectId||row.draft.draftId!==row.draftId||row.id===row.draft.document.originalManifest.requestId||canonical(row.payload)!==canonical(savePayload(row.draft,row.id)))throw fail('CLOUD_SAVE_RESERVATION_CORRUPT');
-   doc.validateDocument({projectId:row.projectId,document:row.payload.document,assetPaths:row.payload.assetPaths});
-  }
   function assertReservationState(value,projectId){
    if(value.reservation){
     validateReservation(value.reservation);
@@ -414,5 +414,7 @@
   }
   return {capture,read,revalidate,select,readSelection,beginDraft,readDraft,updateDraft,reserveDraftSave,readSaveReservation};
  }
- return {create};
+ // Structural metadata validation only; original bytes require an instance read.
+ function validateReservationRecord(value){const row=structuredClone(value);validateReservation(row);return row;}
+ return {create,validateReservationRecord};
 });

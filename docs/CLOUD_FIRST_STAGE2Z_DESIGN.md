@@ -1,6 +1,6 @@
 # Stage 2Z — 通常クラウド保存とキャッシュ更新の設計案
 
-本書はStage 2Yに続く通常保存の設計案である。2Z-1の独立した最新cloud候補の読み取り・完全性検証を実装した。複数要求journalはclaim/readと受領保持CASのみ部分実装。2Z-3でimmutable snapshotの隔離永続化・fresh再照合・履歴付きbase選択CASを、2Z-4Aで隔離draftと編集履歴CASを追加した。2Z-4Bでdraftの特定世代と保存要求ID・payloadを固定する永続予約を追加する。現在のcacheとしての採用、更新journalへのdraft接続、通常cloud送信は未実装であり、通常UIも有効化しない。実装済みという記載は、実Supabase検証や本番利用の完了を意味しない。PR #295はDraftを維持し、mainへのマージ、本番SQL・Storage変更、既存研究データの移行を行わない。
+本書はStage 2Yに続く通常保存の設計案である。2Z-1の独立した最新cloud候補の読み取り・完全性検証を実装した。複数要求journalはclaim/readと受領保持CASのみ部分実装。2Z-3でimmutable snapshotの隔離永続化・fresh再照合・履歴付きbase選択CASを、2Z-4Aで隔離draftと編集履歴CASを追加した。2Z-4Bでdraftの特定世代と保存要求ID・payloadを固定する永続予約、2Z-4C/Dで初回履歴と予約を結ぶ証跡と更新journalへの低レベルclaimを追加する。現在authorityの確認を含むorchestration、cacheとしての採用、通常cloud送信は未実装であり、通常UIも有効化しない。実装済みという記載は、実Supabase検証や本番利用の完了を意味しない。PR #295はDraftを維持し、mainへのマージ、本番SQL・Storage変更、既存研究データの移行を行わない。
 
 ## 現行コードから確認できる前提
 
@@ -28,10 +28,11 @@
 | 検証済みcloud snapshot | cloud UUID、revision、文書・manifestのdigest、検証した原本参照 | 他端末の更新により古くなる。検証したrevisionを明示する。 |
 | 作業コピー／draft | base revision、編集内容、原本参照、編集世代 | 正本ではなく未保存の作業である。古いbaseを隠さない。 |
 | 保存予約 | 特定draft世代・baseSelection・request ID・cloud用payload | base DB内でdraftと原子的に固定。更新journalのclaimや送信権限とは別。 |
+| 履歴対応証跡 | 初回履歴・origin local identity、予約全体・workingCopy identity、各digest | 初回保全baseline、draft世代、cloud revisionを区別。現在authorityやfresh原本の証明ではない。 |
 | 保存要求履歴 | request IDごとのimmutable payload、状態、receipt、検証・解決証跡 | 送信前に永続化。要求内容を後から変更しない。 |
 | active claim | cloud/local identityと進行中request ID | 同一端末の複数タブが同時に別要求を送らないよう、履歴作成と同じtransactionで排他する。 |
 
-専用の開発用journal DBでrequest IDをkeyとする履歴storeとactive claimを管理する案を第一候補とする。これにより初回journalの形式を保ち、低リスクな合成DB試験を始められる。一方、project DBとの間は別transactionになる。履歴とclaimの整合、初回履歴とauthorityの再確認、クラッシュ時の安全な再接続が必要であり、実装前にこの制約を検証する。
+専用の開発用journal DBでrequest IDをkeyとする履歴storeとactive claimを同じrowに管理する隔離試作を行う。2Z-4DのDB v2では従来8フィールド要求と予約証跡形式を同じcatalogで排他する。初回journalの形式と既存履歴を保持する一方、base/project DBとの間は別transactionになる。履歴とclaimの整合、初回履歴と現行authorityの再確認、クラッシュ時の安全な再接続を扱うorchestratorが必要である。
 
 同じDBへの追加による原子性との比較、将来のcache/draftの所有範囲、既存DB upgradeとの互換性を調べたうえで最終方式を確定する。本書だけを根拠に実データDBを移行しない。
 
@@ -51,11 +52,11 @@
 
 ### 2Z-2：複数要求journalの隔離試作（claim/readと受領保持を部分実装）
 
-[Stage 2Z-2A](CLOUD_FIRST_STAGE2Z2.md)で、合成DBを対象としたimmutable要求行とactive claimの原子的追加・読取を実装した。Stage 2Z-2Bで完全一致CASによる受領保持を追加した。受領だけではpendingもactive claimも解除しない。解決・claim解除は未実装。通常UI・remote送信へは接続しない。
+[Stage 2Z-2A](CLOUD_FIRST_STAGE2Z2.md)で、合成DBを対象としたimmutable要求行とactive claimの原子的追加・読取を実装した。Stage 2Z-2Bで完全一致CASによる受領保持を追加した。2Z-4Dで予約証跡全体を保持する`claimReserved`とその完全一致retryをDB v2へ追加し、従来形式と同じcloud/local/request排他を適用する。受領だけではpendingもactive claimも解除しない。解決・claim解除は未実装。通常UI・remote送信へは接続しない。
 
 - request IDごとのimmutable要求履歴と、同一cloud/localに一つだけのactive claimを同じtransactionで追加する。
 - 初回resolved履歴・authorityへの結び付きを明記し、渡された証跡だけでfresh verificationが済んだとは扱わない。
-- 同一request IDの別payloadを拒否する。元要求の完全一致復旧と、新規要求のclaimを異なるAPIにする。
+- 同一request IDの別payload／証跡を拒否する。従来`claim`は再claimを拒否し、予約形式`claimReserved`は完全一致時だけ最初の時刻とreceiptを保持した履歴を返す。どちらも送信許可にはしない。
 - 解決とclaim解放は、対応する受領・検証・採用証跡を要求する。履歴を削除せず、応答消失後の再読を可能にする。
 - quota abort、重複claim、stale CAS、二タブ、reload、途中停止、入力の非同期変更を検証する。
 
@@ -71,9 +72,9 @@
 - snapshotに観測revisionとdigestを結び付ける。後の編集・保存時にはそのbaseの古さを再確認する。
 - 途中失敗した候補で現在の安全なコピーを置き換えない。大容量処理の制限は別途測定し、単純に上限を上げない。
 
-### 2Z-4：管理された作業コピーと保存予約（2Z-4A/Bの隔離試作を実装）
+### 2Z-4：管理された作業コピー・保存予約・履歴対応証跡（2Z-4A–Dの隔離試作）
 
-[Stage 2Z-4A](CLOUD_FIRST_STAGE2Z4.md)でbase DB v3にdraftHeads/draftHistoryを追加した。新規beginDraftは内部fresh再照合と選択CASを要求し、作成済みdraftは固定base・owner・原本manifestのもとでoffline編集CASできる。編集documentの全科学的round-trip、immutable command履歴、exact retry、世代・headの整合性を確認する。draftが残る間は新しいbase選択を拒否し、既存snapshot・初回fenceを保持する。2Z-4Bでは現行DB v4へsaveReservationsを追加し、fresh照合後に特定draft全row・selectionのCASと保存予約addを同じtransactionで行う。予約中は新しい編集を拒否し、保存対象を固定する。同じrequestの完全一致retryはofflineで元履歴のみを返す。通常UIやcloud送信、更新journalへの接続・解決・claim解除には未接続。以下のうち利用者向け競合処理と実送信要求との連携は後続工程である。
+[Stage 2Z-4A](CLOUD_FIRST_STAGE2Z4.md)でbase DB v3にdraftHeads/draftHistoryを追加した。新規beginDraftは内部fresh再照合と選択CASを要求し、作成済みdraftは固定base・owner・原本manifestのもとでoffline編集CASできる。編集documentの全科学的round-trip、immutable command履歴、exact retry、世代・headの整合性を確認する。draftが残る間は新しいbase選択を拒否し、既存snapshot・初回fenceを保持する。2Z-4Bでは現行DB v4へsaveReservationsを追加し、fresh照合後に特定draft全row・selectionのCASと保存予約addを同じtransactionで行う。予約中は新しい編集を拒否し、保存対象を固定する。同じrequestの完全一致retryはofflineで元履歴のみを返す。2Z-4C/Dは初回履歴と予約の対応証跡を作り、更新journalへ低レベルclaimとして保持する。通常UI、cloud送信、現行authority確認を含むorchestration、解決・claim解除は未実装。以下のうち利用者向け競合処理と実送信要求との連携は後続工程である。
 
 - fencedな初回baselineを変更せず、検証済みcloud baseから明確に区別された作業領域を作る。
 - 編集世代、base revision、原本参照、draftの所有権を永続化し、別タブの同時編集を扱う。
@@ -82,7 +83,7 @@
 
 2Z-4Bの予約には純粋なcloud保存用6フィールドpayloadとその専用digest、draft全row/digestを保持する。document.originalManifest.requestIdだけを新IDへ変え、元の原本path・bytes・SHA-256・科学的内容を保持する。予約は送信許可や現在cacheの鮮度保証ではなく、常にrevalidation-requiredとする。削除・解放APIはない。remote最終確認後の競合は将来の保存時fresh照合とserver CASで扱う。
 
-更新journalのlocalIdは初回resolved履歴のorigin local IDに固定される。draftIdやdraft.generationをlocalId／expectedStorageRevisionへ便宜的に代入しない。次工程で初回authority、origin local ID、選択base、予約draft、更新要求の明示的な対応証跡を設計し、別DB間で途中停止しても元のrequestへ接続する。予約だけで既存journalを解決したり、claimを解除したりしない。
+更新journalのactiveLocalIdは初回resolved履歴のorigin local IDに固定される。2Z-4C/Dの証跡はoriginとworkingCopyを分け、draftIdやdraft.generationをlocalId／expectedStorageRevisionへ便宜的に代入しない。6フィールドpayloadのdigestと初回8フィールドpending digestも別に保持・検証する。予約を先に固定してjournalへclaimし、commit前後の停止でも同じrequestへ接続する。別DBの予約とclaimを一つのtransactionにするものではなく、予約はclaim後も保持する。現行authority・初回journal再読・現在の予約確認は次工程のorchestratorで扱う。予約や履歴証跡だけで既存journalを解決したり、claimを解除したりしない。
 
 ### 2Z-5：通常保存のorchestration（未実装）
 
@@ -109,7 +110,7 @@
 
 ## UI・実環境へ進む前の未確定事項
 
-- 更新journalとbase/draft履歴の連携、複数DB間の採用証跡と旧クライアント対策。base DB v4に選択・draft世代CASと保存予約を実装したが、更新journalとのidentity対応、実送信要求や既存authorityの権限管理には未接続。
+- 複数DB間のorchestration、採用証跡と旧クライアント対策。base DB v4の選択・draft世代CASと保存予約、更新journal v2の履歴対応証跡とclaimを実装するが、現行authority・初回journal再読、実送信要求や権限管理には未接続。
 - cloud最新snapshotとdraftの採用を結ぶ永続証跡、複数DB間での中断・復旧手順。
 - 認証権限のUI、競合時の利用者操作、offline時に許可する操作。
 - 大容量MSIの合計サイズ・メモリ・ブラウザ容量・転送再開・partial uploadの扱い。
@@ -117,6 +118,8 @@
 
 これらの実装・合成データ回帰・隔離環境検証を経る前に、通常保存を本番有効化しない。
 
-### Stage 2Z-4Cの追加境界
+### Stage 2Z-4C/Dの追加境界
 
-CloudUpdateProvenanceの読み取り専用adapterで、初回resolved履歴のdigest・identityと実CloudBaseStoreの検証済み予約を結び付ける。origin frozenStorageRevisionとdraft generationは別フィールドで保持する。返す証跡はhistoricalかつrevalidation-required。journal入力への変換・永続claim・初回project DBの現在状態確認・送信は後続工程であり、予約や履歴だけから許可しない。詳細はStage2Z4文書を参照。
+CloudUpdateProvenanceの読み取り専用adapterで、初回resolved履歴のdigest・identityと実CloudBaseStoreの検証済み予約を結び付ける。origin frozenStorageRevisionとdraft generationは別フィールドで保持する。返す証跡はhistoricalかつrevalidation-required。2Z-4Dは`validatePrepared`による厳密な構造検査と`verifyPrepared`による各digestの再計算、更新journalの`claimReserved`による永続保持を追加する。Baseのexport `validateReservationRecord`は構造検査だけであり、原本BlobのSHA-256や科学的復元の代替ではない。
+
+更新journalのread/claimは保存済みmetadataの整合性だけを検証する。snapshotSha256／previous*Sha256は包含するdigestに固定した履歴参照であり、証跡にない過去snapshot・直前rowの再検証ではない。現在の原本・科学的内容・remote baseのfresh再照合と、初回project DBの現行authority・初回journalの再読は後続orchestratorで行う。base DBとjournal DBの間で停止しても予約を解放せず、同じIDのread／完全一致retryで履歴を回復する。送信、採用、履歴解決、claim／予約解除は未実装。実行結果は対象HEADのCIで確認し、詳細はStage 2Z-4文書を参照する。

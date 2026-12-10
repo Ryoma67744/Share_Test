@@ -1,10 +1,10 @@
-# Stage 2Z-2A / 2Z-2B — 更新要求の履歴とactive claimの隔離試作
+# Stage 2Z-2A / 2Z-2B / 2Z-4D — 更新要求の履歴とactive claimの隔離試作
 
-`viewer/cloud-update-journal.js`は開発専用のclaim/readと、受領情報を保持する完全一致CASを実装する。通常保存、remote送信、cache採用、claim解除・履歴解決は未実装である。PR #295はDraftを維持し、本番や既存研究データへ適用しない。
+`viewer/cloud-update-journal.js`は開発専用のclaim/readと、受領情報を保持する完全一致CASを実装する。Stage 2Z-4Dで、予約draftと初回履歴を結ぶ証跡を保持する`claimReserved`を同じ要求catalogへ追加する。通常保存、remote送信、cache採用、claim解除・履歴解決は未実装である。PR #295はDraftを維持し、本番や既存研究データへ適用しない。
 
 ## APIと永続化
 
-`CloudUpdateJournal.create({indexedDB,dbName,enableDevelopment:true,subtle})`で作成する。dbNameは明示的な`cloud-update-dev-`接頭辞を要求し、既存project DB・初回pending DBを開かない。DB version 1の`requests` storeにrequest IDをkeyとする行を追加する。
+`CloudUpdateJournal.create({indexedDB,dbName,enableDevelopment:true,subtle})`で作成する。dbNameは明示的な`cloud-update-dev-`接頭辞を要求し、既存project DB・初回pending DBを開かない。`requests` storeにrequest IDをkeyとする行を追加する。Stage 2Z-2A/BはDB version 1、Stage 2Z-4Dの現行versionは2である。以下の`claim`は既存8フィールド入力形式の動作であり、新しい予約形式は末尾に記載する。
 
 `claim({input,initialHistory,signal})`はexpectedRevisionが1以上の要求と、Stage 2Y形式のresolved初回履歴を要求する。同じcloud/local identity、初回と異なるrequest ID、過去の観測revision以上であることを検査する。元payloadと初回履歴のdigestを検証し、非同期処理前に入力をコピーする。digestには既存のdomain-separated pendingDigestを使用する。原本・科学的文書を読み直すfresh verificationはこの低レベルAPIでは実施しない。
 
@@ -39,6 +39,47 @@ stateはpendingのまま、activeProjectId/activeLocalIdも保持する。新規
 
 このAPIは呼出し側から渡された受領情報の構造・identityとjournalのCASだけを検証する。認証済みRPCで実際に受領した事実、全remote原本、科学的復元、最新revision、base/cache採用を証明しない。将来のorchestratorが同一payloadによる受領復旧とfresh検証を行う必要がある。cloud/project/journal間は単一transactionではない。受領保持後の停止でも排他を維持し、別request IDへ置換しない。
 
-DB versionは1のまま、旧2Z-2Aコードは追加フィールドを拒否してfail-closedになる。通常UIに接続しない隔離試作であり、本番DBのupgradeではない。合成単体試験はstale CAS、同一／異なるreceipt、入力変更、取消、quota、再起動、排他保持を検証する。既存の実Chromium試験には二タブCAS、再読、応答消失、原本SHA-256と初回履歴の保持を追加する。
+Stage 2Z-2BではDB versionを1のままとし、旧2Z-2Aコードは追加フィールドを拒否してfail-closedになる。通常UIに接続しない隔離試作であり、本番DBのupgradeではない。合成単体試験はstale CAS、同一／異なるreceipt、入力変更、取消、quota、再起動、排他保持を検証する。既存の実Chromium試験には二タブCAS、再読、応答消失、原本SHA-256と初回履歴の保持を追加する。
 
 次は検証済みbase/cache採用証跡の設計・永続化と接続し、その証跡が揃うまで履歴の解決・排他解除を追加しない。
+
+## Stage 2Z-4D：予約済みdraftの履歴対応証跡を保持するclaim
+
+`claimReserved({provenance, signal})`は[Stage 2Z-4C/D](CLOUD_FIRST_STAGE2Z4.md)のprepared envelope全体を受け取る。最初のawait前に複製し、厳密な構造、初回payload・draft document・draft全row・予約payload・bindingの各digestを再検証する。新しいrowは以下の形式である。
+
+```js
+{
+  id: provenance.binding.requestId,
+  protocol: 1,
+  kind: 'cloud-reserved-update-development',
+  state: 'pending',
+  createdAt,
+  provenance,
+  activeProjectId: provenance.binding.projectId,
+  activeLocalId: provenance.binding.origin.localId
+  // retainReceipt後にreceiptEvidenceを追加
+}
+```
+
+`origin.localId`は初回authorityの保全対象local identityであり、`workingCopy.draftId`とは別である。8フィールドの`input`は生成せず、draft.generationをexpectedStorageRevisionへ代入しない。元の初回履歴、予約draft、選択base、6フィールドpayloadとその専用digestをenvelope内に保持する。
+
+既存形式と新形式は同じ`requests` storeを使う。単一readwrite transactionでcatalogを検査し、request ID・activeProjectId・activeLocalIdの競合を形式にかかわらず拒否する。履歴とactive claimは同じrowを一度だけ`add`するため、片方だけがcommitされることはない。同じIDと完全一致のprovenanceによるretryは保存済みrowを返し、最初のcreatedAtと既存receiptEvidenceを保持する。異なるprovenanceで同じIDを使う場合はstale、別のactive requestが同じcloud/local identityを占有する場合はbusyとして拒否する。既存`claim`の完全一致再claim拒否は変更しない。
+
+`read`と`retainReceipt`も両形式を扱う。予約形式のreceiptはbinding内のcloud/request IDと予約payload.expectedRevision + 1を照合し、従来と同じ全rowの完全一致CASで保持する。同一receiptのretryは初回記録時刻を維持し、stale rowや異なるreceiptは上書きしない。受領保持後もpendingとactive claimは残る。
+
+### DB upgrade・途中停止・検証境界
+
+DB v2へのupgradeは追加的なversion更新であり、既存`requests` store・rowを移動、消去、再利用しない。初回journalとbase DBのschemaは変更しない。versionchangeで接続を閉じ、blocked upgradeはfail closedとする。upgrade後に固定version 1で開く旧更新journal clientはVersionErrorとなる。v2 clientは既存形式も検証・読取できる。
+
+| 停止境界 | 保持・復旧 |
+|---|---|
+| 証跡検証失敗、claim前の取消、quota/transaction abort | 新規journal rowを作らず、別DBの保存予約は保持する。 |
+| journal commit前の停止 | 元の予約と同じrequest IDを保持し、再確認後に同じ証跡でclaimを試行する。 |
+| journal commit後の応答消失・取消 | journal rowとclaim、base側予約を保持し、同じIDのread／完全一致retryで再取得する。 |
+| 受領保持後の停止 | 元payload・証跡・receipt・両側の排他を保持し、別request IDへ置換しない。 |
+
+base DBと更新journal DBは別transactionであり、原子的に予約とclaimを作るAPIではない。予約を先に固定し、journalへの反映後も予約を解放しない。この順序を使う将来のorchestratorが、初回project DBの現行authority、初回journalの再読、現在の予約との一致、全原本・科学的内容・remote baseのfresh照合を管理する必要がある。今回の低レベルAPIはそれらを呼び出さず、送信・採用・履歴解決・claim解除・予約解除を行わない。
+
+保存証跡のdigest一致は、その時点の全原本が読めることや現在の科学的内容の検証を意味しない。snapshotSha256／previous*Sha256は包含するdigestに固定した履歴参照であり、含まれない過去snapshotや直前rowの再検証は行わない。実CloudBaseStoreとprepareによる原本検証は別途必要であり、過去の検証を現在の送信許可に使わない。同一originの任意writerへの認証境界でもない。
+
+合成unit／実Chromium回帰では、両形式間のcloud/local/request排他、完全一致retryとfirst timestamp、改変proof・stale CASの拒否、receipt保持、二タブ・reload・応答消失・quota、v1からv2への履歴保持と旧version拒否を検証対象とする。試験追加と実行合格は区別し、対象HEADのCIで結果を確認する。
