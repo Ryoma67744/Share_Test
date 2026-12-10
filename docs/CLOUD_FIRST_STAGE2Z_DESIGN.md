@@ -48,9 +48,9 @@
 
 合成transportによる回帰テストを追加する。実Supabase接続は隔離環境を確認した後に行う。既定の原本単体・合計上限は各256 MiBであり、最大メモリ消費の保証ではない。研究データ文書・原本は変更しないが、実環境のread session RPCは一時的なcapabilityをserverに記録する。実行結果は対象commitごとに確認する。
 
-### 2Z-2：複数要求journalの隔離試作（未実装）
+### 2Z-2：複数要求journalの隔離試作（claim/readを部分実装）
 
-合成DBだけで動作する開発専用journalとその回帰テストを追加する。通常UI・remote送信へは接続しない。
+[Stage 2Z-2A](CLOUD_FIRST_STAGE2Z2.md)で、合成DBを対象としたimmutable要求行とactive claimの原子的追加・読取を実装した。解決・claim解除は未実装。通常UI・remote送信へは接続しない。
 
 - request IDごとのimmutable要求履歴と、同一cloud/localに一つだけのactive claimを同じtransactionで追加する。
 - 初回resolved履歴・authorityへの結び付きを明記し、渡された証跡だけでfresh verificationが済んだとは扱わない。
