@@ -93,7 +93,7 @@ function memoryUpdate(){
    return {get:id=>issue('get',id),getAll:()=>issue('getAll'),put:r=>issue('put',r),add:r=>issue('add',r)};
   }};return tx;
  }};
- control.indexedDB={open(name,version){assert.equal(version,5);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
+ control.indexedDB={open(name,version){assert.equal(version,6);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
  return control;
 }
 const Update=require('../viewer/cloud-update-journal.js');
@@ -183,7 +183,7 @@ async function main(){
  assert.equal(different.filter(r=>r.status==='fulfilled').length,1);assert.equal(different.find(r=>r.status==='rejected').reason.code,'CLOUD_UPDATE_STALE');
  const malformed=structuredClone(retained);malformed.receiptEvidence.receipt.token='synthetic';memory.rows.set(saved.id,malformed);
  await assert.rejects(journal.read(saved.id),/CLOUD_UPDATE_RECEIPT/);
- assert.deepEqual(Object.keys(q).sort(),['claim','claimReserved','read','recordResultSnapshot','recordSendAttempt','resolveResultAdoption','retainReceipt'],'resolution retains claims and grants no release or network-send API; attempt recording grants no release or network-send API');
+ assert.deepEqual(Object.keys(q).sort(),['claim','claimReserved','read','recordClosureIntent','recordResultSnapshot','recordSendAttempt','resolveResultAdoption','retainReceipt'],'resolution retains claims and grants no release or network-send API; attempt recording grants no release or network-send API');
  // Reserved draft provenance is retained in a separate row variant; the
  // initial local identity and frozen revision never become a draft generation.
  const proof=await reservedProof(history),proofCopy=structuredClone(proof),boundMemory=memoryUpdate();
@@ -619,6 +619,41 @@ async function main(){
  await assert.rejects(Binding.verifyResolvedResultForClosure({...closureArgs,baseStore:{...closureBase,revalidate:async()=>{sender.m.rows.get(linked.id).resolution.resolvedAt='2026-12-11T00:00:00Z';return closureObservation;}}}),/JOURNAL_CHANGED/);sender.m.rows.set(linked.id,structuredClone(savedResolution));
  let reverted=false;const rollbackStorage={readCloudAuthority:async()=>{if(!reverted){reverted=true;sender.m.rows.set(linked.id,structuredClone(captured.row));}return structuredClone(current);}};
  await assert.rejects(Binding.verifyResolvedResultForClosure({...closureArgs,storage:rollbackStorage}),/RESOLUTION_REQUIRED/);assert.deepEqual(await sender.j.read(linked.id),captured.row);sender.m.rows.set(linked.id,structuredClone(savedResolution));
+
+ // Closure intent binds the full resolved history; it does not release claims.
+ function intentFixture(subtle=webcrypto.subtle){const m=memoryUpdate();m.rows.set(savedResolution.id,structuredClone(savedResolution));const j=Update.create({indexedDB:m.indexedDB,dbName:'cloud-update-dev-intent',enableDevelopment:true,subtle});return {m,j};}
+ const intentInput={expectedRow:savedResolution},intent= intentFixture();
+ const intentCaller=structuredClone(intentInput),intentPromise=intent.j.recordClosureIntent(intentCaller);intentCaller.expectedRow.resolution.resolvedAt='changed';
+ const marked=await intentPromise,unmarked=structuredClone(marked);delete unmarked.closureIntent;assert.deepEqual(unmarked,savedResolution);
+ assert.equal(marked.closureIntent.resolvedSha256,await hash(savedResolution,'cloud-update-resolved-history-v1'));
+ const unsignedIntent=structuredClone(marked.closureIntent);delete unsignedIntent.closureSha256;
+ assert.equal(marked.closureIntent.closureSha256,await hash(unsignedIntent,'cloud-update-closure-intent-v1'));
+ assert.deepEqual(await intent.j.recordClosureIntent(intentInput),marked);assert.deepEqual(await intent.j.claimReserved({provenance:proof}),marked);
+ assert.deepEqual(await intent.j.resolveResultAdoption(resolutionArgs),marked,'old pending projection remains identical after intent');
+ await assert.rejects(intent.j.claimReserved({provenance:other}),/BUSY/);
+ await assert.rejects(intent.j.recordClosureIntent({expectedRow:captured.row}),/CLOSURE_REQUIRED/);
+ await assert.rejects(intent.j.recordClosureIntent({expectedRow:marked}),/CLOSURE_REQUIRED/);
+ const simultaneous=intentFixture(),marks=await Promise.all([simultaneous.j.recordClosureIntent(intentInput),simultaneous.j.recordClosureIntent(intentInput)]);assert.deepEqual(marks[0],marks[1]);
+ const quotaIntent=intentFixture();quotaIntent.m.failNextCommit=true;await assert.rejects(quotaIntent.j.recordClosureIntent(intentInput),/quota/);assert.deepEqual(await quotaIntent.j.read(linked.id),savedResolution);
+ const staleIntent=intentFixture();await assert.rejects(staleIntent.j.recordClosureIntent({...intentInput,beforeCommit:async()=>{staleIntent.m.rows.get(linked.id).resolution.resolvedAt='2026-02-01T00:00:00Z';}}),/STALE/);
+ const cancelIntent=intentFixture(),cancelIntentSignal=new AbortController();cancelIntent.m.afterCommit=()=>cancelIntentSignal.abort();await assert.rejects(cancelIntent.j.recordClosureIntent({...intentInput,signal:cancelIntentSignal.signal}),/CANCELLED/);assert.ok((await cancelIntent.j.read(linked.id)).closureIntent);
+ for(const mutate of [r=>r.closureIntent.extra=true,r=>r.closureIntent.requestId=requestId,r=>r.closureIntent.adoptionSha256='f'.repeat(64),r=>r.closureIntent.resolvedSha256='f'.repeat(64),r=>r.closureIntent.closureSha256='f'.repeat(64),r=>r.resolution.resolvedAt='2026-02-01T00:00:00Z']){
+  const corrupt=structuredClone(marked);mutate(corrupt);intent.m.rows.set(linked.id,corrupt);await assert.rejects(intent.j.read(linked.id),/CLOSURE/);
+ }intent.m.rows.set(linked.id,structuredClone(marked));
+ const beforeIntent=intentFixture();
+ await assert.rejects(Binding.recordResolvedClosure({...closureArgs,updateJournal:beforeIntent.j,client:{...resultClient,recoverReceipt:async()=>null}}),/RECEIPT_CHANGED/);assert.deepEqual(await beforeIntent.j.read(linked.id),savedResolution);
+ const changedAtHash=intentFixture({digest:async(a,b)=>{if(new TextDecoder().decode(b).startsWith('cloud-update-closure-intent-v1'))current.baseline.storageRevision=6;return webcrypto.subtle.digest(a,b);}});
+ await assert.rejects(Binding.recordResolvedClosure({...closureArgs,updateJournal:changedAtHash.j}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;assert.deepEqual(await changedAtHash.j.read(linked.id),savedResolution);
+ const integrationIntent=intentFixture(),intentProof=structuredClone(proof);
+ const intentIntegration=Binding.recordResolvedClosure({...closureArgs,updateJournal:integrationIntent.j,expectedProvenance:intentProof});intentProof.binding.origin.localId='changed';
+ const intentDone=await intentIntegration;assert.equal(intentDone.state,'recorded-resolved-update-closure-intent');assert.equal(intentDone.alreadyRecorded,false);
+ const intentRecovered=await Binding.recordResolvedClosure({...closureArgs,updateJournal:integrationIntent.j,client:noNetwork});assert.equal(intentRecovered.state,'recovered-resolved-update-closure-intent');assert.equal(intentRecovered.alreadyRecorded,true);assert.deepEqual(intentRecovered.row,intentDone.row);
+ await assert.rejects(Binding.recordResolvedClosure({...closureArgs,updateJournal:integrationIntent.j,client:noNetwork,baseStore:{...closureBase,readResultAdoption:async()=>null}}),/ADOPTION_CHANGED/);
+ const intentLost=intentFixture();await assert.rejects(Binding.recordResolvedClosure({...closureArgs,updateJournal:{...intentLost.j,recordClosureIntent:async input=>{await intentLost.j.recordClosureIntent(input);throw Error('intent response lost');}}}),/response lost/);
+ assert.ok((await Binding.recordResolvedClosure({...closureArgs,updateJournal:intentLost.j,client:noNetwork})).row.closureIntent);
+ const postIntent=intentFixture();await assert.rejects(Binding.recordResolvedClosure({...closureArgs,updateJournal:{...postIntent.j,recordClosureIntent:async input=>{const row=await postIntent.j.recordClosureIntent(input);current.baseline.storageRevision=6;return row;}}}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;assert.ok((await postIntent.j.read(linked.id)).closureIntent);
+ const postCancelIntent=intentFixture(),postCancelSignal=new AbortController();await assert.rejects(Binding.recordResolvedClosure({...closureArgs,signal:postCancelSignal.signal,updateJournal:{...postCancelIntent.j,recordClosureIntent:async input=>{const row=await postCancelIntent.j.recordClosureIntent(input);postCancelSignal.abort();return row;}}}),/CANCELLED/);assert.ok((await postCancelIntent.j.read(linked.id)).closureIntent);
+ assert.deepEqual(await sender.j.read(linked.id),savedResolution);
 
  }
  console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');

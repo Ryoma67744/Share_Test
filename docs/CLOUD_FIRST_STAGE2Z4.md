@@ -461,3 +461,43 @@ remote・Base・project・初回journal・更新journalは非原子的。guard�
 receipt不在/不一致、後続remote revision、同revision内容変更、原本破損、通信断/取消、途中の各DB変化は拒否し、元resolved・採用・原本・claim・予約を保持する。別端末が進めた後続revisionを旧receiptの結果と混同しない。remote/各DBは非原子的で、最後の確認後にも変更され得る。初回baselineの原本再hashを保証するものではない。出力は永続fresh保証でも分散lockでもない。
 
 合成unitは入力固定、pending拒否、厳密receipt/metadata、取消・通信断・照合中baseline変化、履歴保持を検証。実Chromiumは実Base/project/journalと合成remoteで二タブ、後続revision・同サイズremote原本破損拒否、reload再検証、元原本/全履歴保持を検証する。次はこの検証を内部実行する終了orchestratorと、解除前後の永続証跡・複数DB中断復旧、次編集サイクルの世代管理。現時点で解除/次サイクルは未実装。ステージング未検証、通常UI未接続、本番未反映。
+
+## Stage 2Z-5H-B：終了準備証跡の永続化と同一要求の復旧
+
+親b641a504のCI48634309773 attempt1（Ubuntu/Windows/PostgreSQL、明示Chromium、Windows packaging）全成功後、更新journalをv6へ進め、`recordClosureIntent`と統合`Binding.recordResolvedClosure`を追加する。今回は終了準備を永続化する。claim/予約解除、次編集サイクルはまだ行わない。Base v5と初回authority/fence/baselineは変更しない。
+
+### 永続形式・完全一致CAS
+
+resolved reserved rowへ厳密な`closureIntent`を一度だけ追加する。元resolved全フィールド、元pending、試行、receipt、結果snapshot対応、採用/解決時刻、activeProjectId/activeLocalIdを保持する。
+
+| フィールド | 内容 |
+|---|---|
+| protocol / kind | 1 / cloud-update-closure-intent-development |
+| requestId / projectId / localId | 元requestとcloud/origin-local identity |
+| adoptionSha256 | resolution内の採用digestと完全一致 |
+| resolvedSha256 | closureIntentを除く元resolved全rowのcloud-update-resolved-history-v1 domain digest |
+| recordedAt | 初回記録時刻 |
+| cacheState | revalidation-required |
+| closureSha256 | このフィールドを除く証跡のcloud-update-closure-intent-v1 domain digest |
+
+`recordClosureIntent({expectedRow,signal,beforeCommit})`はawait前にexpectedRowをcloneし、元pendingからのproposal・採用・解決・snapshot対応を検証する。hash後の任意guardを経て、一つのrequests transaction内で元resolved全row exact CASと証跡追加を行う。同じ元resolvedによるretryは最初の証跡・時刻を返す。別rowはstale拒否する。すでに証跡付きのrowを新規expectedRowとして追加し直さない。readでも厳密schema/全digestを検証する。元pendingの復元ではresolutionとclosureIntentを除きstateだけを戻すため、採用proposalの元journalは変わらない。
+
+低レベルAPIは別DB実在・現在remote・authorityを認証しない。digestは同一origin任意writerへの認証境界ではなく、終了準備証跡単独は解除権限でも鮮度保証でもない。v1〜v5のrequests全履歴を保持してupgradeし、旧固定version再接続/blockedはfail-closedとする。
+
+### 統合経路と非原子的な中断
+
+`Binding.recordResolvedClosure`は外部の過去gate出力を受け取らない。期待proofをawait前固定し、すでにresolved・同じproofであることを要求する。初回は内部`verifyResolvedResultForClosure`により現行authority/baseline、初回履歴、実Base両snapshotの原本/science、採用selection/終了draft、同一requestの厳密receipt、現在remoteの採用結果を再検証する。journal側のhash完了後、CAS直前guardで歴史復旧を再実行し、実Baseと全journal/baselineを照合する。CAS後も歴史復旧と全row/baselineを再照合する。
+
+記録済みならネットワークなしの歴史復旧へ進む。実Base両原本/science、採用/selection/終了draft、現行authority、初回履歴、予約、全journal/baselineを再検証する。初回は`recorded-resolved-update-closure-intent`、復旧は`recovered-resolved-update-closure-intent`を返し、alreadyRecordedで区別する。両方ともrevalidation-requiredである。復旧は後続remoteを照会せず、旧receipt結果が現在も最新とは主張しない。
+
+| 中断状態 | 動作 |
+|---|---|
+| resolvedのみ、証跡なし | 内部fresh検証から同じrequestを継続。後続revision・原本破損・receipt不一致なら記録しない。 |
+| quota/取消/stale/guard不一致でcommit前停止 | 元resolvedと全原本/採用/claim/予約を保持。 |
+| 証跡commit後に応答消失/取消/別DB変化 | 証跡を未確定保持し成功を断定しない。retryは元証跡の歴史復旧。 |
+| 二タブ同じ元resolvedの低レベルCAS | 同じ初回証跡を返す。統合fresh検証中の他タブ更新は変更拒否となり得る。 |
+| 復旧時に原本/採用/selection/draftが不整合 | 成功を返さず、原本・全履歴・占有を保持。 |
+
+remote、Base、project、初回journal、更新journalは単一transactionにできない。最後のremote観測後の更新を防ぐlockはなく、commit後失敗は証跡取消ではない。今後の解除工程では、これを歴史的な開始証跡として使い、Base側の永続終了対応→journal claim終了の順序と各途中状態を設計する必要がある。過去証跡から現在cache/edit/send権限を作らず、元予約/旧draft/原本/全履歴を保持したままactive占有と履歴を分離する。現在のproject unique採用、旧draft head/予約は維持し新編集を拒否する。
+
+合成unitはschema/domain/元row保持、入力固定、stale、二タブCAS、quota、commit後取消、hash後baseline変化、記録後baseline変化、応答消失とnetwork-free復旧を検証。実Chromiumは実DBで後続revision/同サイズremote原本破損、quota、応答消失/reload/二タブ復旧、復旧時local原本破損、v1〜v5 upgrade・旧版/blocked拒否、v5 resolved履歴を使う二タブCAS、元原本/初回全履歴保持を検証する。実ステージング未検証、通常UI未接続、本番未反映を維持する。

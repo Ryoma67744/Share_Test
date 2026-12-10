@@ -34,13 +34,13 @@
  const isReserved=row=>row?.kind==='cloud-reserved-update-development';
  const remoteInput=row=>isReserved(row)?row.provenance.binding.reservation.payload:row.input;
  function pendingHistory(row){
-  const original=structuredClone(row);delete original.resolution;original.state='pending';return original;
+  const original=structuredClone(row);delete original.resolution;delete original.closureIntent;original.state='pending';return original;
  }
  function validRow(row){
   if(row?.state==='resolved'){
    if(!isReserved(row)||!Object.hasOwn(row,'resolution'))throw fail('CLOUD_UPDATE_CORRUPT');
    const original=pendingHistory(row);validRow(original);
-   resolutionValue(row.resolution,original);return row;
+   resolutionValue(row.resolution,original);if(Object.hasOwn(row,'closureIntent'))closureValue(row.closureIntent,row);return row;
   }
   const reserved=isReserved(row);
   const keys=['id','protocol','kind','state','createdAt','activeProjectId','activeLocalId',...(reserved?['provenance']:['input','initialHistory','payloadSha256']),...(Object.hasOwn(row||{},'receiptEvidence')?['receiptEvidence']:[]),...(Object.hasOwn(row||{},'sendAttempt')?['sendAttempt']:[]),...(Object.hasOwn(row||{},'resultSnapshot')?['resultSnapshot']:[])];
@@ -79,6 +79,11 @@
   const adoption=base.validateAdoptionRecord(value.adoption),target=row.resultSnapshot.snapshot;
   if(!same(adoption.reservation,row.provenance.binding.reservation)||adoption.id!==row.id||adoption.projectId!==row.activeProjectId||adoption.selection.snapshotId!==target.snapshotId||adoption.selection.snapshotSha256!==target.snapshotSha256||adoption.selection.observedRevision!==target.observedRevision)throw fail('CLOUD_UPDATE_RESOLUTION');
  }
+ function resolvedHistory(row){const value=structuredClone(row);delete value.closureIntent;return value;}
+ function closureValue(value,row){
+  const keys=['protocol','kind','requestId','projectId','localId','adoptionSha256','resolvedSha256','recordedAt','cacheState','closureSha256'];
+  if(row.state!=='resolved'||!isReserved(row)||!exact(value,keys)||value.protocol!==1||value.kind!=='cloud-update-closure-intent-development'||value.requestId!==row.id||value.projectId!==row.activeProjectId||value.localId!==row.activeLocalId||value.adoptionSha256!==row.resolution.adoption.adoptionSha256||value.cacheState!=='revalidation-required'||typeof value.recordedAt!=='string'||!Number.isFinite(Date.parse(value.recordedAt))||!['resolvedSha256','closureSha256'].every(k=>typeof value[k]==='string'&&/^[a-f0-9]{64}$/.test(value[k])))throw fail('CLOUD_UPDATE_CLOSURE');
+ }
  function canonical(v){
   if(v===null||typeof v==='string'||typeof v==='boolean'||(typeof v==='number'&&Number.isFinite(v)))return JSON.stringify(v);
   if(Array.isArray(v))return '['+v.map(canonical).join(',')+']';
@@ -101,6 +106,7 @@
    else if(await preflight.pendingDigest(row.input,{subtle,signal})!==row.payloadSha256||await preflight.pendingDigest(row.initialHistory.input,{subtle,signal})!==row.initialHistory.resolution.authority.payloadSha256)throw fail('CLOUD_UPDATE_DIGEST');
    if(row.resultSnapshot)await verifySnapshot(row.resultSnapshot.snapshot,row,signal);
    if(row.state==='resolved')await verifyResolution(row.resolution,pendingHistory(row),signal);
+   if(row.closureIntent)await verifyClosure(row.closureIntent,row,signal);
    active(signal);return row;
   }
   async function verifySnapshot(snapshot,row,signal){
@@ -126,8 +132,17 @@
    const unsigned=structuredClone(a);delete unsigned.adoptionSha256;
    if(await digest(proposal,'cloud-result-adoption-proposal-v1')!==a.proposalSha256||await digest(unsigned,'cloud-result-adoption-v1')!==a.adoptionSha256||await digest(s,'cloud-base-selection-v1')!==a.selection.previousSelectionSha256)throw fail('CLOUD_UPDATE_RESOLUTION_DIGEST');
   }
+  async function digest(value,domain,signal){
+   if(typeof subtle?.digest!=='function')throw fail('CLOUD_HASH_UNAVAILABLE');
+   const raw=await subtle.digest('SHA-256',new TextEncoder().encode(domain+'\n'+canonical(value)));active(signal);
+   return Array.from(new Uint8Array(raw),x=>x.toString(16).padStart(2,'0')).join('');
+  }
+  async function verifyClosure(value,row,signal){
+   closureValue(value,row);const unsigned=structuredClone(value);delete unsigned.closureSha256;
+   if(await digest(resolvedHistory(row),'cloud-update-resolved-history-v1',signal)!==value.resolvedSha256||await digest(unsigned,'cloud-update-closure-intent-v1',signal)!==value.closureSha256)throw fail('CLOUD_UPDATE_CLOSURE_DIGEST');
+  }
   function open(){return new Promise((resolve,reject)=>{
-   const r=indexedDB.open(dbName,5);let blocked=false;
+   const r=indexedDB.open(dbName,6);let blocked=false;
    r.onblocked=()=>{blocked=true;reject(fail('CLOUD_UPDATE_BLOCKED'));};
    r.onupgradeneeded=event=>{if(blocked){r.transaction.abort();return;}if(event.oldVersion<1)r.result.createObjectStore('requests',{keyPath:'id'});};
    r.onerror=()=>reject(r.error||fail('CLOUD_UPDATE_OPEN'));
@@ -263,7 +278,23 @@
    },signal);
    return verify(recorded,signal);
   }
-  return {claim,claimReserved,read,retainReceipt,recordSendAttempt,recordResultSnapshot,resolveResultAdoption};
+  // Durable intent for later cross-DB closure, not a release or fresh capability.
+  // The original resolved envelope and both active claims remain unchanged.
+  async function recordClosureIntent({expectedRow,signal,beforeCommit}={}){
+   const expected=structuredClone(expectedRow);await verify(expected,signal);
+   if(expected.state!=='resolved'||expected.closureIntent)throw fail('CLOUD_UPDATE_CLOSURE_REQUIRED');
+   const value={protocol:1,kind:'cloud-update-closure-intent-development',requestId:expected.id,projectId:expected.activeProjectId,localId:expected.activeLocalId,adoptionSha256:expected.resolution.adoption.adoptionSha256,resolvedSha256:await digest(expected,'cloud-update-resolved-history-v1',signal),recordedAt:new Date().toISOString(),cacheState:'revalidation-required'};
+   value.closureSha256=await digest(value,'cloud-update-closure-intent-v1',signal);
+   if(beforeCommit!==undefined){if(typeof beforeCommit!=='function')throw fail('CLOUD_UPDATE_INPUT');await beforeCommit();active(signal);}
+   const recorded=await operation('readwrite',(rows,store)=>{
+    const current=rows.find(r=>r.id===expected.id);
+    if(!current||!same(resolvedHistory(current),expected))throw fail('CLOUD_UPDATE_STALE');
+    if(current.closureIntent)return current;
+    const next={...current,closureIntent:value};validRow(next);store.put(next);return next;
+   },signal);
+   return verify(recorded,signal);
+  }
+  return {claim,claimReserved,read,retainReceipt,recordSendAttempt,recordResultSnapshot,resolveResultAdoption,recordClosureIntent};
  }
  return {create};
 });

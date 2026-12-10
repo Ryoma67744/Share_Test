@@ -383,5 +383,35 @@
   if(!same(baseline,await storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');
   active();return {state:'verified-resolved-update-for-closure',cacheState:'revalidation-required',row:after.row,observation};
  }
- return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult,prepareResultAdoption,adoptReservedResult,verifyResultAdoption,resolveReservedResult,verifyResolvedResultForClosure};
+ // Persist closure intent only after internal fresh verification. Existing
+ // intent recovery validates local evidence without asserting remote freshness.
+ async function recordResolvedClosure(args={}){
+  if(args.enableDevelopment!==true)throw fail('CLOUD_BINDING_DISABLED');
+  const expected=provenance.validatePrepared(args.expectedProvenance),frozen={...args,expectedProvenance:expected},b=expected.binding;
+  const {updateJournal,storage,signal}=frozen;
+  if(typeof updateJournal?.read!=='function'||typeof updateJournal?.recordClosureIntent!=='function'||typeof storage?.readCloudAuthority!=='function')throw fail('CLOUD_BINDING_INPUT');
+  const active=()=>{if(signal?.aborted)throw fail('CLOUD_BINDING_CANCELLED');};
+  active();const start=structuredClone(await updateJournal.read(b.requestId,{signal}));active();
+  if(start?.state!=='resolved'||!same(start.provenance,expected))throw fail('CLOUD_BINDING_RESOLUTION_REQUIRED');
+  const baseline=structuredClone(await storage.readCloudAuthority(b.origin.localId));active();
+  const alreadyRecorded=Object.hasOwn(start,'closureIntent');
+  if(!alreadyRecorded){const fresh=await verifyResolvedResultForClosure(frozen);active();if(!same(fresh.row,start))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');}
+  async function guard(row){
+   const history=await resolveReservedResult({...frozen,requireResolved:true});active();
+   if(!same(history.row,row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+   if(!same(baseline,await storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');active();
+  }
+  let row=start;
+  if(!alreadyRecorded){
+   row=structuredClone(await updateJournal.recordClosureIntent({expectedRow:start,signal,beforeCommit:()=>guard(start)}));active();
+   const original=structuredClone(row);delete original.closureIntent;
+   if(!row.closureIntent||!same(original,start))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+  }
+  await guard(row);
+  const final=structuredClone(await updateJournal.read(b.requestId,{signal}));active();
+  if(!same(final,row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+  if(!same(baseline,await storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');active();
+  return {state:alreadyRecorded?'recovered-resolved-update-closure-intent':'recorded-resolved-update-closure-intent',cacheState:'revalidation-required',alreadyRecorded,row:final};
+ }
+ return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult,prepareResultAdoption,adoptReservedResult,verifyResultAdoption,resolveReservedResult,verifyResolvedResultForClosure,recordResolvedClosure};
 });
