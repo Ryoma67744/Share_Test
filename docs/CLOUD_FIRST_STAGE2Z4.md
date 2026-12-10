@@ -1,8 +1,8 @@
-# Stage 2Z-4A — 隔離された作業draftと編集履歴CAS
+# Stage 2Z-4A/B — 作業draft・編集履歴CASと保存要求の固定
 
-`viewer/cloud-base-store.js`に`beginDraft`、`updateDraft`、`readDraft`を追加する。検証済みsnapshot・選択履歴と同じ開発用DB内に作業文書を置き、科学的内容の編集、世代CAS、操作履歴による再取得を試作する。通常UI、既存project store、初回authority/fence、更新journal、cloud送信には接続しない。PR #295はDraftを維持する。
+Stage 2Z-4Aでは`viewer/cloud-base-store.js`に`beginDraft`、`updateDraft`、`readDraft`を追加した。Stage 2Z-4Bでは`reserveDraftSave`と`readSaveReservation`を追加し、作業draftの特定世代を保存要求ID・payloadへ固定する。検証済みsnapshot・選択履歴と同じ開発用DB内に作業文書を置き、科学的内容の編集、世代CAS、操作履歴による再取得を試作する。通常UI、既存project store、初回authority/fence、更新journal、cloud送信には接続しない。PR #295はDraftを維持する。
 
-この工程で編集できるのは、明示した`cloud-base-dev-*` DB内の作業draftだけである。初回authorityが固定したlocal baselineや研究データを編集可能に戻さない。選択履歴の存在だけでは新しいdraftを作れず、初回作成時に内部でfreshなcloud再照合を行う。作成済みdraftのローカル更新はofflineでも可能だが、cloud保存権限やcloudの現在revisionとの一致を意味しない。
+この工程で編集できるのは、明示した`cloud-base-dev-*` DB内の作業draftだけである。初回authorityが固定したlocal baselineや研究データを編集可能に戻さない。選択履歴の存在だけでは新しいdraftを作れず、初回作成時に内部でfreshなcloud再照合を行う。作成済みdraftのローカル更新は保存予約前ならofflineでも可能だが、cloud保存権限やcloudの現在revisionとの一致を意味しない。保存予約後は新しい編集世代を拒否する。
 
 ## API
 
@@ -32,9 +32,9 @@ const restored = await bases.readDraft(projectId, {signal});
 
 結果は`{state: 'stored-working-draft', cacheState: 'revalidation-required', draft, project}`。`draft`は保存された厳密なrow、`project`は検証して復元したdetached copyで、IDはdraftIdとなる。`storageRevision`は合成しない。編集世代は`draft.generation`として扱う。`readDraft`は未作成ならnullを返す。返却コピーを変更するだけではDBに保存されない。
 
-## DB v3と所有範囲
+## DB v3で導入したdraftとDB v4の所有範囲
 
-DB v3はv1/v2のsnapshot・selection storeを保持し、以下を追加する。
+Stage 2Z-4AのDB v3はv1/v2のsnapshot・selection storeを保持し、以下を追加した。Stage 2Z-4Bの現行DB versionは4であり、これらに保存予約storeを追加する。
 
 | Store | keyPath | index・用途 |
 |---|---|---|
@@ -43,9 +43,9 @@ DB v3はv1/v2のsnapshot・selection storeを保持し、以下を追加する�
 
 履歴への書込みは`add`のみ。headと該当履歴には同じrowを保存する。draftの削除、終了、所有者移譲、自動失効、奪取、別draftへの切替APIはない。したがって本工程では、一つのcloud projectに作ったdraftは保持され続ける。これらの制限をUIから回避する処理を追加しない。
 
-選択・draftのCASは`snapshots`、`selectionHeads`、`selectionHistory`、`draftHeads`、`draftHistory`を含む同じtransactionで検査する。draftがある場合、新しい`select`は`CLOUD_DRAFT_BUSY`で拒否し、作業中のbaseを差し替えない。過去のselectionIdの完全一致retryは書込みを行わず履歴だけを返すため利用可能である。
+現行v4の選択・draft・保存予約のCASは`snapshots`、`selectionHeads`、`selectionHistory`、`draftHeads`、`draftHistory`、`saveReservations`を含む同じtransactionで検査する。draftがある場合、新しい`select`は`CLOUD_DRAFT_BUSY`で拒否し、作業中のbaseを差し替えない。過去のselectionIdの完全一致retryは書込みを行わず履歴だけを返すため利用可能である。
 
-v1→v3およびv2→v3はstore/indexの追加upgradeであり、原本・既存選択履歴を消去しない。versionchangeで接続を閉じる。blockedは失敗とし、遅れたupgradeをabort、遅れた成功接続も閉じる。固定v1/v2で再openする旧base-store clientはVersionErrorとなる。既存production project DBのschema versionは変更しない。
+現行v4へのupgradeはv1/v2/v3の既存store・rowを保持し、必要なstore/indexだけを追加する。原本・既存選択履歴・draft履歴を消去しない。versionchangeで接続を閉じる。blockedは失敗とし、遅れたupgradeをabort、遅れた成功接続も閉じる。固定v1/v2/v3で再openする旧base-store clientはVersionErrorとなる。既存production project DBのschema versionは変更しない。
 
 ## 永続row
 
@@ -79,7 +79,7 @@ v1→v3およびv2→v3はstore/indexの追加upgradeであり、原本・既存
 
 ## Offlineと復旧
 
-初回の新しいdraft作成には認証付きのfresh再照合が必要である。作成済みdraftの`readDraft`と`updateDraft`はネットワークを使用せず、固定baseに対するローカル作業として実行する。offline中の編集はcloud保存済みにならず、再接続時の自動送信も行わない。他端末のcloud更新を確認する処理や競合UIは後続工程である。
+初回の新しいdraft作成には認証付きのfresh再照合が必要である。作成済みdraftの`readDraft`と、保存予約前の`updateDraft`はネットワークを使用せず、固定baseに対するローカル作業として実行する。保存予約後も読取と完全一致の過去操作retryは可能だが、新しい編集は拒否する。offline中の編集はcloud保存済みにならず、再接続時の自動送信も行わない。他端末のcloud更新を確認する処理や競合UIは後続工程である。
 
 同じcommandIdの記録済み履歴を新規処理より先に確認する。beginでは元のproject/draft/owner/baseSelection、updateでは元の旧row digest・世代・編集document等が一致するときだけ、原本と対象documentを再検証して履歴を返す。異なるpayloadやownerによるID再利用は拒否する。過去のcommandを再試行しても、現在のdraft headを過去世代へ戻さない。
 
@@ -110,8 +110,73 @@ v1→v3およびv2→v3はstore/indexの追加upgradeであり、原本・既存
 - memo/ROI/ratio/alignment等の編集結果と元snapshot・原本の保持。
 - manifest/参照・科学的構造・禁止フィールド・原本破損の拒否。
 - mutable caller入力の複製、世代上限、begin/updateのquota rollback、head欠落・巻き戻し・履歴破損。
-- v1/v2からv3への追加upgrade、blocked/versionchange、固定旧versionの再接続拒否。
+- v1/v2/v3からv4への追加upgrade、blocked/versionchange、固定旧versionの再接続拒否。
 
 追加試験の存在はCIや実Chromiumの合格を意味しない。実際の結果は対象HEADの実行結果で確認する。実Supabase・既存研究データは使用しない。
 
-残工程は、初回authority・更新要求とdraftの対応、保存要求中のdraft管理、保存結果の検証済み採用証跡、複数DB間停止からの復旧、競合の利用者操作、owner移譲とdraft終了、通常cloud保存・受領復旧、UI接続である。必要な採用証跡とfresh検証がそろうまで更新要求の解決・claim解除を実装しない。本番反映・研究データ移行は独立したステージング検証と所定の承認の後に扱う。
+保存予約は以下のStage 2Z-4Bで実装する。残工程は、初回authority・更新journalとdraftの対応、保存予約から実送信への接続、保存結果の検証済み採用証跡、複数DB間停止からの復旧、競合の利用者操作、owner移譲とdraft終了、通常cloud保存・受領復旧、UI接続である。必要な採用証跡とfresh検証がそろうまで更新要求の解決・claim解除を実装しない。本番反映・研究データ移行は独立したステージング検証と所定の承認の後に扱う。
+
+
+## Stage 2Z-4B：保存対象draftとrequest IDの永続予約
+
+編集済みdraftの全row、選択base、cloud保存用payloadを一つの保存予約に固定する。これは送信前のローカル準備であり、cloudへの保存、受領、authorityの採用、更新journalのclaim取得・解決を実行しない。予約だけを根拠に通常UIの編集・送信を許可しない。
+
+```js
+const reserved = await bases.reserveDraftSave({
+  projectId, ownerId, requestId,
+  expectedDraft: changed.draft,
+  client, masterPassword, signal
+});
+const recovered = await bases.readSaveReservation(projectId, {signal});
+```
+
+結果は`{state: 'reserved-draft-save', cacheState: 'revalidation-required', reservation}`。未予約のprojectに対する`readSaveReservation`はnullとなる。新規予約にはfresh照合が必要であり、予約の読取・完全一致retryはネットワークなしで保存済み内容を再検証する。現在のcloudとの一致を証明する読取ではない。
+
+### Storeと厳密なrow
+
+DB v4は`saveReservations`を`keyPath: id`で追加する。idは保存request IDで、`byProject(projectId)`と`byDraft(draftId)`はいずれもunique。同一cloud projectまたは同一draftに別の保存要求を同時に予約しない。予約は`add`のみであり、更新・置換・削除・解放・期限切れ処理はない。
+
+| フィールド | 内容 |
+|---|---|
+| `id` | 保存request ID。元baseのmanifest.requestIdと異なるUUID。 |
+| `protocol`、`kind`、`state` | `1`、`cloud-save-reservation-development`、`reserved`。 |
+| `createdAt` | 初回の予約記録時刻。retryでは変更しない。 |
+| `projectId`、`draftId` | cloud identityと隔離draft identity。 |
+| `draft` | 予約対象のexpectedDraft全row。owner、編集世代、command ID、baseSelection、編集documentを含む。 |
+| `draftSha256` | canonicalなdraft全rowに`cloud-working-draft-v1\n`を前置したSHA-256。 |
+| `payload` | 下記のcloud保存用6フィールド。 |
+| `payloadSha256` | canonical payloadに`cloud-save-reservation-payload-v1\n`を前置したSHA-256。 |
+| `cacheState` | 常に`revalidation-required`。 |
+
+payloadは`projectId`、`requestId`、`expectedRevision`、`displayName`、`document`、`assetPaths`だけを持つ。expectedRevisionには固定baseSelectionのobservedRevisionを使用し、displayNameは編集文書の名前をtrimする。documentはdraftのコピーから`originalManifest.requestId`だけを新request IDへ変更する。既存原本のpath、SHA-256、byte count、manifest entries/assets、科学的内容は保持する。原本を新しいrequest prefixへ移動・複製せず、原本Blobを予約rowへ重複保存しない。
+
+request IDの一意性はこの開発用DB内の予約で検査する。全端末の過去receiptを列挙するものではなく、server側のrequest IDと完全一致payloadの規則は将来の送信時にも必要である。
+
+### 初回予約・CAS・読取
+
+1. expectedDraftを最初のawait前に複製し、UUID、owner、厳密なdraft構造を検査する。
+2. 同じrequest IDが既に記録されていれば、元draft・owner等が完全一致するときだけ記録済み予約を返す。新しい予約として処理しない。
+3. 新規予約では現在のselectionとdraft全rowの一致、既存予約の不存在を確認する。baseのfresh cloud文書・全remote原本照合と、local原本・draftの科学的round-tripを実行する。
+4. 6 storeの単一readwrite transaction内で、selection・draft全row・予約不存在・snapshot metadataを再確認し、予約をaddする。draft head、編集世代、履歴、原本は変更しない。
+5. commit後と予約読取時に、保存されたdraft、payloadの決定的な組み立てとdigest、全原本・科学的内容を再検証する。成功結果の返却前に失敗した場合も、既にcommitした予約を消去・巻き戻ししない。
+
+新規`updateDraft`も同じtransactionで予約の有無を確認する。予約と編集が同時に進んだ場合、先に編集がcommitすれば予約側のexpectedDraftがstaleとなり、先に予約がcommitすれば編集を拒否する。同じprojectへの異なるrequest IDの予約は一方だけが成功する。過去のbegin/update commandの完全一致retryは書込みを行わず元履歴を返せるが、これを新しい編集・送信の許可として使わない。
+
+### 途中停止と未接続の境界
+
+| 境界 | 動作 |
+|---|---|
+| remote/base・原本・科学的検証の不一致 | 新しい予約を作らず、draftと元データを保持。 |
+| stale draft、owner不一致、同一IDの異なる要求 | 拒否。別のrequest IDへ自動置換しない。 |
+| 別requestの予約済み、予約後の新規編集 | 拒否。予約対象draftを固定したまま保持。 |
+| quotaまたはtransaction abort | 新規予約を残さず、既存draft・原本を保持。 |
+| commit後の取消・応答消失 | 元request ID・expectedDraftで再読／完全一致retry。createdAtとpayloadを保持。 |
+| commit後の検証失敗 | 成功を返さず、予約を未確定のまま保持。削除・解放は行わない。 |
+
+cloud最終確認とIDB transactionは原子的ではない。検証直後に他端末が更新する可能性があり、予約は常にrevalidation-requiredである。将来の送信時にはfreshなbase照合とserver revision CASを改めて要求する。任意の同一origin writerに対する認証境界ではなく、同サイズBlobの直接差替えはcommit後検証で初めて検出されることがある。原本の完全検証を維持し、検証できない予約を送信可能と判定しない。
+
+**既存`CloudUpdateJournal`への接続はこの工程で行わない。** そのinput.localIdは初回resolved履歴のlocalIdと一致する必要がある。一方、隔離draftIdとdraft.generationは初回local identity／storageRevisionとは異なる。shapeを満たすためにdraftIdや編集世代を旧フィールドへ代入しない。予約payloadの6フィールドdigestも、localId・expectedStorageRevisionを含む既存pending payload digestとは別物である。
+
+次工程では初回authority・origin local ID、予約draft、選択base、更新要求を明示的な証跡で関連付ける。base DB、更新journal DB、既存project DB、cloudを単一transactionにできない制約を前提とし、途中停止後にも同じ予約と要求へ接続できるprotocolを設計する。必要な採用証跡とfresh検証がそろうまで、更新履歴の解決やclaim解除、予約解除を追加しない。
+
+unit／実Chromium回帰に、予約競合、編集との競合、exact retry、応答消失・再起動、quota、取消、入力変更、原本・科学的内容の保持、破損拒否、v3→v4 upgradeを追加する。追加コードの存在と実行合格は区別し、CI結果は対象HEADで確認する。実Supabase・既存研究データ・通常UIの検証や有効化は行わない。

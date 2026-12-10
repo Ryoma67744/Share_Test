@@ -43,8 +43,8 @@ function refsOf(p){
  for(const item of p.meta?.roiMedia?.items||[])refs.push({label:'roiMedia/'+item.id,blobId:item.blobId});return refs;
 }
 function memoryBase(){
- const rows=new Map(),heads=new Map(),history=new Map(),draftHeads=new Map(),draftHistory=new Map(),operations=[],stores={snapshots:rows,selectionHeads:heads,selectionHistory:history,draftHeads,draftHistory};let tail=Promise.resolve();
- const control={rows,heads,history,draftHeads,draftHistory,operations,failNextCommit:false,beforeTransaction:null,afterCommit:null};
+ const rows=new Map(),heads=new Map(),history=new Map(),draftHeads=new Map(),draftHistory=new Map(),saveReservations=new Map(),operations=[],stores={snapshots:rows,selectionHeads:heads,selectionHistory:history,draftHeads,draftHistory,saveReservations};let tail=Promise.resolve();
+ const control={rows,heads,history,draftHeads,draftHistory,saveReservations,operations,failNextCommit:false,beforeTransaction:null,afterCommit:null};
  const db={close(){},transaction(name,mode){
   const names=Array.isArray(name)?name:[name];for(const n of names)assert.ok(stores[n]);
   let release,done=false,count=0,drafts;
@@ -61,9 +61,11 @@ function memoryBase(){
       if(op==='get')req.result=structuredClone(draft.get(value));
       else if(op==='getAll')req.result=structuredClone([...draft.values()]);
       else if(op==='byProject')req.result=structuredClone([...draft.values()].filter(r=>r.projectId===value));
+      else if(op==='byProjectOne')req.result=structuredClone([...draft.values()].find(r=>r.projectId===value));
       else {
        assert.equal(mode,'readwrite');const key=['selectionHeads','draftHeads'].includes(store)?value.projectId:value.id;
        if(op==='add'&&draft.has(key))throw Error('ConstraintError');
+       if(store==='saveReservations'&&[...draft.values()].some(r=>r.id!==value.id&&(r.projectId===value.projectId||r.draftId===value.draftId)))throw Error('ConstraintError');
        draft.set(key,structuredClone(value));
       }
       req.onsuccess?.();
@@ -77,10 +79,10 @@ function memoryBase(){
      });
     }));return req;
    }
-   return {get:id=>issue('get',id),getAll:()=>issue('getAll'),put:r=>issue('put',r),add:r=>issue('add',r),index:n=>{assert.equal(n,'byProject');return {getAll:id=>issue('byProject',id)};}};
+   return {get:id=>issue('get',id),getAll:()=>issue('getAll'),put:r=>issue('put',r),add:r=>issue('add',r),index:n=>{assert.equal(n,'byProject');return {getAll:id=>issue('byProject',id),get:id=>issue('byProjectOne',id)};}};
   }};return tx;
  }};
- control.indexedDB={open(name,version){assert.match(name,/^cloud-base-dev-/);assert.equal(version,3);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
+ control.indexedDB={open(name,version){assert.match(name,/^cloud-base-dev-/);assert.equal(version,4);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
  return control;
 }
 const snapshotId='44444444-4444-4444-8444-444444444444',secondId='55555555-5555-4555-8555-555555555555';
@@ -88,7 +90,7 @@ async function main(){
  const memory=memoryBase(),make=extra=>Base.create({indexedDB:memory.indexedDB,dbName:'cloud-base-dev-unit',enableDevelopment:true,subtle:webcrypto.subtle,...extra});
  assert.throws(()=>Base.create({indexedDB:memory.indexedDB,dbName:'cloud-base-dev-unit'}),/CLOUD_BASE_DISABLED/);
  for(const dbName of ['desi-projects','cloud-update-dev-unit','fixture-resolution-journal','cloud-base-dev-'])assert.throws(()=>make({dbName}),/CLOUD_BASE_INPUT/);
- const store=make();assert.deepEqual(Object.keys(store).sort(),['beginDraft','capture','read','readDraft','readSelection','revalidate','select','updateDraft'],'no authority adoption, send, release or delete');
+ const store=make();assert.deepEqual(Object.keys(store).sort(),['beginDraft','capture','read','readDraft','readSaveReservation','readSelection','reserveDraftSave','revalidate','select','updateDraft'],'no authority adoption, send, release or delete');
  let f=await fixture(),before=structuredClone(f.c.remote);
  const args={snapshotId,projectId,client:f.client,masterPassword:'fixture-password'};
  const concurrent=await Promise.allSettled([store.capture(args),make().capture(args)]);
@@ -301,6 +303,128 @@ async function main(){
  const draft=await b.readDraft(projectId),selection=await b.readSelection(projectId);
  if(draft){assert.deepEqual(draft.draft.baseSelection,old);assert.deepEqual(selection.selection,old);}else assert.equal(selection.selection.id,nextSelectionId);
  }
- console.log('Cloud base store: PASS (atomic immutable snapshots, concurrent duplicate rejection, scientific/original revalidation, offline restart, quota rollback, separate revisions, cancellation, limits, corruption, credentials, draft generation CAS and immutable edit recovery)');
+ {
+ // Reserve exactly one immutable draft generation for a future cloud save.
+ // No journal, send, adoption or claim-release permission is created here.
+ const ids=Array.from({length:32},(_,i)=>(160+i).toString(16).padStart(8,'0')+'-7777-4777-8777-777777777777');
+ const offline={getProject(){throw Error('unexpected reservation network');},readSession(){throw Error('unexpected reservation network');},download(){throw Error('unexpected reservation network');}};
+ async function setup(){
+  const m=memoryBase(),b=Base.create({indexedDB:m.indexedDB,dbName:'cloud-base-dev-reservations',enableDevelopment:true,subtle:webcrypto.subtle}),f=await fixture(),remote={client:f.client,masterPassword:'fixture-password'};
+  await b.capture({projectId,snapshotId,...remote});
+  const selection=(await b.select({projectId,snapshotId,selectionId:ids[0],expectedSelection:null,...remote})).selection;
+  const begin={projectId,draftId:ids[1],ownerId:ids[2],commandId:ids[3],expectedSelection:selection,...remote},first=await b.beginDraft(begin);
+  const document=structuredClone(first.draft.document);document.project.memo.freeNote='reserved scientific draft';document.project.meta.msiRatios.definitions[0].name='reserved A/B';document.project.rois[0].polyMsi[0]=[8,9];
+  const update={projectId,ownerId:ids[2],commandId:ids[4],expectedDraft:first.draft,document},second=await b.updateDraft(update);
+  const args={projectId,ownerId:ids[2],requestId:ids[5],expectedDraft:second.draft,...remote};
+  return {m,b,f,remote,selection,begin,first,update,second,args};
+ }
+ const x=await setup(),{m,b,f,args}=x,snapshot=structuredClone(m.rows.get(snapshotId)),draftHistory=structuredClone([...m.draftHistory]);
+ assert.equal(await b.readSaveReservation(projectId),null);
+ await assert.rejects(b.reserveDraftSave({...args,requestId:x.second.draft.document.originalManifest.requestId}),/CLOUD_SAVE_RESERVATION_INPUT/);
+ await assert.rejects(b.readSaveReservation('invalid-id'),/CLOUD_SAVE_RESERVATION_INPUT/);
+ const reads=f.c.reads,downloads=f.c.downloads.length;
+ const reserved=await b.reserveDraftSave(args),r=reserved.reservation;
+ assert.equal(reserved.state,'reserved-draft-save');assert.equal(reserved.cacheState,'revalidation-required');assert.equal(r.state,'reserved');
+ assert.equal(r.id,args.requestId);assert.equal(r.projectId,projectId);assert.equal(r.draftId,x.second.draft.draftId);assert.deepEqual(r.draft,x.second.draft);
+ assert.match(r.draftSha256,/^[a-f0-9]{64}$/);assert.match(r.payloadSha256,/^[a-f0-9]{64}$/);
+ assert.equal(f.c.reads-reads,2);assert.equal(f.c.downloads.length-downloads,3,'every original is freshly verified before reservation');
+ assert.deepEqual(Object.keys(r.payload).sort(),['assetPaths','displayName','document','expectedRevision','projectId','requestId']);
+ assert.equal(r.payload.expectedRevision,2);assert.equal(r.payload.requestId,args.requestId);assert.equal(r.payload.projectId,projectId);
+ assert.equal(r.payload.displayName,x.second.draft.document.project.displayName);
+ const expectedDoc=structuredClone(x.second.draft.document);expectedDoc.originalManifest.requestId=args.requestId;
+ assert.deepEqual(r.payload.document,expectedDoc);assert.deepEqual(r.payload.assetPaths,snapshot.snapshot.asset_paths);
+ assert.deepEqual(r.payload.document.originalManifest.assets,x.second.draft.document.originalManifest.assets,'retagging a request never rewrites original storage paths');
+ assert.deepEqual(r.payload.document.project,x.second.draft.document.project,'scientific edits are preserved exactly');
+ assert.deepEqual(m.rows.get(snapshotId),snapshot);assert.deepEqual([...m.draftHistory],draftHistory);assert.deepEqual(m.heads.get(projectId),x.selection);
+ assert.equal(m.saveReservations.size,1);assert.deepEqual(await b.readDraft(projectId),x.second);
+ for(const secret of ['fixture-password','a'.repeat(64)])assert.ok(!JSON.stringify(r).includes(secret));
+ const networkAfter=f.c.reads;
+ const restarted=Base.create({indexedDB:m.indexedDB,dbName:'cloud-base-dev-reservations',enableDevelopment:true,subtle:webcrypto.subtle});
+ assert.deepEqual(await restarted.readSaveReservation(projectId),reserved);assert.deepEqual(await restarted.reserveDraftSave({...args,client:offline}),reserved);assert.equal(f.c.reads,networkAfter);
+ assert.deepEqual(await b.beginDraft({...x.begin,client:offline}),x.first);assert.deepEqual(await b.updateDraft(x.update),x.second,'historical edit retry remains read-only');
+ const newEdit={...x.update,commandId:ids[6],expectedDraft:x.second.draft};
+ await assert.rejects(b.updateDraft(newEdit),/CLOUD_DRAFT_RESERVED/);
+ await assert.rejects(b.reserveDraftSave({...args,requestId:ids[7],client:offline}),/CLOUD_DRAFT_RESERVED/);
+ const altered=structuredClone(args.expectedDraft);altered.document.project.memo.freeNote='changed same request';
+ await assert.rejects(b.reserveDraftSave({...args,expectedDraft:altered,client:offline}),/CLOUD_SAVE_RESERVATION_REPLAY/);
+ await assert.rejects(b.reserveDraftSave({...args,ownerId:ids[7],client:offline}),/CLOUD_DRAFT_BUSY/);
+ const row=structuredClone(m.saveReservations.get(r.id));reserved.reservation.payload.document.project.memo.freeNote='caller changed return';
+ assert.deepEqual((await b.readSaveReservation(projectId)).reservation,row,'returned evidence is detached');
+ assert.deepEqual(m.rows.get(snapshotId),snapshot);assert.deepEqual([...m.draftHistory],draftHistory);
+ // Persisted corruption or original substitution must fail read verification.
+ for(const mutate of [v=>{v.payload.document.project.memo.freeNote='corrupt payload';},v=>{v.payload.expectedRevision++;},v=>{v.draftSha256='0'.repeat(64);},v=>{v.payloadSha256='0'.repeat(64);},v=>{v.draftId=ids[15];},v=>{v.unreviewed=true;}]){
+  const bad=structuredClone(row);mutate(bad);m.saveReservations.set(row.id,bad);
+  await assert.rejects(b.readSaveReservation(projectId),/CLOUD_SAVE_RESERVATION_(CORRUPT|DIGEST)/);
+ }
+ m.saveReservations.set(row.id,structuredClone(row));
+ const blob=m.rows.get(snapshotId).originals[0];blob.blob=new Blob([new Uint8Array(blob.blob.size)]);
+ await assert.rejects(b.readSaveReservation(projectId),/CLOUD_ORIGINAL_MISMATCH/);assert.equal(m.saveReservations.size,1);m.rows.set(snapshotId,structuredClone(snapshot));
+ assert.deepEqual((await b.readSaveReservation(projectId)).reservation,row);
+ // New requests never use stale caller, stale cloud, or failed original checks.
+ for(const boundary of ['stale-draft','remote-revision','remote-same-revision','remote-blob','offline','quota','cancel']){
+  const y=await setup(),savedRows=structuredClone([...y.m.rows]),savedDrafts=structuredClone([...y.m.draftHistory]);let input=y.args;
+  if(boundary==='stale-draft')input={...input,expectedDraft:y.first.draft};
+  if(boundary==='remote-revision')y.f.c.remote.revision++;
+  if(boundary==='remote-same-revision')y.f.c.remote.document.project.memo.freeNote='changed remotely';
+  if(boundary==='remote-blob')y.f.c.downloadHook=p=>new Blob([new Uint8Array(y.f.originals.get(p).size)]);
+  if(boundary==='offline')input={...input,client:offline};
+  if(boundary==='quota')y.m.failNextCommit=true;
+  if(boundary==='cancel'){const a=new AbortController();a.abort();input={...input,signal:a.signal};}
+  await assert.rejects(y.b.reserveDraftSave(input),/CLOUD_DRAFT_STALE|CLOUD_BASE_REMOTE_CHANGED|CLOUD_ORIGINAL_MISMATCH|unexpected reservation network|quota|CLOUD_BASE_CANCELLED/);
+  assert.equal(y.m.saveReservations.size,0);assert.deepEqual([...y.m.rows],savedRows);assert.deepEqual([...y.m.draftHistory],savedDrafts);
+ }
+ // Caller mutation during asynchronous verification cannot change the frozen save.
+ const y=await setup(),expected=structuredClone(y.args.expectedDraft),pending=y.b.reserveDraftSave({...y.args,expectedDraft:expected});
+ expected.document.project.memo.freeNote='mutated after call';expected.generation=300;
+ const frozen=await pending;assert.deepEqual(frozen.reservation.draft,y.second.draft);assert.equal(frozen.reservation.payload.document.project.memo.freeNote,'reserved scientific draft');
+ // Competing request IDs and an edit race share the same transaction boundary.
+ for(const mode of ['different-request','same-request','edit']){
+  const z=await setup();const other=mode==='edit'?z.b.updateDraft({...z.update,commandId:ids[8],expectedDraft:z.second.draft}):z.b.reserveDraftSave({...z.args,requestId:mode==='same-request'?z.args.requestId:ids[8]});
+  const outcomes=await Promise.allSettled([z.b.reserveDraftSave(z.args),other]);
+  if(mode==='same-request'){assert.equal(outcomes.filter(o=>o.status==='fulfilled').length,2);assert.deepEqual(outcomes[0].value,outcomes[1].value);}
+  else {assert.equal(outcomes.filter(o=>o.status==='fulfilled').length,1);assert.match(outcomes.find(o=>o.status==='rejected').reason.code,/CLOUD_DRAFT_(RESERVED|STALE)/);}
+  if(z.m.saveReservations.size){assert.equal(z.m.saveReservations.size,1);assert.equal(z.m.draftHeads.get(projectId).generation,2);assert.deepEqual([...z.m.saveReservations.values()][0].draft,z.second.draft);}
+  else {assert.equal(mode,'edit');assert.equal(z.m.draftHeads.get(projectId).generation,3);}
+ }
+ // Force an edit after reservation's initial read but before its final CAS.
+ const duringRemote=await setup();let editedDuringRemote=false;
+ duringRemote.f.c.getHook=async()=>{
+  if(!editedDuringRemote){editedDuringRemote=true;await duringRemote.b.updateDraft({...duringRemote.update,commandId:ids[11],expectedDraft:duringRemote.second.draft});}
+  return structuredClone(duringRemote.f.c.remote);
+ };
+ await assert.rejects(duringRemote.b.reserveDraftSave(duringRemote.args),/CLOUD_DRAFT_STALE/);
+ assert.equal(duringRemote.m.saveReservations.size,0);assert.equal(duringRemote.m.draftHeads.get(projectId).generation,3);
+ // Conversely, a reservation that commits during edit verification must stop
+ // that already-started edit in the final transaction, not just on entry.
+ const duringEdit=await setup();let checkedDocuments=0,releaseEdit,enteredEdit;
+ const editPaused=new Promise(r=>{enteredEdit=r;}),editGate=new Promise(r=>{releaseEdit=r;});
+ const guardedSubtle={async digest(algorithm,data){
+  if(new TextDecoder().decode(data).startsWith('cloud-working-document-v1\n')&&++checkedDocuments===3){enteredEdit();await editGate;}
+  return webcrypto.subtle.digest(algorithm,data);
+ }};
+ const editor=Base.create({indexedDB:duringEdit.m.indexedDB,dbName:'cloud-base-dev-reservations',enableDevelopment:true,subtle:guardedSubtle});
+ const editing=editor.updateDraft({...duringEdit.update,commandId:ids[12],expectedDraft:duringEdit.second.draft});
+ await editPaused;await duringEdit.b.reserveDraftSave(duringEdit.args);releaseEdit();
+ await assert.rejects(editing,/CLOUD_DRAFT_RESERVED/);assert.equal(duringEdit.m.draftHeads.get(projectId).generation,2);assert.equal(duringEdit.m.draftHistory.size,2);
+ // Snapshot metadata altered between verification and CAS never gains a row.
+ const metadataRace=await setup();metadataRace.m.beforeTransaction=(names,mode)=>{
+  if(mode==='readwrite'&&names.includes('saveReservations')){metadataRace.m.beforeTransaction=null;metadataRace.m.rows.get(snapshotId).createdAt=at;}
+ };
+ await assert.rejects(metadataRace.b.reserveDraftSave(metadataRace.args),/CLOUD_BASE_LOCAL_CHANGED/);assert.equal(metadataRace.m.saveReservations.size,0);
+ // Lost response is recoverable with the identical request even while offline.
+ const lost=await setup(),a=new AbortController();lost.m.afterCommit=()=>a.abort();
+ await assert.rejects(lost.b.reserveDraftSave({...lost.args,signal:a.signal}),/CLOUD_BASE_CANCELLED/);lost.m.afterCommit=null;
+ assert.equal(lost.m.saveReservations.size,1);const retained=structuredClone([...lost.m.saveReservations.values()][0]);
+ assert.deepEqual((await lost.b.reserveDraftSave({...lost.args,client:offline})).reservation,retained);assert.equal(lost.m.saveReservations.size,1);
+ await assert.rejects(lost.b.reserveDraftSave({...lost.args,requestId:ids[9],client:offline}),/CLOUD_DRAFT_RESERVED/);
+ // A direct same-size Blob change during CAS is detected after commit. Keep the
+ // unresolved reservation and block new editing; never pretend it was rolled back.
+ const changed=await setup(),original=structuredClone(changed.m.rows.get(snapshotId));
+ changed.m.beforeTransaction=(names,mode)=>{if(mode==='readwrite'&&names.includes('saveReservations')){changed.m.beforeTransaction=null;const o=changed.m.rows.get(snapshotId).originals[0];o.blob=new Blob([new Uint8Array(o.blob.size)]);}};
+ await assert.rejects(changed.b.reserveDraftSave(changed.args),/CLOUD_ORIGINAL_MISMATCH/);assert.equal(changed.m.saveReservations.size,1);
+ await assert.rejects(changed.b.updateDraft({...changed.update,commandId:ids[10],expectedDraft:changed.second.draft}),/CLOUD_DRAFT_RESERVED/);
+ changed.m.rows.set(snapshotId,original);assert.equal((await changed.b.reserveDraftSave({...changed.args,client:offline})).reservation.id,changed.args.requestId);
+ }
+ console.log('Cloud base store: PASS (atomic immutable snapshots, concurrent duplicate rejection, scientific/original revalidation, offline restart, quota rollback, separate revisions, cancellation, limits, corruption, credentials, draft generation CAS, immutable edit recovery and frozen save reservation recovery)');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

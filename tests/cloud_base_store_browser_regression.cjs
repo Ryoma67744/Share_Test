@@ -56,11 +56,11 @@ window.describe=async id=>{
  return {...r,originals:await Promise.all(r.originals.map(async o=>({...o,blob:undefined,text:await o.blob.text(),bytes:o.blob.size,hash:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await o.blob.arrayBuffer())),x=>x.toString(16).padStart(2,'0')).join('')})))};
 };
 window.rawChange=async(id,change)=>{
- const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',3);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+ const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',4);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
  try{await new Promise((resolve,reject)=>{const t=db.transaction('snapshots','readwrite'),s=t.objectStore('snapshots'),r=s.get(id);t.oncomplete=resolve;t.onabort=()=>reject(t.error);r.onsuccess=()=>{const row=r.result;if(change==='blob')row.originals[0].blob=new Blob(['x'.repeat(row.originals[0].blob.size)]);else row.unexpected='synthetic';s.put(row);};});}finally{db.close();}
 };
 window.selectionRows=async()=>{
- const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',3);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+ const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',4);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
  try{return await new Promise((resolve,reject)=>{const t=db.transaction(['selectionHeads','selectionHistory'],'readonly'),h=t.objectStore('selectionHeads').getAll(),r=t.objectStore('selectionHistory').getAll();t.oncomplete=()=>resolve({heads:h.result,history:r.result});t.onabort=()=>reject(t.error);});}finally{db.close();}
 };
 window.historicalReplay=async input=>{
@@ -69,7 +69,7 @@ window.historicalReplay=async input=>{
  return {result,calls};
 };
 window.draftRows=async()=>{
- const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',3);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+ const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',4);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
  try{return await new Promise((resolve,reject)=>{const t=db.transaction(['draftHeads','draftHistory'],'readonly'),h=t.objectStore('draftHeads').getAll(),r=t.objectStore('draftHistory').getAll();t.oncomplete=()=>resolve({heads:h.result,history:r.result});t.onabort=()=>reject(t.error);});}finally{db.close();}
 };
 window.draftBeginReplay=async input=>{
@@ -79,22 +79,32 @@ window.draftBeginReplay=async input=>{
 };
 window.versionUpgradeFixture=async(snapshotId,blocked,oldVersion)=>{
  const open=(name,version,onUpgrade)=>new Promise((resolve,reject)=>{const r=indexedDB.open(name,version);r.onupgradeneeded=()=>onUpgrade?.(r.result);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
- const source=await open('cloud-base-dev-browser',3);let saved;
- try{saved=await new Promise((resolve,reject)=>{const t=source.transaction(['snapshots','selectionHeads','selectionHistory'],'readonly'),snapshots=t.objectStore('snapshots').getAll(),heads=t.objectStore('selectionHeads').getAll(),history=t.objectStore('selectionHistory').getAll();t.oncomplete=()=>resolve({snapshots:snapshots.result,heads:heads.result,history:history.result});t.onabort=()=>reject(t.error);});}finally{source.close();}
+ const source=await open('cloud-base-dev-browser',4);let saved;
+ try{saved=await new Promise((resolve,reject)=>{const t=source.transaction(['snapshots','selectionHeads','selectionHistory','draftHeads','draftHistory'],'readonly'),snapshots=t.objectStore('snapshots').getAll(),heads=t.objectStore('selectionHeads').getAll(),history=t.objectStore('selectionHistory').getAll(),draftHeads=t.objectStore('draftHeads').getAll(),draftHistory=t.objectStore('draftHistory').getAll();t.oncomplete=()=>resolve({snapshots:snapshots.result,heads:heads.result,history:history.result,draftHeads:draftHeads.result,draftHistory:draftHistory.result});t.onabort=()=>reject(t.error);});}finally{source.close();}
  const name='cloud-base-dev-upgrade-v'+oldVersion+(blocked?'-blocked':'-closed');
  const old=await open(name,oldVersion,db=>{
   db.createObjectStore('snapshots',{keyPath:'id'});
-  if(oldVersion===2){db.createObjectStore('selectionHeads',{keyPath:'projectId'});const h=db.createObjectStore('selectionHistory',{keyPath:'id'});h.createIndex('byProject','projectId');h.createIndex('byProjectGeneration',['projectId','generation'],{unique:true});}
+  if(oldVersion>=2){db.createObjectStore('selectionHeads',{keyPath:'projectId'});const h=db.createObjectStore('selectionHistory',{keyPath:'id'});h.createIndex('byProject','projectId');h.createIndex('byProjectGeneration',['projectId','generation'],{unique:true});}
+  if(oldVersion>=3){const d=db.createObjectStore('draftHeads',{keyPath:'projectId'});d.createIndex('byDraft','draftId',{unique:true});const h=db.createObjectStore('draftHistory',{keyPath:'id'});h.createIndex('byProject','projectId');h.createIndex('byDraftGeneration',['draftId','generation'],{unique:true});h.createIndex('byProjectGeneration',['projectId','generation'],{unique:true});}
  });
- await new Promise((resolve,reject)=>{const names=oldVersion===2?['snapshots','selectionHeads','selectionHistory']:['snapshots'],t=old.transaction(names,'readwrite');for(const row of saved.snapshots)t.objectStore('snapshots').add(row);if(oldVersion===2){for(const row of saved.heads)t.objectStore('selectionHeads').add(row);for(const row of saved.history)t.objectStore('selectionHistory').add(row);}t.oncomplete=resolve;t.onabort=()=>reject(t.error);});
+ await new Promise((resolve,reject)=>{const names=oldVersion>=3?['snapshots','selectionHeads','selectionHistory','draftHeads','draftHistory']:oldVersion>=2?['snapshots','selectionHeads','selectionHistory']:['snapshots'],t=old.transaction(names,'readwrite');for(const row of saved.snapshots)t.objectStore('snapshots').add(row);if(oldVersion>=2){for(const row of saved.heads)t.objectStore('selectionHeads').add(row);for(const row of saved.history)t.objectStore('selectionHistory').add(row);}if(oldVersion>=3){for(const row of saved.draftHeads)t.objectStore('draftHeads').add(row);for(const row of saved.draftHistory)t.objectStore('draftHistory').add(row);}t.oncomplete=resolve;t.onabort=()=>reject(t.error);});
  let changes=0;old.onversionchange=()=>{changes++;if(!blocked)old.close();};
  const upgraded=CloudBaseStore.create({dbName:name,enableDevelopment:true});let blockedError=null;
  if(blocked){try{await upgraded.read(snapshotId);blockedError='unexpected';}catch(e){blockedError=e.code||e.message;}finally{old.close();}}
  const observed=await upgraded.read(snapshotId),projectId=saved.heads[0].projectId;
- const selection=oldVersion===2?await upgraded.readSelection(projectId):null,draft=await upgraded.readDraft(projectId);
- const db=await open(name,3);const version=db.version,stores=[...db.objectStoreNames].sort();db.close();
+ const selection=oldVersion>=2?await upgraded.readSelection(projectId):null,draft=await upgraded.readDraft(projectId),reservation=await upgraded.readSaveReservation(projectId);
+ const db=await open(name,4);const version=db.version,stores=[...db.objectStoreNames].sort();db.close();
  let oldError;try{const stale=await open(name,oldVersion);stale.close();oldError='unexpected';}catch(e){oldError=e.name;}
- return {blockedError,changes,version,stores,oldError,selection,draft,snapshotId:observed.snapshotId,project:observed.project,originals:await Promise.all(observed.originals.map(async o=>await o.blob.text()))};
+ return {blockedError,changes,version,stores,oldError,selection,draft,reservation,snapshotId:observed.snapshotId,project:observed.project,originals:await Promise.all(observed.originals.map(async o=>await o.blob.text()))};
+};
+window.reservationReplay=async input=>{
+ let calls=0;const forbidden=()=>{calls++;throw Error('reservation replay used network');};
+ const result=await bases.reserveDraftSave({...input,client:{getProject:forbidden,readSession:forbidden,download:forbidden},masterPassword:'synthetic-master-secret'});
+ return {result,calls};
+};
+window.reservationRows=async()=>{
+ const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',4);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+ try{return await new Promise((resolve,reject)=>{const t=db.transaction('saveReservations','readonly'),r=t.objectStore('saveReservations').getAll();t.oncomplete=()=>resolve(r.result);t.onabort=()=>reject(t.error);});}finally{db.close();}
 };
 window.ready=true;
 </script>`;
@@ -184,9 +194,9 @@ async function main(){
   assert.deepEqual(await a.evaluate(id=>describe(id),second),recovered);
   for(const oldVersion of [1,2])for(const blocked of [false,true]){
    const upgrade=await a.evaluate(({id,blocked,oldVersion})=>versionUpgradeFixture(id,blocked,oldVersion),{id,blocked,oldVersion});
-   assert.equal(upgrade.version,3);assert.deepEqual(upgrade.stores,['draftHeads','draftHistory','selectionHeads','selectionHistory','snapshots']);assert.ok(upgrade.changes>=1);assert.equal(upgrade.oldError,'VersionError');assert.equal(upgrade.blockedError,blocked?'CLOUD_BASE_BLOCKED':null);
-   assert.equal(upgrade.snapshotId,id);assert.deepEqual(upgrade.project,before.project);assert.deepEqual(upgrade.originals.sort(),['he','msi','photo']);assert.equal(upgrade.draft,null);
-   assert.deepEqual(upgrade.selection,oldVersion===2?next:null,'v2 selection history survives additive v3 upgrade');
+   assert.equal(upgrade.version,4);assert.deepEqual(upgrade.stores,['draftHeads','draftHistory','saveReservations','selectionHeads','selectionHistory','snapshots']);assert.ok(upgrade.changes>=1);assert.equal(upgrade.oldError,'VersionError');assert.equal(upgrade.blockedError,blocked?'CLOUD_BASE_BLOCKED':null);
+   assert.equal(upgrade.snapshotId,id);assert.deepEqual(upgrade.project,before.project);assert.deepEqual(upgrade.originals.sort(),['he','msi','photo']);assert.equal(upgrade.draft,null);assert.equal(upgrade.reservation,null);
+   assert.deepEqual(upgrade.selection,oldVersion===2?next:null,'v2 selection history survives additive v4 upgrade');
   }
   // A fresh base is required to begin a draft; historical selection alone is insufficient.
   const draftA='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',draftB='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -246,15 +256,76 @@ async function main(){
   for(const secret of ['synthetic-master-secret','synthetic-remote-secret','synthetic-session-metadata','a'.repeat(64)])assert.ok(!JSON.stringify(draftStored).includes(secret));
   assert.equal(await a.evaluate(()=>control.writes),0);assert.equal(await b.evaluate(()=>control.writes),0);
 
+  // Additive v3 upgrade preserves existing working drafts as well as original snapshots.
+  for(const blocked of [false,true]){
+   const upgrade=await a.evaluate(({id,blocked})=>versionUpgradeFixture(id,blocked,3),{id,blocked});
+   assert.equal(upgrade.version,4);assert.deepEqual(upgrade.stores,['draftHeads','draftHistory','saveReservations','selectionHeads','selectionHistory','snapshots']);assert.ok(upgrade.changes>=1);assert.equal(upgrade.oldError,'VersionError');assert.equal(upgrade.blockedError,blocked?'CLOUD_BASE_BLOCKED':null);
+   assert.deepEqual(upgrade.selection,next);assert.deepEqual(upgrade.draft,third);assert.equal(upgrade.reservation,null);assert.deepEqual(upgrade.project,before.project);assert.deepEqual(upgrade.originals.sort(),['he','msi','photo']);
+  }
+  const saveIds=['abababab-abab-4aba-8aba-abababababab','bcbcbcbc-bcbc-4bcb-8bcb-bcbcbcbcbcbc','cdcdcdcd-cdcd-4cdc-8cdc-cdcdcdcdcdcd'];
+  assert.equal(await a.evaluate(projectId=>bases.readSaveReservation(projectId),projectId),null);
+  // Pause the fresh remote read; another tab advances the draft before reservation CAS.
+  await a.evaluate(input=>{
+   const getProject=args.client.getProject;let first=true;
+   window.reserveGateReached=false;window.reserveGate=new Promise(resolve=>{window.releaseReserveGate=resolve;});
+   const client={...args.client,getProject:async(...params)=>{if(first){first=false;window.reserveGateReached=true;await window.reserveGate;}return getProject(...params);}};
+   window.racingReservation=bases.reserveDraftSave({...args,...input,client}).then(result=>({result}),e=>({error:e.code||e.message}));
+  },{projectId,ownerId,requestId:saveIds[0],expectedDraft:third.draft});
+  await a.waitForFunction(()=>window.reserveGateReached);
+  const fourthDocument=structuredClone(thirdDocument);fourthDocument.project.memo.freeNote='edit wins before save reservation';
+  const fourthInput={projectId,ownerId,commandId:commands[5],expectedDraft:third.draft,document:fourthDocument};
+  const fourth=await b.evaluate(input=>bases.updateDraft(input),fourthInput);
+  await a.evaluate(()=>releaseReserveGate());
+  const draftWon=await a.evaluate(()=>racingReservation);assert.equal(draftWon.error,'CLOUD_DRAFT_STALE');assert.equal(await a.evaluate(projectId=>bases.readSaveReservation(projectId),projectId),null);
+  assert.equal(fourth.draft.generation,4);assert.deepEqual(await a.evaluate(projectId=>bases.readDraft(projectId),projectId),fourth);
+  // Cancellation and a synthetic quota error cannot leave a claim or alter the draft.
+  const cancelled=await a.evaluate(async input=>{const controller=new AbortController();controller.abort();try{await bases.reserveDraftSave({...args,...input,signal:controller.signal});return 'unexpected';}catch(e){return e.code||e.message;}},{projectId,ownerId,requestId:saveIds[0],expectedDraft:fourth.draft});assert.equal(cancelled,'CLOUD_BASE_CANCELLED');
+  const quota=await a.evaluate(async input=>{
+   const original=IDBObjectStore.prototype.add;let attempts=0;
+   IDBObjectStore.prototype.add=function(...params){if(this.name==='saveReservations'){attempts++;throw new DOMException('synthetic quota','QuotaExceededError');}return original.apply(this,params);};
+   try{await bases.reserveDraftSave({...args,...input});return {error:'unexpected',attempts};}catch(e){return {error:e.name,attempts};}finally{IDBObjectStore.prototype.add=original;}
+  },{projectId,ownerId,requestId:saveIds[0],expectedDraft:fourth.draft});
+  assert.equal(quota.error,'QuotaExceededError');assert.equal(quota.attempts,1);assert.deepEqual(await a.evaluate(()=>reservationRows()),[]);assert.deepEqual(await a.evaluate(projectId=>bases.readDraft(projectId),projectId),fourth);
+  // Two tabs race distinct request IDs. The winner's response is discarded after commit.
+  await b.evaluate(()=>setup());
+  const reserveInputs=saveIds.slice(0,2).map(requestId=>({projectId,ownerId,requestId,expectedDraft:fourth.draft}));
+  const reserved=await Promise.all([a,b].map((page,i)=>page.evaluate(async input=>{
+   try{await bases.reserveDraftSave({...args,...input});throw Error('synthetic reservation response lost');}catch(e){return {requestId:input.requestId,error:e.code||e.message};}
+  },reserveInputs[i])));
+  assert.equal(reserved.filter(r=>r.error==='synthetic reservation response lost').length,1);assert.equal(reserved.find(r=>r.error!=='synthetic reservation response lost').error,'CLOUD_DRAFT_RESERVED');
+  const reservationInput=reserveInputs.find(input=>input.requestId===reserved.find(r=>r.error==='synthetic reservation response lost').requestId);
+  await a.reload();await a.waitForFunction(()=>window.ready);
+  const savedReservation=await a.evaluate(projectId=>bases.readSaveReservation(projectId),projectId);
+  assert.equal(savedReservation.state,'reserved-draft-save');assert.equal(savedReservation.cacheState,'revalidation-required');
+  const reservation=savedReservation.reservation;assert.equal(reservation.id,reservationInput.requestId);assert.equal(reservation.state,'reserved');assert.deepEqual(reservation.draft,fourth.draft);assert.equal(reservation.draftId,fourth.draft.draftId);assert.equal(reservation.projectId,projectId);assert.match(reservation.draftSha256,/^[a-f0-9]{64}$/);assert.match(reservation.payloadSha256,/^[a-f0-9]{64}$/);
+  const payload=reservation.payload,expectedDocument=structuredClone(fourth.draft.document);expectedDocument.originalManifest.requestId=reservation.id;
+  assert.deepEqual(Object.keys(payload).sort(),['assetPaths','displayName','document','expectedRevision','projectId','requestId']);assert.equal(payload.projectId,projectId);assert.equal(payload.requestId,reservation.id);assert.equal(payload.expectedRevision,next.selection.observedRevision);assert.equal(payload.displayName,fourth.draft.document.project.displayName.trim());assert.deepEqual(payload.document,expectedDocument);assert.deepEqual(payload.assetPaths,fourth.draft.document.originalManifest.assets.map(asset=>asset.path));
+  assert.deepEqual(payload.document.originalManifest.assets,fourth.draft.document.originalManifest.assets);assert.deepEqual(payload.document.originalManifest.entries,fourth.draft.document.originalManifest.entries);assert.deepEqual(payload.document.project,fourth.draft.document.project);
+  const reservationRetry=await a.evaluate(input=>reservationReplay(input),reservationInput);assert.equal(reservationRetry.calls,0);assert.deepEqual(reservationRetry.result,savedReservation,'offline response-loss retry keeps exact frozen payload and first creation time');
+  assert.deepEqual(await b.evaluate(projectId=>bases.readSaveReservation(projectId),projectId),savedReservation);
+  const changedExpected=structuredClone(fourth.draft);changedExpected.document.project.memo.freeNote='different retry content';
+  const invalidReplay=await a.evaluate(async input=>{try{await reservationReplay(input);return 'unexpected';}catch(e){return e.code||e.message;}},{...reservationInput,expectedDraft:changedExpected});assert.equal(invalidReplay,'CLOUD_SAVE_RESERVATION_REPLAY');
+  const replacement=await a.evaluate(async input=>{try{await reservationReplay(input);return 'unexpected';}catch(e){return e.code||e.message;}},{...reservationInput,requestId:saveIds[2]});assert.equal(replacement,'CLOUD_DRAFT_RESERVED');
+  const blockedEdit=await b.evaluate(async input=>{try{await bases.updateDraft(input);return 'unexpected';}catch(e){return e.code||e.message;}},{...fourthInput,commandId:commands[6],expectedDraft:fourth.draft});assert.equal(blockedEdit,'CLOUD_DRAFT_RESERVED');
+  assert.deepEqual(await a.evaluate(input=>bases.updateDraft(input),fourthInput),fourth,'the reserved edit can be retried without creating another generation');
+  assert.deepEqual(await a.evaluate(input=>bases.updateDraft(input),editInput),edited,'older command retry remains historical while reserved');
+  assert.deepEqual(await a.evaluate(input=>draftBeginReplay(input),beginInput),{result:initialDraft,calls:0});
+  assert.deepEqual(await a.evaluate(projectId=>bases.readDraft(projectId),projectId),fourth);assert.deepEqual(await a.evaluate(projectId=>bases.readSelection(projectId),projectId),next);
+  const frozenDraftRows=await a.evaluate(()=>draftRows());assert.equal(frozenDraftRows.history.length,4);assert.deepEqual(frozenDraftRows.heads,[fourth.draft]);assert.deepEqual(await a.evaluate(()=>reservationRows()),[reservation]);
+  assert.deepEqual(await a.evaluate(id=>describe(id),id),before);assert.deepEqual(await a.evaluate(id=>describe(id),second),recovered);
+  for(const secret of ['synthetic-master-secret','synthetic-remote-secret','synthetic-session-metadata','a'.repeat(64)])assert.ok(!JSON.stringify(reservation).includes(secret));
+  assert.equal(await b.evaluate(()=>control.writes),0);
+
   await a.evaluate(id=>rawChange(id,'blob'),second);
   const damaged=await a.evaluate(async id=>{try{await bases.read(id);return 'unexpected';}catch(e){return e.code||e.message;}},second);assert.match(damaged,/CLOUD_(ORIGINAL|BASE|RESTORE)_/);
   const corruptSelection=await a.evaluate(async projectId=>{try{await bases.readSelection(projectId);return 'unexpected';}catch(e){return e.code||e.message;}},projectId);assert.match(corruptSelection,/CLOUD_(ORIGINAL|BASE|RESTORE)_/);
   const corruptDraft=await a.evaluate(async projectId=>{try{await bases.readDraft(projectId);return 'unexpected';}catch(e){return e.code||e.message;}},projectId);assert.match(corruptDraft,/CLOUD_(ORIGINAL|BASE|RESTORE)_/);
+  const corruptReservation=await a.evaluate(async projectId=>{try{await bases.readSaveReservation(projectId);return 'unexpected';}catch(e){return e.code||e.message;}},projectId);assert.match(corruptReservation,/CLOUD_(ORIGINAL|BASE|RESTORE)_/);assert.deepEqual(await a.evaluate(()=>reservationRows()),[reservation],'failed verification retains ambiguous reservation');
   assert.deepEqual(await b.evaluate(id=>describe(id),id),before,'damage to another snapshot does not erase valid snapshot');
   await b.evaluate(id=>rawChange(id,'field'),id);
   const unreviewed=await b.evaluate(async id=>{try{await bases.read(id);return 'unexpected';}catch(e){return e.code||e.message;}},id);assert.equal(unreviewed,'CLOUD_BASE_CORRUPT');
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
-  console.log('Cloud base store browser: PASS (atomic two-tab capture, local reload verification, immutable separate snapshots, lost response, original SHA and science preservation, corruption refusal, historical selection CAS and replay, additive version upgrade and blocked refusal, draft ownership and generation CAS, scientific draft retention and exact retries, isolated DB and no network writes)');
+  console.log('Cloud base store browser: PASS (atomic two-tab capture, local reload verification, immutable separate snapshots, lost response, original SHA and science preservation, corruption refusal, historical selection CAS and replay, additive version upgrade and blocked refusal, draft ownership and generation CAS, scientific draft retention and exact retries, durable reservation race and response-loss recovery, reservation-edit CAS and quota rollback, isolated DB and no network writes)');
  }finally{if(browser)await browser.close();await new Promise(r=>server.close(r));}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});
