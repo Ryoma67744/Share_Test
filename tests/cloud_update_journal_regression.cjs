@@ -268,6 +268,40 @@ async function main(){
  }
  boundMemory.rows.set(boundRow.id,structuredClone(withReceipt));assert.deepEqual(await boundJournal.read(boundRow.id),withReceipt);
  assert.deepEqual(await f.journal.read(projectId),history);assert.deepEqual(proof,proofCopy);
+
+ const Binding=require('../viewer/cloud-update-binding.js');
+ const bindMemory=memoryUpdate(),bindingJournal=Update.create({indexedDB:bindMemory.indexedDB,dbName:'cloud-update-dev-binding',enableDevelopment:true,subtle:webcrypto.subtle});
+ const current={authority:structuredClone(history.resolution.authority),baseline:{id:'local',storageRevision:5}},initialCurrent=structuredClone(history);
+ const baseResult={state:'reserved-draft-save',cacheState:'revalidation-required',reservation:proof.binding.reservation};
+ const bindingArgs={enableDevelopment:true,expectedProvenance:proof,initialJournal:{read:async()=>structuredClone(initialCurrent)},storage:{readCloudAuthority:async()=>structuredClone(current)},baseStore:{readSaveReservation:async()=>structuredClone(baseResult)},updateJournal:bindingJournal,subtle:webcrypto.subtle};
+ await assert.rejects(Binding.bindReserved({...bindingArgs,enableDevelopment:false}),/CLOUD_BINDING_DISABLED/);
+ await assert.rejects(Binding.bindReserved({...bindingArgs,storage:{readCloudAuthority:async()=>null}}),/CLOUD_BINDING_AUTHORITY_CHANGED/);assert.equal(bindMemory.rows.size,0);
+ await assert.rejects(Binding.bindReserved({...bindingArgs,initialJournal:{read:async()=>null}}),/CLOUD_BINDING_HISTORY_CHANGED/);assert.equal(bindMemory.rows.size,0);
+ const boundResults=await Promise.all([Binding.bindReserved(bindingArgs),Binding.bindReserved(bindingArgs)]);
+ assert.deepEqual(boundResults[0],boundResults[1]);assert.equal(boundResults[0].cacheState,'revalidation-required');
+ assert.deepEqual(await Binding.bindReserved(bindingArgs),boundResults[0]);
+ let authorityReads=0;
+ await assert.rejects(Binding.bindReserved({...bindingArgs,storage:{readCloudAuthority:async()=>({...structuredClone(current),baseline:{...current.baseline,storageRevision:++authorityReads===1?5:6}})}}),/CLOUD_BINDING_BASELINE_CHANGED/);
+ const originalClaim=bindingJournal.claimReserved;
+ bindingJournal.claimReserved=async args=>{await originalClaim(args);throw Error('lost binding response');};
+ await assert.rejects(Binding.bindReserved(bindingArgs),/lost binding response/);
+ bindingJournal.claimReserved=originalClaim;assert.deepEqual(await Binding.bindReserved(bindingArgs),boundResults[0]);
+ bindingJournal.claimReserved=async args=>{const row=await originalClaim(args);current.baseline.storageRevision=6;return row;};
+ await assert.rejects(Binding.bindReserved(bindingArgs),/CLOUD_BINDING_BASELINE_CHANGED/);
+ current.baseline.storageRevision=5;bindingJournal.claimReserved=originalClaim;
+ assert.deepEqual(await bindingJournal.read(boundRow.id),boundResults[0].row,'postcommit failures retain request');
+ let sourceReads=0;
+ await assert.rejects(Binding.bindReserved({...bindingArgs,baseStore:{readSaveReservation:async()=>++sourceReads===3?null:structuredClone(baseResult)}}),/CLOUD_UPDATE_PROVENANCE_MISSING/);
+ const cancelBinding=new AbortController();bindingJournal.claimReserved=async args=>{const row=await originalClaim(args);cancelBinding.abort();return row;};
+ await assert.rejects(Binding.bindReserved({...bindingArgs,signal:cancelBinding.signal}),/CLOUD_BINDING_CANCELLED/);
+ bindingJournal.claimReserved=originalClaim;assert.deepEqual(await Binding.bindReserved(bindingArgs),boundResults[0]);
+ const callerProof=structuredClone(proof),frozenBinding=Binding.bindReserved({...bindingArgs,expectedProvenance:callerProof});callerProof.binding.origin.localId='changed-after-call';
+ assert.deepEqual(await frozenBinding,boundResults[0]);
+ let journalReads=0;
+ await assert.rejects(Binding.bindReserved({...bindingArgs,initialJournal:{read:async()=>++journalReads>=3?null:structuredClone(initialCurrent)}}),/CLOUD_BINDING_HISTORY_CHANGED/);
+ await assert.rejects(Binding.bindReserved({...bindingArgs,updateJournal:{claimReserved:originalClaim,read:async()=>null}}),/CLOUD_BINDING_JOURNAL_CHANGED/);
+ assert.deepEqual(await bindingJournal.read(boundRow.id),boundResults[0].row);
+ assert.deepEqual(await f.journal.read(projectId),history);
  console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

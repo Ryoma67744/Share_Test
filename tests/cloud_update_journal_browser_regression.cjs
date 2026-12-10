@@ -3,7 +3,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),path=require('node:path'),{createHash}=require('node:crypto');
 const {chromium}=require('playwright');
 const root=path.resolve(__dirname,'..');
-const scripts=['project-store-safety.js',...['project-archive.js','msi-ratio-model.js','cloud-migration-preview.js','cloud-integrity.js','cloud-document.js','cloud-scientific-restore.js','cloud-save-preflight.js','cloud-pending-journal.js','cloud-pending-recovery.js','cloud-authority.js','cloud-pending-resolution.js','cloud-latest-candidate.js','cloud-base-store.js','cloud-update-provenance.js','cloud-update-journal.js'].map(n=>'viewer/'+n)];
+const scripts=['project-store-safety.js',...['project-archive.js','msi-ratio-model.js','cloud-migration-preview.js','cloud-integrity.js','cloud-document.js','cloud-scientific-restore.js','cloud-save-preflight.js','cloud-pending-journal.js','cloud-pending-recovery.js','cloud-authority.js','cloud-pending-resolution.js','cloud-latest-candidate.js','cloud-base-store.js','cloud-update-provenance.js','cloud-update-journal.js','cloud-update-binding.js'].map(n=>'viewer/'+n)];
 const sources=new Map(scripts.map(n=>['/'+n,fs.readFileSync(path.join(root,n),'utf8')]));
 const original='synthetic resolution original';
 const harness=`<!doctype html><meta charset="utf-8"><title>Cloud resolution fixture</title>${scripts.map(n=>'<script src="/'+n+'"></script>').join('')}<script>
@@ -69,7 +69,8 @@ window.prepareReserved=async({input,initialHistory,requestId})=>{
   readSession:async(pw,id,revision)=>{check(pw,id);if(revision!==1)throw Error('wrong reserved revision');return structuredClone(session);},
   download:async(id,ticket,assetPath,options)=>{if(id!==projectId||ticket.revision!==1||!input.assetPaths.includes(assetPath)||options.expectedBytes!==new Blob(['${original}']).size)throw Error('wrong reserved original');return new Blob(['${original}']);},
   saveProject:()=>{throw Error('unexpected reserved remote save');},upload:()=>{throw Error('unexpected reserved upload');}};
- const bases=CloudBaseStore.create({dbName:'cloud-base-dev-reserved-'+crypto.randomUUID(),enableDevelopment:true});
+ const dbName='cloud-base-dev-reserved-'+crypto.randomUUID();window.lastReservedBaseName=dbName;
+ const bases=CloudBaseStore.create({dbName,enableDevelopment:true});
  const common={projectId,client,masterPassword},snapshotId=crypto.randomUUID(),selectionId=crypto.randomUUID();
  await bases.capture({...common,snapshotId});
  const selected=await bases.select({...common,snapshotId,selectionId,expectedSelection:null});
@@ -224,6 +225,22 @@ async function main(){
    assert.deepEqual(upgraded.retained,[retained[0],afterLoss],'v1 upgrade retains all legacy rows and receipts');
    assert.deepEqual(upgraded.reserved.provenance,proof);assert.equal(upgraded.reserved.state,'pending');
   }
+  const fifth=await a.evaluate(()=>seed('5'));
+  const fifthHistory=await a.evaluate(async()=>{await CloudPendingResolution.resolveVerifiedPending(args);return journal.read(args.projectId);});
+  const fifthBefore=await a.evaluate(x=>snapshot(x),fifth);
+  const bindingProof=await a.evaluate(value=>prepareReserved(value),{input:fifth,initialHistory:fifthHistory,requestId:'cccccccc-cccc-4ccc-8ccc-cccccccccccc'});
+  const bindingDb=await a.evaluate(()=>lastReservedBaseName);
+  const bind=async(page,mode)=>page.evaluate(async({proof,dbName,mode})=>{
+   const baseStore=CloudBaseStore.create({dbName,enableDevelopment:true});
+   const updateJournal={read:(...x)=>updates.read(...x),claimReserved:async input=>{const row=await updates.claimReserved(input);if(mode==='lost')throw Error('binding response lost');return row;}};
+   try{return {result:await CloudUpdateBinding.bindReserved({enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal})};}catch(e){return {error:e.code||e.message};}
+  },{proof:bindingProof,dbName:bindingDb,mode});
+  const bindings=await Promise.all([bind(a),bind(b)]);assert.ok(bindings[0].result);assert.deepEqual(bindings[0],bindings[1]);
+  assert.equal(bindings[0].result.cacheState,'revalidation-required');
+  assert.deepEqual(await bind(a,'lost'),{error:'binding response lost'});
+  await a.reload();await a.waitForFunction(()=>window.ready);
+  assert.deepEqual(await bind(a),bindings[0]);
+  assert.deepEqual(await a.evaluate(x=>snapshot(x),fifth),fifthBefore);
   assert.deepEqual(errors,[]);
   console.log('Cloud update journal browser: PASS (legacy/reserved two-tab exclusion, exact retry, restart, lost response, quota rollback, v1 upgrade and immutable original history/bytes)');
  }finally{if(browser)await browser.close();await new Promise(r=>server.close(r));}

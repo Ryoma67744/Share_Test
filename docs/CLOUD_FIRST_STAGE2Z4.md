@@ -1,6 +1,6 @@
-# Stage 2Z-4A–D — 作業draft・保存予約・履歴対応証跡
+# Stage 2Z-4A–E — 作業draft・保存予約・履歴対応証跡
 
-Stage 2Z-4Aでは`viewer/cloud-base-store.js`に`beginDraft`、`updateDraft`、`readDraft`を追加した。Stage 2Z-4Bでは`reserveDraftSave`と`readSaveReservation`を追加し、作業draftの特定世代を保存要求ID・payloadへ固定する。検証済みsnapshot・選択履歴と同じ開発用DB内に作業文書を置き、科学的内容の編集、世代CAS、操作履歴による再取得を試作する。2Z-4Cで初回履歴と予約を結ぶ読み取り専用adapterを、2Z-4Dでその証跡の厳密な検証と更新journalへの低レベルclaimを追加する。通常UI、既存project storeの現行authority確認、cloud送信には接続しない。初回authority/fenceを変更しない。PR #295はDraftを維持する。
+Stage 2Z-4Aでは`viewer/cloud-base-store.js`に`beginDraft`、`updateDraft`、`readDraft`を追加した。Stage 2Z-4Bでは`reserveDraftSave`と`readSaveReservation`を追加し、作業draftの特定世代を保存要求ID・payloadへ固定する。検証済みsnapshot・選択履歴と同じ開発用DB内に作業文書を置き、科学的内容の編集、世代CAS、操作履歴による再取得を試作する。2Z-4Cで初回履歴と予約を結ぶ読み取り専用adapterを、2Z-4Dでその証跡の厳密な検証と更新journalへの低レベルclaimを追加する。2Z-4Eで既存project storeの現行authority確認へ接続する。通常UI、cloud送信には接続しない。初回authority/fenceを変更しない。PR #295はDraftを維持する。
 
 この工程で編集できるのは、明示した`cloud-base-dev-*` DB内の作業draftだけである。初回authorityが固定したlocal baselineや研究データを編集可能に戻さない。選択履歴の存在だけでは新しいdraftを作れず、初回作成時に内部でfreshなcloud再照合を行う。作成済みdraftのローカル更新は保存予約前ならofflineでも可能だが、cloud保存権限やcloudの現在revisionとの一致を意味しない。保存予約後は新しい編集世代を拒否する。
 
@@ -233,3 +233,15 @@ base DBの予約と更新journalのclaimは単一transactionにならない。�
 次工程は、元project DBの現行authority・初回journal・実base reservationの再読を管理するorchestrator、保存時fresh照合とserver revision CAS、検証済み保存結果の採用証跡、同じrequestによる中断復旧である。readbackは別DB間の変化を検出する一部であり、分散lockや全体の原子性を与えない。採用証跡とfresh検証がそろうまで履歴解決・claim解除・予約解除を追加しない。
 
 合成unit／実Chromium試験では、厳密な構造とdigest改変拒否、旧形式との排他、同じrequestの完全一致retryとreceipt保持、二タブ競合、再起動・応答消失・取消・quota、v1履歴を保持するv2 upgrade、既存原本・初回履歴の保持を検証対象とする。追加試験の実行結果は対象HEADのCIで確認し、実Supabase・本番・既存研究データの検証済みとは扱わない。
+
+## Stage 2Z-4E：現行authorityと予約を照合してjournalへ接続
+
+`CloudUpdateBinding.bindReserved`は開発opt-inの独立orchestratorである。入力はexpectedProvenance、実initialJournal、ProjectStoreSafetyのstorage、実CloudBaseStore、実CloudUpdateJournal。期待証跡をawait前に複製・検証し、現行authorityを初回resolved履歴と完全一致照合する。実readCloudAuthorityはDB7/writer、marker/fence、baseline、編集中session/recoveryの制約を検査する。そのbaseline全体も処理前後で比較する。
+
+初回journalの現在rowを再読し、実Baseのprepareで予約・全原本・科学的round-tripを再検証して期待証跡と比較する。journalとauthorityを再読してからclaimReservedへ進み、記録後にも同じ一連の照合と更新journalの再読一致を要求する。成功は`recorded-reserved-update-binding`、常に`revalidation-required`であり、送信許可ではない。
+
+各DB間は非原子的で、再読は観測間の競合を検出するだけである。現行authority読取は初回原本を再hashする操作ではなく、Base側原本検証もremoteの鮮度を保証しない。将来の送信には別途fresh remote照合/server CASが必要。同一originの任意writerに対する認証境界ではない。
+
+claim前の失敗は更新履歴を作らない。commit後の応答消失・取消・別DB変化では成功を返さず、予約/claim/証跡を保持する。同じ期待証跡で再実行して初回時刻・receiptを回復し、異なるrequestへ置換しない。並行receipt追加で最終row比較が変化した場合も保守的に拒否し、再読する。送信、解決、採用、予約/claim解除APIは追加しない。
+
+既存journal unit/browser suiteに、二重実行、現行authority欠落、初回履歴欠落、baseline変化、記録後予約欠落、取消・応答消失後の再試行、初回原本/履歴保持を追加する。browser試験は実project/base/journal DBを使う合成fixture。実Supabase・通常UI・本番・既存研究データには未接続。対象HEADのCI結果と実装済みを区別する。

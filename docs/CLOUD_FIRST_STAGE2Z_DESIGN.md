@@ -1,6 +1,6 @@
 # Stage 2Z — 通常クラウド保存とキャッシュ更新の設計案
 
-本書はStage 2Yに続く通常保存の設計案である。2Z-1の独立した最新cloud候補の読み取り・完全性検証を実装した。複数要求journalはclaim/readと受領保持CASのみ部分実装。2Z-3でimmutable snapshotの隔離永続化・fresh再照合・履歴付きbase選択CASを、2Z-4Aで隔離draftと編集履歴CASを追加した。2Z-4Bでdraftの特定世代と保存要求ID・payloadを固定する永続予約、2Z-4C/Dで初回履歴と予約を結ぶ証跡と更新journalへの低レベルclaimを追加する。現在authorityの確認を含むorchestration、cacheとしての採用、通常cloud送信は未実装であり、通常UIも有効化しない。実装済みという記載は、実Supabase検証や本番利用の完了を意味しない。PR #295はDraftを維持し、mainへのマージ、本番SQL・Storage変更、既存研究データの移行を行わない。
+本書はStage 2Yに続く通常保存の設計案である。2Z-1の独立した最新cloud候補の読み取り・完全性検証を実装した。複数要求journalはclaim/readと受領保持CASのみ部分実装。2Z-3でimmutable snapshotの隔離永続化・fresh再照合・履歴付きbase選択CASを、2Z-4Aで隔離draftと編集履歴CASを追加した。2Z-4Bでdraftの特定世代と保存要求ID・payloadを固定する永続予約、2Z-4C/Dで初回履歴と予約を結ぶ証跡と更新journalへの低レベルclaimを追加する。2Z-4Eで現行authority確認とjournal接続を追加した。cacheとしての採用、通常cloud送信は未実装であり、通常UIも有効化しない。実装済みという記載は、実Supabase検証や本番利用の完了を意味しない。PR #295はDraftを維持し、mainへのマージ、本番SQL・Storage変更、既存研究データの移行を行わない。
 
 ## 現行コードから確認できる前提
 
@@ -123,3 +123,7 @@
 CloudUpdateProvenanceの読み取り専用adapterで、初回resolved履歴のdigest・identityと実CloudBaseStoreの検証済み予約を結び付ける。origin frozenStorageRevisionとdraft generationは別フィールドで保持する。返す証跡はhistoricalかつrevalidation-required。2Z-4Dは`validatePrepared`による厳密な構造検査と`verifyPrepared`による各digestの再計算、更新journalの`claimReserved`による永続保持を追加する。Baseのexport `validateReservationRecord`は構造検査だけであり、原本BlobのSHA-256や科学的復元の代替ではない。
 
 更新journalのread/claimは保存済みmetadataの整合性だけを検証する。snapshotSha256／previous*Sha256は包含するdigestに固定した履歴参照であり、証跡にない過去snapshot・直前rowの再検証ではない。現在の原本・科学的内容・remote baseのfresh再照合と、初回project DBの現行authority・初回journalの再読は後続orchestratorで行う。base DBとjournal DBの間で停止しても予約を解放せず、同じIDのread／完全一致retryで履歴を回復する。送信、採用、履歴解決、claim／予約解除は未実装。実行結果は対象HEADのCIで確認し、詳細はStage 2Z-4文書を参照する。
+
+### Stage 2Z-4Eの追加境界
+
+CloudUpdateBindingで、現行初回authority/baseline、初回resolved journal、実Base予約・原本/scienceの照合をclaimReservedの前後に接続した。完全一致expectedProvenanceだけで同一requestを回復し、記録後の取消/変化でも履歴を保持する。別DBの原子的commitやremote freshnessを保証しない。次は保存時remote base照合・server CASと受領復旧、結果採用証跡を実装する。通常UI、送信、claim/予約解除は未実装。
