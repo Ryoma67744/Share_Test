@@ -116,3 +116,7 @@
 - 独立Supabaseステージングの利用可能性と、DB/RLS/RPC/Storage/複数端末の実動作検証。
 
 これらの実装・合成データ回帰・隔離環境検証を経る前に、通常保存を本番有効化しない。
+
+### Stage 2Z-4Cの追加境界
+
+CloudUpdateProvenanceの読み取り専用adapterで、初回resolved履歴のdigest・identityと実CloudBaseStoreの検証済み予約を結び付ける。origin frozenStorageRevisionとdraft generationは別フィールドで保持する。返す証跡はhistoricalかつrevalidation-required。journal入力への変換・永続claim・初回project DBの現在状態確認・送信は後続工程であり、予約や履歴だけから許可しない。詳細はStage2Z4文書を参照。

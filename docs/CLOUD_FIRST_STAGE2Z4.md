@@ -180,3 +180,18 @@ cloud最終確認とIDB transactionは原子的ではない。検証直後に他
 次工程では初回authority・origin local ID、予約draft、選択base、更新要求を明示的な証跡で関連付ける。base DB、更新journal DB、既存project DB、cloudを単一transactionにできない制約を前提とし、途中停止後にも同じ予約と要求へ接続できるprotocolを設計する。必要な採用証跡とfresh検証がそろうまで、更新履歴の解決やclaim解除、予約解除を追加しない。
 
 unit／実Chromium回帰に、予約競合、編集との競合、exact retry、応答消失・再起動、quota、取消、入力変更、原本・科学的内容の保持、破損拒否、v3→v4 upgradeを追加する。追加コードの存在と実行合格は区別し、CI結果は対象HEADで確認する。実Supabase・既存研究データ・通常UIの検証や有効化は行わない。
+
+
+## Stage 2Z-4C：読み取り専用の履歴対応adapter
+
+`CloudUpdateProvenance.prepare({enableDevelopment:true, baseStore, projectId, initialHistory, subtle, signal})`を追加。baseStoreには本実装のCloudBaseStore instanceを渡す。任意callbackを認証済みStorageとして扱う機構ではなく、依存注入は呼出し側が管理する。通常UIには接続しない。
+
+初回resolved履歴をawait前に複製し、厳密なauthority/marker/fence/receipt構造と元payload digestを検査する。実baseStoreのreadSaveReservationによって全原本・科学的内容を検証し、cloud identity、新request ID、base revisionが初回履歴の観測revision以上であることを確認する。履歴全体と予約全体を含むbindingをcanonical JSON＋`cloud-update-provenance-v1\n`のSHA-256へ固定し、予約を再読・再検証して完全一致を要求する。
+
+返り値は`{state:'prepared-historical-update-provenance',cacheState:'revalidation-required',binding,bindingSha256}`。binding.originには初回authorityのlocalId、initialRequestId、frozenStorageRevisionを記録し、workingCopyにはdraftId、ownerId、commandId、generation、selectionId、snapshotId、cloudRevisionを別々に保持する。例：初回保全baseline revision 41、draft世代2、cloud revision2は別の値である。初回履歴・予約も完全保持する。余分な時刻を生成せず、同じ入力の結果は決定的となる。
+
+これは**履歴上の対応の検証だけ**であり、8フィールドjournal入力を生成せず、claimを作らず、送信・採用・解除もしない。frozenStorageRevisionを現在の書込み可能local revisionと解釈しない。元project DBの現在authority/原本を読み直す処理と、初回journalの再読CASは未接続。渡された履歴は現在の権限の証明ではない。cloud通信なしでありfresh検証を意味しない。再読後の将来の変更も排除しない。
+
+次工程は、この証跡の厳密な永続形式と更新journalへの予約連携、初回project/journalの現行状態確認を実装すること。別DB間のcommit前後に停止した場合も同じrequestを保持し、予約だけ残った状態／journalまで作られた状態を区別して復旧する。必要な採用証跡がそろうまで解決・claim解除しない。
+
+合成試験は実CloudBaseStoreの予約を使い、由来とdraft世代の分離、原本/science検証、履歴digest改ざん、cloud不一致、古いbase、取消、予約欠落・再読変化、入力clone、決定的retry、書込みと通信の不存在を確認する。unitと全CIの実行結果は対象HEADで区別する。

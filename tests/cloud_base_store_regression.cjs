@@ -338,6 +338,37 @@ async function main(){
  assert.deepEqual(m.rows.get(snapshotId),snapshot);assert.deepEqual([...m.draftHistory],draftHistory);assert.deepEqual(m.heads.get(projectId),x.selection);
  assert.equal(m.saveReservations.size,1);assert.deepEqual(await b.readDraft(projectId),x.second);
  for(const secret of ['fixture-password','a'.repeat(64)])assert.ok(!JSON.stringify(r).includes(secret));
+ // Historical identity adapter uses the real verified base store, never a
+ // draft generation masquerading as the frozen original storage revision.
+ const Provenance=require('../viewer/cloud-update-provenance.js');
+ const {pendingDigest}=require('../viewer/cloud-save-preflight.js');
+ const initialInput={projectId,requestId,expectedRevision:0,localId:'origin-local',expectedStorageRevision:40,displayName:snapshot.snapshot.display_name,document:structuredClone(snapshot.snapshot.document),assetPaths:snapshot.snapshot.asset_paths};
+ initialInput.document.originalManifest.requestId=requestId;
+ const initialHash=await pendingDigest(initialInput,{subtle:webcrypto.subtle});
+ const marker={id:'cloud-adoption-v1:'+projectId,protocol:1,kind:'cloud-adoption-development',localId:'origin-local',projectId,requestId,remoteRevision:1,expectedStorageRevision:40,payloadSha256:initialHash,adoptedStorageRevision:41,committedAt:at};
+ const fence={id:'cloud-write-fence-v1:origin-local',protocol:1,kind:'cloud-write-fence-development',marker,createdAt:at};
+ const authority={id:'cloud-authority-v1:origin-local',protocol:1,kind:'cloud-authority-development',authority:'cloud',projectId,localId:'origin-local',requestId,verifiedRevision:1,payloadSha256:initialHash,localStorageRevision:41,marker,fence,receipt:{protocol:1,id:projectId,request_id:requestId,revision:1,updated_at:at},dbVersion:7,writerProtocol:1,cachePolicy:'revalidate-before-use',committedAt:at};
+ const initialHistory={protocol:1,projectId,state:'resolved',createdAt:at,input:initialInput,resolution:{protocol:1,kind:'cloud-authority-resolution-development',authority,observedRevision:1,cacheState:'verified-at-observation',resolvedAt:at}};
+ const provenanceArgs={enableDevelopment:true,projectId,baseStore:b,initialHistory,subtle:webcrypto.subtle};
+ const ops=m.operations.length,cloudReads=f.c.reads,historyCopy=structuredClone(initialHistory);
+ const proof=await Provenance.prepare(provenanceArgs);
+ assert.equal(proof.state,'prepared-historical-update-provenance');assert.equal(proof.cacheState,'revalidation-required');
+ assert.deepEqual(proof.binding.origin,{localId:'origin-local',initialRequestId:requestId,frozenStorageRevision:41});
+ assert.equal(proof.binding.workingCopy.generation,2);assert.equal(proof.binding.workingCopy.draftId,r.draftId);assert.equal(proof.binding.workingCopy.cloudRevision,2);
+ assert.deepEqual(proof.binding.reservation,r);assert.deepEqual(proof.binding.initialHistory,historyCopy);assert.match(proof.bindingSha256,/^[a-f0-9]{64}$/);
+ assert.ok(m.operations.slice(ops).every(op=>op.mode==='readonly'));assert.equal(f.c.reads,cloudReads);
+ assert.deepEqual(await Provenance.prepare(provenanceArgs),proof,'no new timestamp or nondeterministic identity on replay');
+ const mutable=structuredClone(initialHistory),inflight=Provenance.prepare({...provenanceArgs,initialHistory:mutable});mutable.input.document.project.memo.freeNote='caller mutation';assert.deepEqual(await inflight,proof);
+ await assert.rejects(Provenance.prepare({...provenanceArgs,enableDevelopment:false}),/DISABLED/);
+ await assert.rejects(Provenance.prepare({...provenanceArgs,projectId:ids[20]}),/SCOPE/);
+ const badHistory=structuredClone(initialHistory);badHistory.input.document.project.memo.freeNote='history corruption';await assert.rejects(Provenance.prepare({...provenanceArgs,initialHistory:badHistory}),/DIGEST/);
+ const future=structuredClone(initialHistory);future.resolution.observedRevision=3;future.resolution.cacheState='refresh-required';await assert.rejects(Provenance.prepare({...provenanceArgs,initialHistory:future}),/SCOPE/);
+ const aborted=new AbortController();aborted.abort();await assert.rejects(Provenance.prepare({...provenanceArgs,signal:aborted.signal}),/CANCELLED/);
+ await assert.rejects(Provenance.prepare({...provenanceArgs,baseStore:{readSaveReservation:async()=>null}}),/MISSING/);
+ let provenanceReads=0;await assert.rejects(Provenance.prepare({...provenanceArgs,baseStore:{readSaveReservation:async(...args)=>{const value=await b.readSaveReservation(...args);if(++provenanceReads===2)value.reservation.createdAt='2026-12-10T00:00:00Z';return value;}}}),/CHANGED/);
+ const keptBlob=m.rows.get(snapshotId).originals[0].blob;m.rows.get(snapshotId).originals[0].blob=new Blob([new Uint8Array(keptBlob.size)]);
+ await assert.rejects(Provenance.prepare(provenanceArgs),/CLOUD_ORIGINAL_MISMATCH/);m.rows.get(snapshotId).originals[0].blob=keptBlob;
+ assert.deepEqual(initialHistory,historyCopy);assert.deepEqual([...m.draftHistory],draftHistory);assert.deepEqual(m.saveReservations.get(r.id),r);
  const networkAfter=f.c.reads;
  const restarted=Base.create({indexedDB:m.indexedDB,dbName:'cloud-base-dev-reservations',enableDevelopment:true,subtle:webcrypto.subtle});
  assert.deepEqual(await restarted.readSaveReservation(projectId),reserved);assert.deepEqual(await restarted.reserveDraftSave({...args,client:offline}),reserved);assert.equal(f.c.reads,networkAfter);
