@@ -209,6 +209,7 @@ async function main(){
   const fourthHistory=await a.evaluate(async()=>{await CloudPendingResolution.resolveVerifiedPending(args);return journal.read(args.projectId);});
   const fourthBefore=await a.evaluate(x=>snapshot(x),fourth);
   const lostProof=await a.evaluate(value=>prepareReserved(value),{input:fourth,initialHistory:fourthHistory,requestId:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'});
+  const lostBaseDb=await a.evaluate(()=>lastReservedBaseName);
   const reservedLost=await a.evaluate(async provenance=>{try{await updates.claimReserved({provenance});throw Error('synthetic reserved response lost');}catch(e){return e.message;}},lostProof);
   assert.equal(reservedLost,'synthetic reserved response lost');
   await a.reload();await a.waitForFunction(()=>window.ready);
@@ -287,6 +288,20 @@ async function main(){
   const lossRow=await a.evaluate(id=>updates.read(id),recovered.id);assert.equal(lossRow.sendAttempt.attemptId,attemptId);
   assert.equal(await a.evaluate(async value=>{try{await updates.recordSendAttempt(value);return 'unexpected';}catch(e){return e.code;}},{expectedRow:recovered,attemptId}),'CLOUD_UPDATE_RECOVERY_REQUIRED');
   assert.deepEqual(await a.evaluate(x=>snapshot(x),fourth),fourthBefore);
+  const recoverReceipt=async(page,proof,dbName,receipt)=>page.evaluate(async({proof,dbName,receipt})=>{
+   const baseStore=CloudBaseStore.create({dbName,enableDevelopment:true});
+   const client={recoverReceipt:async(pw,payload)=>{
+    if(pw!=='synthetic-recovery'||JSON.stringify(payload)!==JSON.stringify(proof.binding.reservation.payload))throw Error('wrong recovery payload');
+    return receipt;
+   },saveProject:()=>{throw Error('unexpected send');}};
+   return CloudUpdateBinding.recoverReservedReceipt({enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal:updates,client,masterPassword:'synthetic-recovery'});
+  },{proof,dbName,receipt});
+  const receiptRetries=await Promise.all([a,b].map(page=>recoverReceipt(page,bindingProof,bindingDb,attemptReceipt)));
+  assert.deepEqual(receiptRetries[0],receiptRetries[1]);assert.equal(receiptRetries[0].state,'retained-reserved-update-receipt');assert.deepEqual(receiptRetries[0].row,completedAttempt);
+  const absentReceipt=await recoverReceipt(a,lostProof,lostBaseDb,null);assert.equal(absentReceipt.state,'reserved-update-receipt-absent');assert.deepEqual(absentReceipt.row,lossRow);
+  await a.reload();await a.waitForFunction(()=>window.ready);
+  assert.deepEqual(await recoverReceipt(a,bindingProof,bindingDb,attemptReceipt),receiptRetries[0]);
+  assert.deepEqual(await a.evaluate(x=>snapshot(x),fifth),fifthBefore);assert.deepEqual(await a.evaluate(x=>snapshot(x),fourth),fourthBefore);
   assert.deepEqual(errors,[]);
   console.log('Cloud update journal browser: PASS (legacy/reserved two-tab exclusion, exact retry, restart, lost response, quota rollback, one-way send attempts, v1/v2 upgrade and immutable original history/bytes)');
  }finally{if(browser)await browser.close();await new Promise(r=>server.close(r));}

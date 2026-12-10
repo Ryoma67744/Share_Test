@@ -367,6 +367,25 @@ async function main(){
  assert.deepEqual(await restart.read(lostAttemptRow.id),lostAttempt);
  await assert.rejects(bindingJournal.recordSendAttempt({expectedRow:await bindingJournal.read(boundRow.id),attemptId}),/CLOUD_UPDATE_RECOVERY_REQUIRED/);
  assert.deepEqual(await f.journal.read(projectId),history);assert.deepEqual(proof,proofCopy);
+ const recoveryArgs={...bindingArgs,updateJournal:restart,masterPassword:'synthetic-recovery',client:{recoverReceipt:async(pw,payload)=>{assert.equal(pw,'synthetic-recovery');assert.deepEqual(payload,proof.binding.reservation.payload);return null;}}};
+ const absent=await Binding.recoverReservedReceipt(recoveryArgs);assert.equal(absent.state,'reserved-update-receipt-absent');assert.deepEqual(absent.row,lostAttempt);
+ await assert.rejects(Binding.recoverReservedReceipt({...recoveryArgs,enableDevelopment:false}),/DISABLED/);
+ await assert.rejects(Binding.recoverReservedReceipt({...recoveryArgs,updateJournal:bindingJournal}),/ATTEMPT_REQUIRED/);
+ await assert.rejects(Binding.recoverReservedReceipt({...recoveryArgs,client:{recoverReceipt:async()=>{throw Error('offline');}}}),/offline/);
+ await assert.rejects(Binding.recoverReservedReceipt({...recoveryArgs,client:{recoverReceipt:async()=>({...rsReceipt,revision:99})}}),/CLOUD_UPDATE_RECEIPT/);
+ await assert.rejects(Binding.recoverReservedReceipt({...recoveryArgs,client:{recoverReceipt:async()=>{current.baseline.storageRevision=6;return null;}}}),/CLOUD_BINDING_BASELINE_CHANGED/);current.baseline.storageRevision=5;
+ assert.deepEqual(await restart.read(lostAttempt.id),lostAttempt);
+ const recoveryCancel=new AbortController();
+ await assert.rejects(Binding.recoverReservedReceipt({...recoveryArgs,signal:recoveryCancel.signal,client:{recoverReceipt:async()=>{recoveryCancel.abort();return rsReceipt;}}}),/CANCELLED/);
+ assert.deepEqual(await restart.read(lostAttempt.id),lostAttempt);
+ const realRetain=restart.retainReceipt;restart.retainReceipt=async x=>{await realRetain(x);throw Error('receipt response lost');};
+ const receiptArgs={...recoveryArgs,client:{recoverReceipt:async()=>structuredClone(rsReceipt)}};
+ await assert.rejects(Binding.recoverReservedReceipt(receiptArgs),/receipt response lost/);restart.retainReceipt=realRetain;
+ const recoveredReceipt=await Binding.recoverReservedReceipt(receiptArgs);assert.equal(recoveredReceipt.state,'retained-reserved-update-receipt');assert.equal(recoveredReceipt.cacheState,'revalidation-required');assert.deepEqual(recoveredReceipt.row.sendAttempt,lostAttempt.sendAttempt);
+ assert.deepEqual(await Binding.recoverReservedReceipt(receiptArgs),recoveredReceipt);
+ await assert.rejects(Binding.recoverReservedReceipt(recoveryArgs),/CLOUD_BINDING_RECEIPT_CHANGED/);
+ await assert.rejects(restart.recordSendAttempt({expectedRow:recoveredReceipt.row,attemptId}),/RECOVERY_REQUIRED/);
+ assert.deepEqual(await f.journal.read(projectId),history);
  console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

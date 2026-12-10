@@ -76,5 +76,33 @@
   if(!same(localBefore,localAfter))throw fail('CLOUD_BINDING_BASELINE_CHANGED');
   return {state:'verified-reserved-update-base',cacheState:'revalidation-required',row:after.row,observation};
  }
- return {bindReserved,verifyReservedBase};
+ // Receipt lookup never resends or makes the observed result a current base.
+ async function recoverReservedReceipt(args={}){
+  if(args.enableDevelopment!==true)throw fail('CLOUD_BINDING_DISABLED');
+  const {client,masterPassword,signal,updateJournal}=args;
+  if(typeof client?.recoverReceipt!=='function'||typeof updateJournal?.retainReceipt!=='function'||typeof masterPassword!=='string'||!masterPassword.trim())throw fail('CLOUD_BINDING_INPUT');
+  const expected=provenance.validatePrepared(args.expectedProvenance),frozen={...args,expectedProvenance:expected};
+  const active=()=>{if(signal?.aborted)throw fail('CLOUD_BINDING_CANCELLED');};
+  const before=await bindReserved(frozen);active();
+  if(!before.row.sendAttempt)throw fail('CLOUD_BINDING_ATTEMPT_REQUIRED');
+  const local=structuredClone(await frozen.storage.readCloudAuthority(expected.binding.origin.localId));active();
+  if(!local?.baseline||!same(local.authority,expected.binding.initialHistory.resolution.authority))throw fail('CLOUD_BINDING_AUTHORITY_CHANGED');
+  const receipt=structuredClone(await client.recoverReceipt(masterPassword,structuredClone(expected.binding.reservation.payload),{signal}));active();
+  const after=await bindReserved(frozen);active();
+  if(!same(before.row,after.row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+  if(!same(local,await frozen.storage.readCloudAuthority(expected.binding.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');
+  active();
+  if(receipt===null){
+   if(after.row.receiptEvidence)throw fail('CLOUD_BINDING_RECEIPT_CHANGED');
+   return {state:'reserved-update-receipt-absent',cacheState:'revalidation-required',row:after.row};
+  }
+  // Journal validates the exact receipt schema/scope/revision, preserving the
+  // attempt and first receipt timestamp. Postcommit failures keep all evidence.
+  const recorded=structuredClone(await updateJournal.retainReceipt({expectedRow:after.row,receipt,signal}));active();
+  const final=await bindReserved(frozen);active();
+  if(!same(recorded,final.row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+  if(!same(local,await frozen.storage.readCloudAuthority(expected.binding.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');
+  active();return {state:'retained-reserved-update-receipt',cacheState:'revalidation-required',row:final.row};
+ }
+ return {bindReserved,verifyReservedBase,recoverReservedReceipt};
 });

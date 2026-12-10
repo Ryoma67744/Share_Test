@@ -265,3 +265,15 @@ unitにscope/digest/state不一致、offline、取消、authority変化、照合
 `verifyReservedBase`は試行記録済み要求をremote開始前に`CLOUD_BINDING_ATTEMPT_REQUIRES_RECOVERY`で拒否し、照合中の記録も事後に拒否する。receiptが存在すれば従来のreceipt復旧エラーを優先する。全原本・science・authority・履歴の既存照合を維持するが、過去の照合結果や試行rowだけで送信しない。
 
 現在の試作は送信記録の低レベルAPIまでである。次工程ではfresh検証、試行CAS、実際のserver revision CAS送信を一つの呼出経路へ接続し、同一requestのreceipt読取復旧を実装する。各DBとremoteは非原子的で、試行記録後にネットワークへ到達しなかった場合も自動再送しない。結果採用証跡・履歴解決・claim/予約解除は引き続き未実装。通常UI、実Supabase、本番、既存研究データへ未接続。
+
+## Stage 2Z-5C：同一requestの受領照会と永続保持
+
+`CloudUpdateBinding.recoverReservedReceipt`を追加。実送信を接続する前に不確定要求の復旧経路を整える。開発opt-inで期待proofをawait前に固定し、bindReservedによる現行authority/baseline・初回journal・実Base原本/science/予約の照合を行う。sendAttemptの存在を要求し、予約の完全一致6フィールドpayloadを既存client.recoverReceiptへ渡す。save/upload、新規request、試行再取得は呼び出さない。認証情報を結果や履歴へ含めない。
+
+RPC後にbindingとjournal全rowを再照合し、remote照会を跨ぐ初回authority/baseline全体も比較する。receiptはjournalの厳密なschema/scope/revision検査と完全一致CASで保持し、記録後にもbinding・baselineを確認する。並行receipt追加によるrow変化は保守的に拒否し、同じrequestで再照会する。初回受領時刻・sendAttempt・pending/active claim/予約を保持する。
+
+結果はretained-reserved-update-receiptまたはreserved-update-receipt-absent、常にrevalidation-required。既存受領証跡があるのにRPCが不存在を返す場合はCLOUD_BINDING_RECEIPT_CHANGEDで拒否する。不存在は未送信の証明でなく、再送/解除/新規要求への置換を許可しない。取消・通信断・commit後応答消失でも履歴を保持する。
+
+receiptの観測は最新remote文書・原本の照合や結果採用ではない。複数DBとremoteは非原子的であり、再読は分散lockではない。通常UI、本番、実Supabase、既存研究データは未操作。次は統合senderのfresh検証→試行CAS→server CASと、その結果の全原本/science検証・採用証跡を実装する。
+
+単体試験は不存在、offline、改変receipt、authority/baseline変化、受領記録後応答消失、同一receipt retry、既存receiptと不存在の矛盾、試行保持を検証。実Chromiumには実project/base/journal DBを用いた二タブ照会、reload、不存在での保持、初回原本/履歴保持を追加。remoteは合成adapterであり実環境の合格とはしない。追加browser試験の結果は対象HEADのCIで確認する。
