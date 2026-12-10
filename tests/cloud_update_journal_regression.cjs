@@ -655,6 +655,28 @@ async function main(){
  const postCancelIntent=intentFixture(),postCancelSignal=new AbortController();await assert.rejects(Binding.recordResolvedClosure({...closureArgs,signal:postCancelSignal.signal,updateJournal:{...postCancelIntent.j,recordClosureIntent:async input=>{const row=await postCancelIntent.j.recordClosureIntent(input);postCancelSignal.abort();return row;}}}),/CANCELLED/);assert.ok((await postCancelIntent.j.read(linked.id)).closureIntent);
  assert.deepEqual(await sender.j.read(linked.id),savedResolution);
 
+ const baseClosureArgs={...closureArgs,updateJournal:integrationIntent.j};
+ const preparedClosure=await Binding.prepareBaseClosure(baseClosureArgs);
+ assert.equal(preparedClosure.state,'prepared-cloud-base-closure');assert.equal(preparedClosure.cacheState,'revalidation-required');
+ assert.deepEqual(preparedClosure.proposal.expectedJournal,intentDone.row);assert.deepEqual(preparedClosure.proposal.expectedAdoption,evidence);
+ assert.deepEqual(preparedClosure.proposal.origin,proof.binding.origin);assert.equal(preparedClosure.proposal.requestId,linked.id);
+ assert.equal(preparedClosure.proposalSha256,await hash(preparedClosure.proposal,'cloud-base-closure-proposal-v1'));
+ const preparedCaller=structuredClone(proof),preparingClosure=Binding.prepareBaseClosure({...baseClosureArgs,expectedProvenance:preparedCaller});preparedCaller.binding.origin.localId='changed';assert.deepEqual(await preparingClosure,preparedClosure);
+ await assert.rejects(Binding.prepareBaseClosure(closureArgs),/CLOSURE_REQUIRED/);assert.deepEqual(await sender.j.read(linked.id),savedResolution);
+ await assert.rejects(Binding.prepareBaseClosure({...baseClosureArgs,client:{...resultClient,recoverReceipt:async()=>null}}),/RECEIPT_CHANGED/);
+ await assert.rejects(Binding.prepareBaseClosure({...baseClosureArgs,baseStore:{...closureBase,revalidate:async()=>{throw Error('offline');}}}),/offline/);
+ const preparationAbort=new AbortController();
+ const preparationHash={digest:async(a,b)=>{if(new TextDecoder().decode(b).startsWith('cloud-base-closure-proposal-v1'))preparationAbort.abort();return webcrypto.subtle.digest(a,b);}};
+ await assert.rejects(Binding.prepareBaseClosure({...baseClosureArgs,subtle:preparationHash,signal:preparationAbort.signal}),/CANCELLED/);
+ const preparationChange={digest:async(a,b)=>{if(new TextDecoder().decode(b).startsWith('cloud-base-closure-proposal-v1'))current.baseline.storageRevision=6;return webcrypto.subtle.digest(a,b);}};
+ await assert.rejects(Binding.prepareBaseClosure({...baseClosureArgs,subtle:preparationChange}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;
+ let missingAdoption=false;
+ const preparationBase={...closureBase,readResultAdoption:async()=>missingAdoption?null:closureBase.readResultAdoption()};
+ const adoptionChange={digest:async(a,b)=>{if(new TextDecoder().decode(b).startsWith('cloud-base-closure-proposal-v1'))missingAdoption=true;return webcrypto.subtle.digest(a,b);}};
+ await assert.rejects(Binding.prepareBaseClosure({...baseClosureArgs,baseStore:preparationBase,subtle:adoptionChange}),/ADOPTION_CHANGED/);
+ assert.deepEqual(await integrationIntent.j.read(linked.id),intentDone.row);
+ assert.deepEqual(await Binding.prepareBaseClosure(baseClosureArgs),preparedClosure);
+
  }
  console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');
 }

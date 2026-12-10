@@ -501,3 +501,25 @@ resolved reserved rowへ厳密な`closureIntent`を一度だけ追加する。�
 remote、Base、project、初回journal、更新journalは単一transactionにできない。最後のremote観測後の更新を防ぐlockはなく、commit後失敗は証跡取消ではない。今後の解除工程では、これを歴史的な開始証跡として使い、Base側の永続終了対応→journal claim終了の順序と各途中状態を設計する必要がある。過去証跡から現在cache/edit/send権限を作らず、元予約/旧draft/原本/全履歴を保持したままactive占有と履歴を分離する。現在のproject unique採用、旧draft head/予約は維持し新編集を拒否する。
 
 合成unitはschema/domain/元row保持、入力固定、stale、二タブCAS、quota、commit後取消、hash後baseline変化、記録後baseline変化、応答消失とnetwork-free復旧を検証。実Chromiumは実DBで後続revision/同サイズremote原本破損、quota、応答消失/reload/二タブ復旧、復旧時local原本破損、v1〜v5 upgrade・旧版/blocked拒否、v5 resolved履歴を使う二タブCAS、元原本/初回全履歴保持を検証する。実ステージング未検証、通常UI未接続、本番未反映を維持する。
+
+## Stage 2Z-5H-C：Base終了対応の準備と後続commit順序
+
+親89586b0aのCI48646452052 attempt1で全3ジョブ・明示Chromium・Windows packaging成功を確認して、`Binding.prepareBaseClosure`を追加する。記録済み終了intentと実Base採用の対応を固定する、開発専用のメモリ内準備である。Base5/journal6を維持し、新しい永続終了markerや解除はまだ実装しない。
+
+期待proofをawait前cloneし、同一proofのresolved journalとclosureIntentの存在を最初に要求する。不存在からintentを自動作成しない。内部verifyResolvedResultForClosureを毎回実行し、実Base両snapshotの原本/science、採用/current selection/終了draft、現行authority/初回履歴/予約、同一request受領と現在remote結果を再検証する。記録済みintentのnetwork-free復旧だけではこの準備を成功させない。
+
+proposalはprotocol、kind=`cloud-base-closure-proposal-development`、requestId、projectId、origin、expectedJournal（intent付きresolved全row）、expectedAdoption（実Baseとの一致を検証済みの採用全row）の7フィールド。cloud-base-closure-proposal-v1 domainでSHA-256を計算する。hash後にも歴史復旧で実Base原本/採用/selection/終了draftと全journalを再照合し、呼出しを跨ぐ初回baselineの不変性を確認する。返り値はprepared-cloud-base-closure/revalidation-requiredとproposal/proposalSha256であり、永続的な鮮度や解除権限ではない。
+
+### 次の永続化で必要な順序（未実装）
+
+1. 同じrequestの記録済みintentを必要とし、上記fresh準備を内部で実行する。外部の過去proposalを受け取って検証を省略しない。
+2. Base内の単一transactionで元採用・現在selection・旧draft/予約の完全一致CASとimmutable終了対応のaddを行う。元採用/旧draft/予約/原本は削除せず、履歴とactive占有の扱いを分離する。journalは別DBなのでこのtransactionに含まれない。
+3. Base終了対応を再読して原本/scienceと対応を検証する。ここで停止した状態は「Base終了対応済み、journal占有中」として保持し、同じrequestから復旧する。
+4. journal側の元intent付きresolved全row CASで、Base終了対応を結ぶ証跡とclaim終了を一緒に記録する。Base成功出力だけで終了しない。新規claimはその証跡の検証と排他設計が揃うまで拒否する。
+5. 次編集サイクルは別途fresh base照合と世代CASを行う。旧closure/receiptを新しい編集・送信許可へ転用しない。
+
+Baseのproject unique採用・旧draft head/予約に依存する現在のread/assert関数は、この後続工程で歴史読取とactive状態を明確に分ける必要がある。今回その制約を迂回せず、claim/予約は占有維持する。原本の複数回検証による転送/メモリ上限の全呼出最適化は未実施である。
+
+取消、通信断、後続remote revision、原本破損、hash中baseline/採用変化ではproposalを成功として返さず、全履歴・原本・占有を保持する。remote/各DBは非原子的で、最終確認直後の更新を防ぐ分散lockはない。後続commit後の失敗も元証跡を取り消す根拠にはならない。実ステージング未検証、通常UI未接続、本番未反映。
+
+合成unitはproposal digest・全row対応、入力固定、intent不存在（新規作成なし）、receipt不在、offline、hash中取消/baseline/実Base採用変化、履歴保持を検証する。実Chromiumでは実DBと合成remoteによる二タブ一致、後続revision、同サイズremote原本破損、reload再検証、元原本・初回履歴・採用・journal保持を検証する。

@@ -413,5 +413,31 @@
   if(!same(baseline,await storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');active();
   return {state:alreadyRecorded?'recovered-resolved-update-closure-intent':'recorded-resolved-update-closure-intent',cacheState:'revalidation-required',alreadyRecorded,row:final};
  }
- return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult,prepareResultAdoption,adoptReservedResult,verifyResultAdoption,resolveReservedResult,verifyResolvedResultForClosure,recordResolvedClosure};
+ // Prepare the exact cross-DB closure correspondence. A stored intent alone
+ // never bypasses fresh verification, and absence never creates an intent.
+ async function prepareBaseClosure(args={}){
+  if(args.enableDevelopment!==true)throw fail('CLOUD_BINDING_DISABLED');
+  const expected=provenance.validatePrepared(args.expectedProvenance),frozen={...args,expectedProvenance:expected},b=expected.binding;
+  const {updateJournal,storage,signal,subtle=globalThis.crypto?.subtle}=frozen;
+  if(typeof updateJournal?.read!=='function'||typeof storage?.readCloudAuthority!=='function')throw fail('CLOUD_BINDING_INPUT');
+  if(typeof subtle?.digest!=='function')throw fail('CLOUD_HASH_UNAVAILABLE');
+  const active=()=>{if(signal?.aborted)throw fail('CLOUD_BINDING_CANCELLED');};
+  active();const start=structuredClone(await updateJournal.read(b.requestId,{signal}));active();
+  if(start?.state!=='resolved'||!start.closureIntent||!same(start.provenance,expected))throw fail('CLOUD_BINDING_CLOSURE_REQUIRED');
+  const baseline=structuredClone(await storage.readCloudAuthority(b.origin.localId));active();
+  const fresh=await verifyResolvedResultForClosure(frozen);active();
+  if(!same(fresh.row,start))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+  const proposal={protocol:1,kind:'cloud-base-closure-proposal-development',
+   requestId:b.requestId,projectId:b.projectId,origin:structuredClone(b.origin),
+   expectedJournal:start,expectedAdoption:structuredClone(start.resolution.adoption)};
+  const raw=await subtle.digest('SHA-256',new TextEncoder().encode('cloud-base-closure-proposal-v1\n'+canonical(proposal)));active();
+  const proposalSha256=Array.from(new Uint8Array(raw),x=>x.toString(16).padStart(2,'0')).join('');
+  // Recheck actual local originals/adoption/selection/closed draft after hash,
+  // not just the cached journal's copy of adoption.
+  const after=await resolveReservedResult({...frozen,requireResolved:true});active();
+  if(!same(after.row,start))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+  if(!same(baseline,await storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');active();
+  return {state:'prepared-cloud-base-closure',cacheState:'revalidation-required',proposal,proposalSha256};
+ }
+ return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult,prepareResultAdoption,adoptReservedResult,verifyResultAdoption,resolveReservedResult,verifyResolvedResultForClosure,recordResolvedClosure,prepareBaseClosure};
 });
