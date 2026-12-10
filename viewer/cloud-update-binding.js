@@ -104,5 +104,40 @@
   if(!same(local,await frozen.storage.readCloudAuthority(expected.binding.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');
   active();return {state:'retained-reserved-update-receipt',cacheState:'revalidation-required',row:final.row};
  }
- return {bindReserved,verifyReservedBase,recoverReservedReceipt};
+ // Integrated development sender: no reusable send permit escapes this call.
+ async function sendReserved(args={}){
+  if(args.enableDevelopment!==true)throw fail('CLOUD_BINDING_DISABLED');
+  const {client,masterPassword,signal,updateJournal,attemptId}=args;
+  if(typeof client?.uploadSession!=='function'||typeof client?.saveProject!=='function'||typeof updateJournal?.recordSendAttempt!=='function'||typeof updateJournal?.retainReceipt!=='function'||typeof masterPassword!=='string'||!masterPassword.trim()||typeof attemptId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(attemptId))throw fail('CLOUD_BINDING_INPUT');
+  const expected=provenance.validatePrepared(args.expectedProvenance),frozen={...args,expectedProvenance:expected};
+  const payload=structuredClone(expected.binding.reservation.payload);
+  const active=()=>{if(signal?.aborted)throw fail('CLOUD_BINDING_CANCELLED');};
+  const initial=await bindReserved(frozen);active();
+  if(initial.row.sendAttempt||initial.row.receiptEvidence)throw fail('CLOUD_BINDING_ATTEMPT_REQUIRES_RECOVERY');
+  const baseline=structuredClone(await frozen.storage.readCloudAuthority(expected.binding.origin.localId));active();
+  if(!baseline?.baseline||!same(baseline.authority,expected.binding.initialHistory.resolution.authority))throw fail('CLOUD_BINDING_AUTHORITY_CHANGED');
+  // Existing paths are reused; this capability is required by save RPC even
+  // though this fixed-original draft does not upload any new assets.
+  const session=structuredClone(await client.uploadSession(masterPassword,payload.projectId,payload.requestId,payload.expectedRevision,{signal}));active();
+  const validSession=()=>session?.protocol===1&&session.bucket==='cloud-originals-v1'&&session.object_prefix===payload.projectId+'/'+payload.requestId+'/'&&/^[0-9a-f]{64}$/.test(session.token||'')&&Number.isFinite(Date.parse(session.expires_at))&&Date.parse(session.expires_at)>Date.now();
+  if(!validSession())throw fail('CLOUD_BINDING_SESSION');
+  const verified=await verifyReservedBase(frozen);active();
+  if(!same(initial.row,verified.row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+  const attempt=structuredClone(await updateJournal.recordSendAttempt({expectedRow:verified.row,attemptId,signal}));active();
+  const required={...verified.row,sendAttempt:attempt?.row?.sendAttempt};
+  if(attempt?.state!=='recorded-update-send-attempt'||attempt.cacheState!=='revalidation-required'||!same(attempt.row,required)||attempt.row.sendAttempt?.attemptId!==attemptId||attempt.row.sendAttempt?.requestId!==payload.requestId||attempt.row.sendAttempt?.bindingSha256!==expected.bindingSha256)throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+  const bound=await bindReserved(frozen);active();
+  if(!same(bound.row,attempt.row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+  if(!same(baseline,await frozen.storage.readCloudAuthority(expected.binding.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');
+  active();if(!validSession())throw fail('CLOUD_BINDING_SESSION');
+  // Only this invocation that won the one-way CAS reaches saveProject once.
+  // Any error after attempt recording is ambiguous and must use receipt lookup.
+  const receipt=structuredClone(await client.saveProject(masterPassword,{...structuredClone(payload),session}, {signal}));active();
+  const recorded=structuredClone(await updateJournal.retainReceipt({expectedRow:attempt.row,receipt,signal}));active();
+  const final=await bindReserved(frozen);active();
+  if(!same(recorded,final.row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+  if(!same(baseline,await frozen.storage.readCloudAuthority(expected.binding.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');
+  active();return {state:'sent-reserved-update-receipt-retained',cacheState:'revalidation-required',row:final.row};
+ }
+ return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved};
 });

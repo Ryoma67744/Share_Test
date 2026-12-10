@@ -386,6 +386,25 @@ async function main(){
  await assert.rejects(Binding.recoverReservedReceipt(recoveryArgs),/CLOUD_BINDING_RECEIPT_CHANGED/);
  await assert.rejects(restart.recordSendAttempt({expectedRow:recoveredReceipt.row,attemptId}),/RECOVERY_REQUIRED/);
  assert.deepEqual(await f.journal.read(projectId),history);
+ async function senderFixture(){
+  const m=memoryUpdate(),j=Update.create({indexedDB:m.indexedDB,dbName:'cloud-update-dev-sender',enableDevelopment:true,subtle:webcrypto.subtle});let sends=0,sessions=0;
+  const client={...remoteArgs.client,uploadSession:async(pw,pid,rid,rev)=>{sessions++;assert.equal(pid,projectId);assert.equal(rid,proof.binding.requestId);assert.equal(rev,1);return {protocol:1,bucket:'cloud-originals-v1',object_prefix:pid+'/'+rid+'/',token:'a'.repeat(64),expires_at:new Date(Date.now()+60000).toISOString()};},saveProject:async(pw,input)=>{sends++;const {session,...payload}=input;assert.deepEqual(payload,proof.binding.reservation.payload);assert.equal(session.token,'a'.repeat(64));return structuredClone(rsReceipt);}};
+  return {m,j,client,args:{...remoteArgs,client,updateJournal:j,attemptId},counts:()=>({sends,sessions})};
+ }
+ const sender=await senderFixture();const sent=await Binding.sendReserved(sender.args);assert.equal(sent.state,'sent-reserved-update-receipt-retained');assert.equal(sent.cacheState,'revalidation-required');assert.equal(sender.counts().sends,1);assert.ok(!JSON.stringify(sent).includes('synthetic-only'));
+ await assert.rejects(Binding.sendReserved(sender.args),/REQUIRES_RECOVERY/);assert.equal(sender.counts().sends,1);
+ const racingSender=await senderFixture();const sendResults=await Promise.allSettled([Binding.sendReserved(racingSender.args),Binding.sendReserved({...racingSender.args,attemptId:secondAttemptId})]);assert.equal(sendResults.filter(x=>x.status==='fulfilled').length,1);assert.equal(racingSender.counts().sends,1);
+ const badSession=await senderFixture();await assert.rejects(Binding.sendReserved({...badSession.args,client:{...badSession.client,uploadSession:async()=>({token:'bad'})}}),/CLOUD_BINDING_SESSION/);assert.equal(badSession.counts().sends,0);assert.equal((await badSession.j.read(proof.binding.requestId)).sendAttempt,undefined);
+ const conflictSender=await senderFixture();await assert.rejects(Binding.sendReserved({...conflictSender.args,client:{...conflictSender.client,saveProject:async()=>{throw Error('cloud_revision_conflict');}}}),/cloud_revision_conflict/);assert.ok((await conflictSender.j.read(proof.binding.requestId)).sendAttempt);
+ const lostSender=await senderFixture();let dispatched=0;
+ const lostSendArgs={...lostSender.args,client:{...lostSender.client,saveProject:async()=>{dispatched++;throw Error('save response lost');},recoverReceipt:async()=>rsReceipt}};
+ await assert.rejects(Binding.sendReserved(lostSendArgs),/save response lost/);await assert.rejects(Binding.sendReserved(lostSendArgs),/REQUIRES_RECOVERY/);assert.equal(dispatched,1);
+ assert.equal((await Binding.recoverReservedReceipt(lostSendArgs)).state,'retained-reserved-update-receipt');
+ const cancelledSender=await senderFixture(),sendAbort=new AbortController();cancelledSender.m.afterCommit=()=>{if([...cancelledSender.m.rows.values()].some(r=>r.sendAttempt))sendAbort.abort();};
+ await assert.rejects(Binding.sendReserved({...cancelledSender.args,signal:sendAbort.signal}),/CANCELLED/);assert.equal(cancelledSender.counts().sends,0);assert.ok((await cancelledSender.j.read(proof.binding.requestId)).sendAttempt);
+ const changedSender=await senderFixture(),recordAttempt=changedSender.j.recordSendAttempt;changedSender.j.recordSendAttempt=async args=>{const value=await recordAttempt(args);current.baseline.storageRevision=6;return value;};
+ await assert.rejects(Binding.sendReserved(changedSender.args),/CLOUD_BINDING_BASELINE_CHANGED/);assert.equal(changedSender.counts().sends,0);current.baseline.storageRevision=5;
+ assert.deepEqual(await f.journal.read(projectId),history);
  console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

@@ -141,3 +141,7 @@ verifyReservedBaseで現行bindingと実Base.revalidateを接続し、選択snap
 ### Stage 2Z-5Cの追加境界
 
 実送信に先立ちrecoverReservedReceiptで同一request/完全一致payloadの読取専用RPC照会を接続。現在bindingと初回baselineを前後比較し、receiptを厳密CASで保持する。不在でも試行/claim/予約を保持して再送しない。受領証跡は結果採用や最新remote原本検証を意味しない。次は統合senderと保存結果の検証・採用。詳細と合成テスト範囲はStage 2Z4を参照。
+
+### Stage 2Z-5Dの追加境界
+
+sendReservedが内部fresh検証・一方向試行CAS・server revision CAS保存を接続する。予約の既存asset pathsを再利用しsessionだけを取得する。試行後の失敗は元requestの読取復旧へ進み再送しない。受領保持までで、保存結果全原本/scienceの再取得検証、採用、解決/解除は未実装。非原子的なlocal DB/remote間の制約を維持する。通常UI・本番・実データには未接続。詳細はStage 2Z4文書。

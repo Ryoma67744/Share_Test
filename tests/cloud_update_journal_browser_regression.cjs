@@ -302,6 +302,22 @@ async function main(){
   await a.reload();await a.waitForFunction(()=>window.ready);
   assert.deepEqual(await recoverReceipt(a,bindingProof,bindingDb,attemptReceipt),receiptRetries[0]);
   assert.deepEqual(await a.evaluate(x=>snapshot(x),fifth),fifthBefore);assert.deepEqual(await a.evaluate(x=>snapshot(x),fourth),fourthBefore);
+  const sixth=await a.evaluate(()=>seed('6'));
+  const sixthHistory=await a.evaluate(async()=>{await CloudPendingResolution.resolveVerifiedPending(args);return journal.read(args.projectId);});
+  const sixthBefore=await a.evaluate(x=>snapshot(x),sixth);
+  const sendProof=await a.evaluate(value=>prepareReserved(value),{input:sixth,initialHistory:sixthHistory,requestId:'dededede-dede-4ede-8ede-dededededede'});
+  const sentResult=await a.evaluate(async proof=>{
+   const baseStore=CloudBaseStore.create({dbName:lastReservedBaseName,enableDevelopment:true});let saves=0;
+   const client={...lastReservedClient,uploadSession:async(pw,pid,rid,rev)=>{if(rev!==1)throw Error('wrong base');return {protocol:1,bucket:'cloud-originals-v1',object_prefix:pid+'/'+rid+'/',token:'a'.repeat(64),expires_at:new Date(Date.now()+60000).toISOString()};},saveProject:async(pw,input)=>{saves++;const {session,...payload}=input;if(JSON.stringify(payload)!==JSON.stringify(proof.binding.reservation.payload))throw Error('wrong save payload');return {protocol:1,id:payload.projectId,request_id:payload.requestId,revision:2,updated_at:new Date().toISOString()};}};
+   const input={enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal:updates,client,masterPassword:lastReservedPassword,attemptId:crypto.randomUUID()};
+   const result=await CloudUpdateBinding.sendReserved(input);let retry;
+   try{await CloudUpdateBinding.sendReserved(input);retry='unexpected';}catch(e){retry=e.code;}
+   return {result,retry,saves};
+  },sendProof);
+  assert.equal(sentResult.result.state,'sent-reserved-update-receipt-retained');assert.equal(sentResult.result.cacheState,'revalidation-required');assert.equal(sentResult.saves,1);assert.equal(sentResult.retry,'CLOUD_BINDING_ATTEMPT_REQUIRES_RECOVERY');
+  await a.reload();await a.waitForFunction(()=>window.ready);
+  assert.deepEqual(await a.evaluate(id=>updates.read(id),sendProof.binding.requestId),sentResult.result.row);
+  assert.deepEqual(await a.evaluate(x=>snapshot(x),sixth),sixthBefore);
   assert.deepEqual(errors,[]);
   console.log('Cloud update journal browser: PASS (legacy/reserved two-tab exclusion, exact retry, restart, lost response, quota rollback, one-way send attempts, v1/v2 upgrade and immutable original history/bytes)');
  }finally{if(browser)await browser.close();await new Promise(r=>server.close(r));}
