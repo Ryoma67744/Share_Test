@@ -547,3 +547,15 @@ remote・Base・project・初回/更新journalは単一transactionではない�
 合成unitで入力固定、元row完全一致、同一request retry/二タブ、stale/異なる対応、quota、hash後guard、commit後取消・remote進行・同サイズ原本破損、digest改変と元履歴保持を検証する。実Chromiumでv1–v5追加upgrade・blocked/旧固定version拒否、実Base/project/journalの終了対応、二タブretry、応答消失/reload、quota、後続revision/原本破損拒否と原本/履歴/占有保持を検証する。
 
 本工程のローカル検証は全非browser127/127、対象Base/journal unit、実Chromium Base/journal（PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/tmp/chromium）、syntax/diffレビューが合格。追加unitの変数名重複とstale fixtureの構造不整合は開発中に修正し、既存assertの削除・緩和やtimeout変更は行っていない。新commitのUbuntu/Windows/PostgreSQL・明示browser/packagingはGitHub CIで別途確認する。
+
+## Stage 2Z-5H-E：終了対応の実在・journal対応検証
+
+親f4957bc9のCI48668527410 attempt1で全3ジョブ・明示Chromium・Windows packaging成功を確認して、`Base.validateClosureRecord`と`Binding.verifyBaseClosure`を追加する。Base6/journal6を維持する。前者は厳密10fieldの構造clone validatorであり、原本・digest・権限を保証するAPIではない。
+
+verifyBaseClosureは期待proofをawait前固定し、現行初回baselineを保持する。実Base.readResultClosureの存在と厳密な返却envelopeを最初に要求する。不在からmarkerを作らず、内部prepareBaseClosureで同一request receipt・現在remote結果・実Base原本/science・採用selection/終了draft・authority/初回履歴・intent付きresolved全rowをfresh再検証する。終了rowのrequest/project/adoption/intent/proposal hashを、この内部準備から再構成した対応と完全一致させる。終了rowのcloud-base-result-closure-v1 digestも独立再計算する。有効なdigestでも別proposalを指す証跡は拒否する。
+
+hash後に実Base終了rowを再読し、元rowとの完全一致を要求する。その後歴史復旧で実Base両原本/science・採用・selection・終了draft・現在authority/初回履歴を検証し、全journal rowと初回baselineを再照合する。返り値はverified-reserved-base-closure/revalidation-required、closure、row。過去の検証出力を入力にしてfresh照合を省略しない。別DB/remoteは非原子的であり、最終観測直後の変化を防ぐlockではない。
+
+この工程はclaim終了CASに先立つ対応validatorである。journalのactiveProjectId/activeLocalIdを除くと既存pending/resolved/intentのdigest再構成が変わるため、元占有fieldを歴史として復元できる形式と、終了後の同一request復旧を後続CASで設計する。現時点ではclaim/予約を解除せず、Base終了marker・旧draft・採用・全原本履歴を保持する。次編集サイクル、通常UI、本番は未有効化、独立ステージング未検証。
+
+合成unitで厳密schema/digest、別proposal、入力固定、不存在、再読変化、hash中取消/baseline変化、journal不変を検証する。実Chromiumでは実Base/project/journalと合成remoteを使い、不在時非作成、二タブ、後続revision、同サイズremote原本破損、reload、終了証跡/元履歴保持を確認する。

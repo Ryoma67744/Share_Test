@@ -507,9 +507,6 @@
    if(canonical(after.adoption)!==canonical(recorded))throw fail('CLOUD_ADOPTION_CORRUPT');
    return verifyAdoption(recorded,signal);
   }
-  function validateClosure(row){
-   if(!exact(row,['id','projectId','protocol','kind','adoptionSha256','closureIntentSha256','proposalSha256','recordedAt','cacheState','closureSha256'])||!uuid(row.id)||!uuid(row.projectId)||row.protocol!==1||row.kind!=='cloud-base-result-closure-development'||!stamp(row.recordedAt)||row.cacheState!=='revalidation-required'||!['adoptionSha256','closureIntentSha256','proposalSha256','closureSha256'].every(k=>hash(row[k])))throw fail('CLOUD_CLOSURE_CORRUPT');
-  }
   async function verifyClosure(row,adoption,signal){
    validateClosure(row);const unsigned=structuredClone(row);delete unsigned.closureSha256;
    if(row.id!==adoption.id||row.projectId!==adoption.projectId||row.adoptionSha256!==adoption.adoptionSha256||await draftDigest(unsigned,'cloud-base-result-closure-v1',signal)!==row.closureSha256)throw fail('CLOUD_CLOSURE_CORRUPT');
@@ -548,7 +545,11 @@
   return {recordResultClosure,readResultClosure,adoptReservedResult,readResultAdoption,capture,captureExpected,read,revalidate,select,readSelection,beginDraft,readDraft,updateDraft,reserveDraftSave,readSaveReservation};
  }
  // Structural metadata validation only; original bytes require an instance read.
+  function validateClosure(row){
+   if(!exact(row,['id','projectId','protocol','kind','adoptionSha256','closureIntentSha256','proposalSha256','recordedAt','cacheState','closureSha256'])||!uuid(row.id)||!uuid(row.projectId)||row.protocol!==1||row.kind!=='cloud-base-result-closure-development'||!stamp(row.recordedAt)||row.cacheState!=='revalidation-required'||!['adoptionSha256','closureIntentSha256','proposalSha256','closureSha256'].every(k=>hash(row[k])))throw fail('CLOUD_CLOSURE_CORRUPT');
+  }
  function validateReservationRecord(value){const row=structuredClone(value);validateReservation(row);return row;}
  function validateAdoptionRecord(value){const row=structuredClone(value);validateAdoption(row);return row;}
- return {create,validateReservationRecord,validateAdoptionRecord};
+ function validateClosureRecord(value){const row=structuredClone(value);validateClosure(row);return row;}
+ return {create,validateReservationRecord,validateAdoptionRecord,validateClosureRecord};
 });

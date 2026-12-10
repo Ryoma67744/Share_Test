@@ -341,7 +341,7 @@ async function main(){
    const payload=proof.binding.reservation.payload,baseStore=CloudBaseStore.create({dbName,enableDevelopment:true}),controller=new AbortController();let revision=mode.endsWith('-later')?3:2,saves=0,network=0;
    const client={recoverReceipt:async()=>receipt,getProject:async()=>({protocol:1,id:payload.projectId,revision,display_name:payload.displayName,document:structuredClone(payload.document),asset_paths:structuredClone(payload.assetPaths),updated_at:receipt.updated_at}),
     readSession:async(pw,id,rev)=>({protocol:1,bucket:'cloud-originals-v1',project_id:id,revision:rev,token:'a'.repeat(64),expires_at:new Date(Date.now()+60000).toISOString()}),
-    download:async()=>{if(mode==='offline')throw Error('offline');return new Blob([(mode==='corrupt'||mode==='closure-corrupt'||mode==='intent-corrupt'||mode==='base-closure-corrupt'||mode==='record-base-closure-corrupt')?original.toUpperCase():original]);},saveProject:()=>{saves++;throw Error('unexpected resend');}};
+    download:async()=>{if(mode==='offline')throw Error('offline');return new Blob([(mode==='corrupt'||mode==='closure-corrupt'||mode==='intent-corrupt'||mode==='base-closure-corrupt'||mode==='record-base-closure-corrupt'||mode==='verify-base-closure-corrupt')?original.toUpperCase():original]);},saveProject:()=>{saves++;throw Error('unexpected resend');}};
    for(const key of ['recoverReceipt','getProject','readSession','download']){const original=client[key];client[key]=async(...args)=>{network++;if(mode==='resolve-history'||mode==='intent-history')throw Error('recovery network forbidden');return original(...args);};}
    const record=updates.recordResultSnapshot,put=IDBObjectStore.prototype.put,add=IDBObjectStore.prototype.add;
    if(mode==='record-base-closure-quota')IDBObjectStore.prototype.add=function(value,...rest){if(this.name==='resultClosures')throw new DOMException('synthetic quota','QuotaExceededError');return add.call(this,value,...rest);};
@@ -360,7 +360,7 @@ async function main(){
    }};
    if(mode==='resolve-lost')wrapped.resolveResultAdoption=async input=>{await updates.resolveResultAdoption(input);throw Error('resolution response lost');};
    if(mode==='intent-lost')wrapped.recordClosureIntent=async input=>{await updates.recordClosureIntent(input);throw Error('intent response lost');};
-   try{return {result:await CloudUpdateBinding[mode.startsWith('record-base-closure')?'recordBaseClosure':mode.startsWith('base-closure')?'prepareBaseClosure':mode.startsWith('intent')?'recordResolvedClosure':mode.startsWith('closure')?'verifyResolvedResultForClosure':mode.startsWith('resolve')?'resolveReservedResult':mode.startsWith('verify-adoption')?'verifyResultAdoption':mode.startsWith('adopt')?'adoptReservedResult':mode==='prepare'?'prepareResultAdoption':'captureReservedResult']({enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal:wrapped,client,masterPassword:'synthetic-result',signal:controller.signal}),saves,...((mode.startsWith('resolve')||mode.startsWith('intent'))?{network}:{})};}
+   try{return {result:await CloudUpdateBinding[mode.startsWith('verify-base-closure')?'verifyBaseClosure':mode.startsWith('record-base-closure')?'recordBaseClosure':mode.startsWith('base-closure')?'prepareBaseClosure':mode.startsWith('intent')?'recordResolvedClosure':mode.startsWith('closure')?'verifyResolvedResultForClosure':mode.startsWith('resolve')?'resolveReservedResult':mode.startsWith('verify-adoption')?'verifyResultAdoption':mode.startsWith('adopt')?'adoptReservedResult':mode==='prepare'?'prepareResultAdoption':'captureReservedResult']({enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal:wrapped,client,masterPassword:'synthetic-result',signal:controller.signal}),saves,...((mode.startsWith('resolve')||mode.startsWith('intent'))?{network}:{})};}
    catch(e){return {error:typeof e.code==='string'?e.code:e.name,message:e.message,saves};}
    finally{IDBObjectStore.prototype.put=put;IDBObjectStore.prototype.add=add;}
   },{proof:sendProof,dbName:sendBaseDb,receipt:sentResult.result.row.receiptEvidence.receipt,original:syntheticOriginal,mode});
@@ -485,10 +485,16 @@ async function main(){
   assert.equal((await captureResult(a,'record-base-closure-later')).error,'CLOUD_BASE_REMOTE_CHANGED');
   assert.equal((await captureResult(a,'record-base-closure-corrupt')).error,'CLOUD_ORIGINAL_MISMATCH');
   assert.equal((await captureResult(a,'record-base-closure-quota')).error,'QuotaExceededError');assert.equal(await readBaseClosure(a),null);
+  assert.equal((await captureResult(a,'verify-base-closure')).error,'CLOUD_BINDING_CLOSURE_REQUIRED');assert.equal(await readBaseClosure(a),null);
   const lostBaseClosures=await Promise.all([a,b].map(page=>captureResult(page,'record-base-closure-lost')));for(const value of lostBaseClosures)assert.equal(value.message,'base closure response lost');
   const persistedBaseClosure=await readBaseClosure(a);assert.ok(persistedBaseClosure.closure.closureSha256);
   const recordedClosures=await Promise.all([a,b].map(page=>captureResult(page,'record-base-closure')));
   for(const value of recordedClosures){assert.equal(value.error,undefined,JSON.stringify(value));assert.equal(value.result.state,'recorded-reserved-base-closure');assert.equal(value.result.cacheState,'revalidation-required');assert.deepEqual(value.result.row,intentRow);assert.deepEqual(value.result.closure,persistedBaseClosure.closure);assert.equal(value.saves,0);}
+  const verifiedBaseClosures=await Promise.all([a,b].map(page=>captureResult(page,'verify-base-closure')));
+  for(const value of verifiedBaseClosures){assert.equal(value.error,undefined,JSON.stringify(value));assert.equal(value.result.state,'verified-reserved-base-closure');assert.deepEqual(value.result.closure,persistedBaseClosure.closure);assert.deepEqual(value.result.row,intentRow);assert.equal(value.saves,0);}
+  assert.deepEqual(verifiedBaseClosures[0],verifiedBaseClosures[1]);
+  assert.equal((await captureResult(a,'verify-base-closure-later')).error,'CLOUD_BASE_REMOTE_CHANGED');assert.equal((await captureResult(a,'verify-base-closure-corrupt')).error,'CLOUD_ORIGINAL_MISMATCH');
+  await a.reload();await a.waitForFunction(()=>window.ready);assert.deepEqual(await captureResult(a,'verify-base-closure'),verifiedBaseClosures[0]);assert.deepEqual(await readBaseClosure(a),persistedBaseClosure);
   assert.deepEqual(recordedClosures[0],recordedClosures[1]);
   await a.reload();await a.waitForFunction(()=>window.ready);assert.deepEqual(await captureResult(a,'record-base-closure'),recordedClosures[0]);
   assert.equal((await captureResult(a,'record-base-closure-later')).error,'CLOUD_BASE_REMOTE_CHANGED');assert.deepEqual(await readBaseClosure(a),persistedBaseClosure);

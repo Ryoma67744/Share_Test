@@ -696,6 +696,24 @@ async function main(){
  assert.deepEqual(await integrationIntent.j.read(linked.id),intentDone.row);assert.deepEqual(await Binding.recordBaseClosure(persistArgs),persisted);
 
 
+ const closureUnsigned={id:linked.id,projectId,protocol:1,kind:'cloud-base-result-closure-development',adoptionSha256:evidence.adoptionSha256,closureIntentSha256:intentDone.row.closureIntent.closureSha256,proposalSha256:preparedClosure.proposalSha256,recordedAt:'2026-12-11T00:00:00Z',cacheState:'revalidation-required'};
+ const checkedMarker={state:'recorded-cloud-base-result-closure',cacheState:'revalidation-required',closure:{...closureUnsigned,closureSha256:await hash(closureUnsigned,'cloud-base-result-closure-v1')}};
+ const verifyClosureArgs={...baseClosureArgs,baseStore:{...closureBase,readResultClosure:async()=>structuredClone(checkedMarker)}};
+ const verifiedClosure=await Binding.verifyBaseClosure(verifyClosureArgs);assert.equal(verifiedClosure.state,'verified-reserved-base-closure');assert.deepEqual(verifiedClosure.row,intentDone.row);
+ const cloneProof=structuredClone(proof),checkingClosure=Binding.verifyBaseClosure({...verifyClosureArgs,expectedProvenance:cloneProof});cloneProof.binding.origin.localId='changed';assert.deepEqual(await checkingClosure,verifiedClosure);
+ await assert.rejects(Binding.verifyBaseClosure({...verifyClosureArgs,baseStore:{...closureBase,readResultClosure:async()=>null}}),/CLOSURE_REQUIRED/);
+ for(const mutate of [r=>r.closure.extra=true,r=>r.closure.closureSha256='f'.repeat(64),r=>r.closure.closureIntentSha256='f'.repeat(64),r=>r.extra=true]){
+  const bad=structuredClone(checkedMarker);mutate(bad);await assert.rejects(Binding.verifyBaseClosure({...verifyClosureArgs,baseStore:{...closureBase,readResultClosure:async()=>bad}}),/CLOSURE/);
+ }
+ const different=structuredClone(checkedMarker);different.closure.proposalSha256='f'.repeat(64);const u=structuredClone(different.closure);delete u.closureSha256;different.closure.closureSha256=await hash(u,'cloud-base-result-closure-v1');
+ await assert.rejects(Binding.verifyBaseClosure({...verifyClosureArgs,baseStore:{...closureBase,readResultClosure:async()=>different}}),/CLOSURE_CHANGED/);
+ let closureReadCount=0;await assert.rejects(Binding.verifyBaseClosure({...verifyClosureArgs,baseStore:{...closureBase,readResultClosure:async()=>++closureReadCount===1?checkedMarker:null}}),/CLOSURE_CHANGED/);
+ const checkAbort=new AbortController(),checkHash={digest:async(a,b)=>{if(new TextDecoder().decode(b).startsWith('cloud-base-result-closure-v1'))checkAbort.abort();return webcrypto.subtle.digest(a,b);}};
+ await assert.rejects(Binding.verifyBaseClosure({...verifyClosureArgs,signal:checkAbort.signal,subtle:checkHash}),/CANCELLED/);
+ const changeHash={digest:async(a,b)=>{if(new TextDecoder().decode(b).startsWith('cloud-base-result-closure-v1'))current.baseline.storageRevision=6;return webcrypto.subtle.digest(a,b);}};
+ await assert.rejects(Binding.verifyBaseClosure({...verifyClosureArgs,subtle:changeHash}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;
+ assert.deepEqual(await integrationIntent.j.read(linked.id),intentDone.row);
+
  }
  console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');
 }
