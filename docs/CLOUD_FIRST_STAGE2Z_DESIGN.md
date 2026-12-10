@@ -1,0 +1,109 @@
+# Stage 2Z — 通常クラウド保存とキャッシュ更新の設計案
+
+本書はStage 2Yに続く通常保存の設計案である。以下の通常保存、最新cloudのcheckout、作業コピー、複数要求journalは未実装であり、通常UIも有効化しない。PR #295はDraftを維持し、mainへのマージ、本番SQL・Storage変更、既存研究データの移行を行わない。
+
+## 現行コードから確認できる前提
+
+- `cloud-pending-journal.js`はcloud UUIDをkeyとする一行の初回要求を保持する。Stage 2Yでresolvedになっても元rowを保持し、同じcloud/local IDの初回要求を拒否する。
+- `cloud-authority.js`と既存marker/fenceは初回revision 1の履歴に結び付く。authorityはcloud identityを選択するが、そのlocal baselineを最新キャッシュとして常時利用する許可にはならない。
+- `cloud-save-preflight.js`の`withPrepared`は借用lease内の原本hash・科学的復元と、exact local baselineの不変性を確認する。通常編集可能なクラウド作業領域のライフサイクルは持たない。
+- `cloud-private-client.js`と`supabase/cloud_private_v1.sql`には任意の期待revisionに対する保存CAS、request IDと完全一致payloadによる受領復旧、request別prefixへのimmutable原本アップロードがある。これらを通常保存の端末側状態遷移へ統合した実装はまだない。
+- `project-store-safety.js`の`readCloudAuthority`は初回markerのlocal revisionと記録時刻にbaselineを結び付ける。単にprojectを最新cacheへ書き換えると、この検証条件を破る。cacheを更新する前に、初回authority履歴と現行cacheの管理を分ける必要がある。
+- 現在のread sessionは観測したrevisionに対応するが、他端末の更新を止めるlockではない。
+
+## 守る条件
+
+1. 正本は選択済みcloud UUIDに一本化する。初回移行時のfenced baselineを通常編集のために解除しない。
+2. 編集を始める際のcloud revisionを明示し、保存はそのrevisionに対するCASとする。競合した編集を自動的に新revisionへ付け替えて送信しない。
+3. 初回履歴を含む全requestのID・payload・digest・receipt・検証・解決履歴を保持する。未解決要求を新request IDで置き換えない。
+4. 次の保存の許可は、履歴rowの`resolved`だけから導かない。現在のauthority、検証済みbase、保存対象draft、未解決要求の不存在を確認する。
+5. remote保存済み・local未反映の途中状態を扱う。通信失敗が「未保存」を意味するとは推測しない。
+6. キャッシュの置換、古いblobの回収、原本の削除を一つの工程へまとめない。新内容の検証と採用が終わるまで、復旧に必要な原本を保持する。
+
+## 状態とデータの分離
+
+| 領域 | 保存するもの | 制約 |
+|---|---|---|
+| 初回移行履歴 | Stage 2Yのresolved rowとauthority/fence/marker | 既存証跡を保持し、通常保存で再利用・削除しない。 |
+| 検証済みcloud snapshot | cloud UUID、revision、文書・manifestのdigest、検証した原本参照 | 他端末の更新により古くなる。検証したrevisionを明示する。 |
+| 作業コピー／draft | base revision、編集内容、原本参照、編集世代 | 正本ではなく未保存の作業である。古いbaseを隠さない。 |
+| 保存要求履歴 | request IDごとのimmutable payload、状態、receipt、検証・解決証跡 | 送信前に永続化。要求内容を後から変更しない。 |
+| active claim | cloud/local identityと進行中request ID | 同一端末の複数タブが同時に別要求を送らないよう、履歴作成と同じtransactionで排他する。 |
+
+専用の開発用journal DBでrequest IDをkeyとする履歴storeとactive claimを管理する案を第一候補とする。これにより初回journalの形式を保ち、低リスクな合成DB試験を始められる。一方、project DBとの間は別transactionになる。履歴とclaimの整合、初回履歴とauthorityの再確認、クラッシュ時の安全な再接続が必要であり、実装前にこの制約を検証する。
+
+同じDBへの追加による原子性との比較、将来のcache/draftの所有範囲、既存DB upgradeとの互換性を調べたうえで最終方式を確定する。本書だけを根拠に実データDBを移行しない。
+
+## 段階的な実装
+
+### 2Z-1：最新cloud候補の読み取り専用検証
+
+最初の安全な実装単位は、最新cloud文書と全原本から独立した候補を復元・検証する開発専用APIとする。初回履歴、journal、project DB、cache、draftへ書き込まず、通常UIも接続しない。
+
+- `getProject`でcloud identity、revision、文書とmanifestを取得・検査する。
+- 同じrevision用の`readSession`と`download`を用い、manifestのbyte countとSHA-256で全原本を照合する。
+- `cloud-document.js`の`restoreCandidate`で独立した候補を作り、`cloud-scientific-restore.js`のalignment/ratio検証と再シリアライズ照合を行う。元の科学的フィールドを欠落させない。
+- 完了前にcloudを再取得し、同じrevision・文書・manifestであることを確認する。途中更新、原本不一致、取消、offline、取得上限超過は成功にしない。
+- 結果は観測時点で検証した候補とrevisionであり、永続的な最新保証、local採用、編集権限、新しい保存要求の許可ではない。
+
+合成transportによる回帰テストから始める。実Supabase接続は隔離環境を確認した後に行う。この読み取り専用段階は、通常保存のUI仕様や新journal配置を未確定のままでも安全に進められる。
+
+### 2Z-2：複数要求journalの隔離試作
+
+合成DBだけで動作する開発専用journalとその回帰テストを追加する。通常UI・remote送信へは接続しない。
+
+- request IDごとのimmutable要求履歴と、同一cloud/localに一つだけのactive claimを同じtransactionで追加する。
+- 初回resolved履歴・authorityへの結び付きを明記し、渡された証跡だけでfresh verificationが済んだとは扱わない。
+- 同一request IDの別payloadを拒否する。元要求の完全一致復旧と、新規要求のclaimを異なるAPIにする。
+- 解決とclaim解放は、対応する受領・検証・採用証跡を要求する。履歴を削除せず、応答消失後の再読を可能にする。
+- quota abort、重複claim、stale CAS、二タブ、reload、途中停止、入力の非同期変更を検証する。
+
+初回resolved rowを新形式へ無断で移動したり、空きrowに戻したりしない。要求IDとcloud/localのunique制約・履歴参照方式は、試作の結果を踏まえて確定する。
+
+### 2Z-3：検証済みcloud候補のbase管理
+
+- 2Z-1の読み取り専用検証を、候補の永続化・採用プロトコルへ接続する。認証付きでcloud文書を取得し、schema、cloud ID、revision、manifestを検証する。
+- 全原本を検証可能な仮領域へ取得し、SHA-256とbyte countを確認する。科学的復元と再シリアライズも照合する。
+- 全転送後にremote文書を再取得し、検証対象revisionと文書が不変か確認する。変化していれば候補を最新として採用しない。
+- snapshotに観測revisionとdigestを結び付ける。後の編集・保存時にはそのbaseの古さを再確認する。
+- 途中失敗した候補で現在の安全なコピーを置き換えない。大容量処理の制限は別途測定し、単純に上限を上げない。
+
+### 2Z-4：管理された作業コピーとdraft
+
+- fencedな初回baselineを変更せず、検証済みcloud baseから明確に区別された作業領域を作る。
+- 編集世代、base revision、原本参照、draftの所有権を永続化し、別タブの同時編集を扱う。
+- 他端末の新revisionを検出しても、未保存draftを自動置換しない。競合を表示し、保存や再取得の選択を明示する。
+- オフラインでは保存を送信しない。既に検証したsnapshotの閲覧と、将来許可するdraft編集の範囲をUI接続前に定義する。再接続時に自動送信しない。
+
+### 2Z-5：通常保存のorchestration
+
+1. current authority、初回履歴、検証済みbase、draft世代、active claimの状態を確認する。
+2. 借用leaseで原本と科学的文書を固定・検証し、保存payloadを作成する。
+3. 最新cloud revisionを確認する。baseと異なれば競合として停止する。
+4. request IDとpayloadのimmutable履歴、active claimを送信前に原子的に記録する。
+5. request専用prefixへ原本をuploadし、base revisionを使ってremote CAS保存する。
+6. receipt、保存文書、全remote原本、ローカルdraft世代を照合する。
+7. 保存結果を検証済みcache候補として採用する。project DBとjournal DBの非原子性を前提に、採用証跡と再起動復旧を設計する。
+8. 採用証跡を確認した後にのみ履歴を解決し、active claimを解放する。保存中に新しい編集があれば、それを保存済みとして扱わない。
+
+通信切断や受領応答消失では、元requestの完全一致payloadでreceiptを読み取る。receipt不存在だけで新しいrequestを作らず、不確定な要求を残す。exact retryの必要性・許可条件はserverのidempotenceとupload/session期限を調査して決める。自動の新規再送は導入しない。
+
+## 競合・復旧の検証条件
+
+- 同じrevisionを編集した別端末の一方だけがCAS保存でき、他方はdraftを保持して競合となる。
+- upload中・remote commit直後・receipt受領後・cache採用直後・journal解決直後のクラッシュから、重複保存や未保存draft消失なしに復旧できる。
+- remote更新後も過去receiptの履歴を識別できる。最新文書の検証を過去receiptで代替しない。
+- 処理取消、期限切れ、offline、quota、原本不一致、partial uploadで安全な旧コピーと履歴を保持する。
+- 古い管理クライアント、mixed assets、異なるDB version、別タブediting session/recovery draftを拒否する条件を維持する。
+- 原本参照のlease/GC、復旧候補の孤立、同じblobを参照する他プロジェクトへの影響を確認する。
+- Local only、既存公開リンク、archive import/export、alignment・ratio等の科学的データ互換性を回帰確認する。
+
+## UI・実環境へ進む前の未確定事項
+
+- 新journalのDB配置、history/claim schema、cache/draftの世代管理と旧クライアント対策。
+- cloud最新snapshotとdraftの採用を結ぶ永続証跡、複数DB間での中断・復旧手順。
+- 認証権限のUI、競合時の利用者操作、offline時に許可する操作。
+- 大容量MSIの合計サイズ・メモリ・ブラウザ容量・転送再開・partial uploadの扱い。
+- 独立Supabaseステージングの利用可能性と、DB/RLS/RPC/Storage/複数端末の実動作検証。
+
+これらの実装・合成データ回帰・隔離環境検証を経る前に、通常保存を本番有効化しない。

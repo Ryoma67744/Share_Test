@@ -2,9 +2,9 @@
  * issues a save, allocates a new request, deletes originals or adopts data. */
 (function(root,factory){
  const node=typeof module==='object'&&module.exports;
- const api=factory(node?require('./cloud-document.js'):root.CloudDocument,node?require('./msi-ratio-model.js'):root.MsiRatioModel);
+ const api=factory(node?require('./cloud-document.js'):root.CloudDocument);
  if(node)module.exports=api;else root.CloudPendingJournal=api;
-})(typeof globalThis!=='undefined'?globalThis:this,function(doc,ratio){
+})(typeof globalThis!=='undefined'?globalThis:this,function(doc){
  'use strict';
  const fail=code=>Object.assign(new Error(code),{code});
  const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
@@ -37,6 +37,45 @@
   if(!same(e,expected))throw fail('CLOUD_JOURNAL_VERIFICATION_INVALID');
   return expected;
  }
+ const own=(v,k)=>Object.prototype.hasOwnProperty.call(v,k);
+ const exact=(v,keys)=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).sort().join(',')===keys.slice().sort().join(',');
+ const time=v=>typeof v==='string'&&Number.isFinite(Date.parse(v));
+ const authorityFields=['id','protocol','kind','authority','projectId','localId','requestId','verifiedRevision','payloadSha256','localStorageRevision','marker','fence','receipt','dbVersion','writerProtocol','cachePolicy','committedAt'];
+ const markerFields=['id','protocol','kind','localId','projectId','requestId','remoteRevision','expectedStorageRevision','payloadSha256','adoptedStorageRevision','committedAt'];
+ function validateAuthority(a,input){
+  if(input.expectedRevision!==0||!exact(a,authorityFields)||!exact(a.marker,markerFields))throw fail('CLOUD_JOURNAL_AUTHORITY_INVALID');
+  const m=a.marker,f=a.fence,r=a.receipt;
+  markerEvidence(m,input);
+  if(!time(m.committedAt)||!exact(f,['id','protocol','kind','marker','createdAt'])||f.id!=='cloud-write-fence-v1:'+input.localId||f.protocol!==1||f.kind!=='cloud-write-fence-development'||!same(f.marker,m)||!time(f.createdAt)||
+     !exact(r,['protocol','id','request_id','revision','updated_at'])||r.protocol!==1||r.id!==input.projectId||r.request_id!==input.requestId||r.revision!==1||!time(r.updated_at)||
+     a.id!=='cloud-authority-v1:'+input.localId||a.protocol!==1||a.kind!=='cloud-authority-development'||a.authority!=='cloud'||a.projectId!==input.projectId||a.localId!==input.localId||a.requestId!==input.requestId||
+     a.verifiedRevision!==1||a.payloadSha256!==m.payloadSha256||a.localStorageRevision!==m.adoptedStorageRevision||a.dbVersion!==7||a.writerProtocol!==1||a.cachePolicy!=='revalidate-before-use'||!time(a.committedAt))throw fail('CLOUD_JOURNAL_AUTHORITY_INVALID');
+  return a;
+ }
+ function validateObservation(observedRevision,cacheState){
+  if(!rev(observedRevision)||observedRevision<1||cacheState!==(observedRevision===1?'verified-at-observation':'refresh-required'))throw fail('CLOUD_JOURNAL_OBSERVATION_INVALID');
+ }
+ function validateRow(row,id){
+  const keys=['protocol','projectId','state','createdAt','input'];
+  if(row&&own(row,'verification'))keys.push('verification');
+  if(row?.state==='resolved')keys.push('resolution');
+  if(!exact(row,keys)||row.protocol!==1||row.projectId!==id||!['pending','resolved'].includes(row.state)||!time(row.createdAt))throw fail('CLOUD_JOURNAL_CORRUPT');
+  const input=validate(row.input);
+  if(input.projectId!==id)throw fail('CLOUD_JOURNAL_SCOPE');
+  if(own(row,'verification'))validateEvidence(row.verification,input);
+  if(row.state==='resolved'){
+   const e=row.resolution;
+   if(!exact(e,['protocol','kind','authority','observedRevision','cacheState','resolvedAt'])||e.protocol!==1||e.kind!=='cloud-authority-resolution-development'||!time(e.resolvedAt))throw fail('CLOUD_JOURNAL_RESOLUTION_INVALID');
+   validateAuthority(e.authority,input);validateObservation(e.observedRevision,e.cacheState);
+   if(row.verification&&!same(row.verification,markerEvidence(e.authority.marker,input)))throw fail('CLOUD_JOURNAL_VERIFICATION_CONFLICT');
+  }
+  return {...row,input};
+ }
+ function validateResolvedRow(row){
+  const value=validateRow(structuredClone(row),row?.projectId);
+  if(value.state!=='resolved')throw fail('CLOUD_JOURNAL_RESOLUTION_INVALID');
+  return value;
+ }
  function create({indexedDB=globalThis.indexedDB,dbName='desi-cloud-pending-v1',enableCloudResolutionDevelopment=false,enableCloudInitialSaveDevelopment=false}={}){
   if(!indexedDB||typeof indexedDB.open!=='function')throw fail('CLOUD_JOURNAL_UNAVAILABLE');
   function open(){
@@ -60,19 +99,12 @@
     request.onsuccess=()=>{try{result=fn(request.result,store);}catch(e){error=e;tx.abort();}};
    });}finally{db.close();}
   }
-  function validateRow(row,id){
-   if(!row||row.protocol!==1||row.projectId!==id||row.state!=='pending'||!Number.isFinite(Date.parse(row.createdAt)))throw fail('CLOUD_JOURNAL_CORRUPT');
-   const input=validate(row.input);
-   if(input.projectId!==id)throw fail('CLOUD_JOURNAL_SCOPE');
-   if(Object.prototype.hasOwnProperty.call(row,'verification'))validateEvidence(row.verification,input);
-   return {...row,input};
-  }
   async function record(input){
    const value=validate(input);
    return operation('readwrite',value.projectId,(existing,store)=>{
     if(existing){
      const row=validateRow(existing,value.projectId);
-     if(ratio.fingerprint(row.input)!==ratio.fingerprint(value))throw fail('CLOUD_JOURNAL_UNRESOLVED_REQUEST');
+     if(row.state!=='pending'||!same(row.input,value))throw fail('CLOUD_JOURNAL_UNRESOLVED_REQUEST');
      return row;
     }
     const row={protocol:1,projectId:value.projectId,state:'pending',createdAt:new Date().toISOString(),input:value};
@@ -86,9 +118,10 @@
   // receipt is NOT proof of original integrity. Retain the immutable record
   // in both cases, including after reload, until a future verified adoption.
   async function recover(projectId,readReceipt){
-   if(typeof readReceipt!=='function')throw fail('CLOUD_JOURNAL_READER');
    const row=await read(projectId);
    if(!row)return {state:'no-local-record'};
+   if(row.state==='resolved')return {state:'resolved-history',requestId:row.input.requestId,resolution:structuredClone(row.resolution),cacheState:'revalidation-required'};
+   if(typeof readReceipt!=='function')throw fail('CLOUD_JOURNAL_READER');
    const receipt=await readReceipt(structuredClone(row.input));
    if(receipt===null)return {state:'unresolved',requestId:row.input.requestId};
    if(!receipt||receipt.protocol!==1||receipt.id!==projectId||receipt.request_id!==row.input.requestId||receipt.revision!==row.input.expectedRevision+1||!Number.isFinite(Date.parse(receipt.updated_at)))throw fail('CLOUD_JOURNAL_RECEIPT');
@@ -101,6 +134,7 @@
   async function retainVerification({expectedRow,marker}={}){
    if(!enableCloudResolutionDevelopment)throw fail('CLOUD_JOURNAL_RESOLUTION_DISABLED');
    const expected=validateRow(structuredClone(expectedRow),expectedRow?.projectId);
+   if(expected.state!=='pending')throw fail('CLOUD_JOURNAL_RESOLVED');
    const evidence=markerEvidence(structuredClone(marker),expected.input);
    return operation('readwrite',expected.projectId,(existing,store)=>{
     if(!existing)throw fail('CLOUD_JOURNAL_CHANGED');
@@ -111,6 +145,31 @@
      return row;
     }
     const retained={...row,verification:evidence};
+    store.put(retained);return retained;
+   });
+  }
+  // This transaction proves only that the exact pending row was resolved
+  // against the supplied authority evidence. The caller must freshly verify
+  // that evidence against the separate project DB and cloud first. Preserve
+  // the whole request forever; resolution never allocates a new save slot.
+  async function resolveVerifiedAuthority({expectedRow,authority,observedRevision,cacheState}={}){
+   if(!enableCloudResolutionDevelopment)throw fail('CLOUD_JOURNAL_RESOLUTION_DISABLED');
+   const expected=validateRow(structuredClone(expectedRow),expectedRow?.projectId);
+   if(expected.state!=='pending')throw fail('CLOUD_JOURNAL_RESOLVED');
+   const binding=validateAuthority(structuredClone(authority),expected.input);
+   validateObservation(observedRevision,cacheState);
+   if(expected.verification&&!same(expected.verification,markerEvidence(binding.marker,expected.input)))throw fail('CLOUD_JOURNAL_VERIFICATION_CONFLICT');
+   return operation('readwrite',expected.projectId,(existing,store)=>{
+    if(!existing)throw fail('CLOUD_JOURNAL_CHANGED');
+    const row=validateRow(existing,expected.projectId);
+    if(row.state==='resolved'){
+     const pending={...row,state:'pending'};delete pending.resolution;
+     if(!same(pending,expected)||!same(row.resolution.authority,binding))throw fail('CLOUD_JOURNAL_RESOLUTION_CONFLICT');
+     return row; // Keep the first observation and timestamp on every retry.
+    }
+    if(!same(row,expected))throw fail('CLOUD_JOURNAL_CHANGED');
+    const retained={...row,state:'resolved',resolution:{protocol:1,kind:'cloud-authority-resolution-development',authority:binding,observedRevision,cacheState,resolvedAt:new Date().toISOString()}};
+    validateRow(retained,expected.projectId);
     store.put(retained);return retained;
    });
   }
@@ -136,7 +195,7 @@
     }catch(e){error=e;tx.abort();}};
    });}finally{db.close();}
   }
-  return {record,read,recover,...(enableCloudResolutionDevelopment?{retainVerification}:{}),...(enableCloudInitialSaveDevelopment?{claimInitial}:{})};
+  return {record,read,recover,...(enableCloudResolutionDevelopment?{retainVerification,resolveVerifiedAuthority}:{}),...(enableCloudInitialSaveDevelopment?{claimInitial}:{})};
  }
- return {create};
+ return {create,validateResolvedRow};
 });

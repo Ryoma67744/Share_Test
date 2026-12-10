@@ -143,6 +143,8 @@ jobs:
         run: node tests/blob_load_lease_browser_regression.cjs
       - name: Cloud authority adoption and recovery across tabs and databases
         run: node tests/cloud_authority_browser_regression.cjs
+      - name: Cloud pending resolution history across tabs and databases
+        run: node tests/cloud_pending_resolution_browser_regression.cjs
       - name: Archive import ownership and crash recovery
         run: node tests/archive_browser_regression.cjs
       - name: Publish snapshots and local receipts in the real viewer
