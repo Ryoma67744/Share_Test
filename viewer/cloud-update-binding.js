@@ -439,5 +439,25 @@
   if(!same(baseline,await storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');active();
   return {state:'prepared-cloud-base-closure',cacheState:'revalidation-required',proposal,proposalSha256};
  }
- return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult,prepareResultAdoption,adoptReservedResult,verifyResultAdoption,resolveReservedResult,verifyResolvedResultForClosure,recordResolvedClosure,prepareBaseClosure};
+ async function recordBaseClosure(args={}){
+  if(args.enableDevelopment!==true)throw fail('CLOUD_BINDING_DISABLED');
+  const expected=provenance.validatePrepared(args.expectedProvenance),frozen={...args,expectedProvenance:expected},b=expected.binding;
+  const {baseStore,storage,signal}=frozen;
+  if(typeof baseStore?.recordResultClosure!=='function'||typeof baseStore?.readResultClosure!=='function'||typeof storage?.readCloudAuthority!=='function')throw fail('CLOUD_BINDING_INPUT');
+  const active=()=>{if(signal?.aborted)throw fail('CLOUD_BINDING_CANCELLED');};
+  active();const baseline=structuredClone(await storage.readCloudAuthority(b.origin.localId));active();
+  const prepared=await prepareBaseClosure(frozen);active();const row=prepared.proposal.expectedJournal;
+  async function guard(){
+   const current=await resolveReservedResult({...frozen,requireResolved:true});active();
+   if(!same(current.row,row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+   if(!same(baseline,await storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');active();
+  }
+  const result=structuredClone(await baseStore.recordResultClosure({expectedAdoption:prepared.proposal.expectedAdoption,closureIntentSha256:row.closureIntent.closureSha256,proposalSha256:prepared.proposalSha256,client:frozen.client,masterPassword:frozen.masterPassword,signal,beforeCommit:guard}));active();
+  const c=result?.closure;
+  if(result?.state!=='recorded-cloud-base-result-closure'||result.cacheState!=='revalidation-required'||c?.id!==b.requestId||c.projectId!==b.projectId||c.adoptionSha256!==row.resolution.adoption.adoptionSha256||c.closureIntentSha256!==row.closureIntent.closureSha256||c.proposalSha256!==prepared.proposalSha256)throw fail('CLOUD_BINDING_CLOSURE_CHANGED');
+  await guard();const after=await baseStore.readResultClosure(b.projectId,{signal});active();
+  if(!same(result,after))throw fail('CLOUD_BINDING_CLOSURE_CHANGED');await guard();
+  return {state:'recorded-reserved-base-closure',cacheState:'revalidation-required',closure:result.closure,row};
+ }
+ return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult,prepareResultAdoption,adoptReservedResult,verifyResultAdoption,resolveReservedResult,verifyResolvedResultForClosure,recordResolvedClosure,prepareBaseClosure,recordBaseClosure};
 });

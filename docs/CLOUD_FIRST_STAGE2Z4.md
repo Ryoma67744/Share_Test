@@ -523,3 +523,27 @@ Baseのproject unique採用・旧draft head/予約に依存する現在のread/a
 取消、通信断、後続remote revision、原本破損、hash中baseline/採用変化ではproposalを成功として返さず、全履歴・原本・占有を保持する。remote/各DBは非原子的で、最終確認直後の更新を防ぐ分散lockはない。後続commit後の失敗も元証跡を取り消す根拠にはならない。実ステージング未検証、通常UI未接続、本番未反映。
 
 合成unitはproposal digest・全row対応、入力固定、intent不存在（新規作成なし）、receipt不在、offline、hash中取消/baseline/実Base採用変化、履歴保持を検証する。実Chromiumでは実DBと合成remoteによる二タブ一致、後続revision、同サイズremote原本破損、reload再検証、元原本・初回履歴・採用・journal保持を検証する。
+
+## Stage 2Z-5H-D：Base終了対応のimmutable保存
+
+親901c6449のCI48657288508 attempt1でUbuntu/Windows/PostgreSQL・明示Chromium・Windows packagingの成功を確認して実装する。Base DBをv6へ追加upgradeし、`resultClosures`（keyPath=id=request ID、unique byProject）を追加する。journalはv6のまま。旧snapshot、selection、draft、予約、採用は変更・削除しない。
+
+`Base.recordResultClosure`はexpectedAdoptionをawait前にcloneし、厳密な採用構造と元/結果snapshotの全原本・科学的内容を検証する。採用結果snapshotのremote再照合後、元採用・current selection・旧draft head・元予約の全rowと結果snapshot metadataをCASし、8 store単一transactionで終了対応をaddする。終了対応は厳密な10フィールド（id、projectId、protocol、kind、adoptionSha256、closureIntentSha256、proposalSha256、recordedAt、cacheState、closureSha256）。kindはcloud-base-result-closure-development、cacheStateはrevalidation-required、最後のdigestはそれ以外の全fieldにcloud-base-result-closure-v1 domainを使う。同じrequest/同じhash対応のretryは最初のrow・時刻を保持し、異なる対応は拒否する。commit後にもremote/実原本・採用・終了rowを再検証する。
+
+`Base.readResultClosure(projectId)`はネットワークなしでschema・終了digest・採用digestとの一致・実採用・元/結果両snapshotの原本/scienceを検証する。終了markerの存在だけで現在remoteの鮮度を保証しない。低レベルAPIのintent/proposal hashは歴史的参照であり、journal実在やauthority認証を保証しない。
+
+`Binding.recordBaseClosure`は外部の過去proposalを受け取らず、内部prepareBaseClosureを毎回実行する。既存intent付きresolved journal・同一request受領・現在remote結果・実Base/authority/初回履歴を再検証した後、Baseへのhash対応を作る。Baseのhashとremote検証後、beforeCommit guardで現行binding・全journal row・初回baseline・実採用/selection/終了draft/原本を再確認する。commit後もguard、Base終了row再読一致、guardを行う。出力はrecorded-reserved-base-closure/revalidation-requiredであり、解除・編集・送信権限ではない。
+
+| 中断状態 | 保持と復旧 |
+|---|---|
+| intentあり、Base終了なし | 同じrequestでfresh準備・CASを再実行。quotaはBase transactionをrollback。 |
+| Base終了あり、journal占有中 | 元終了row・時刻・全履歴/原本を保持。同じrequestで再検証しexact retry。 |
+| commit後の取消、通信断、後続revision、原本破損 | 終了rowを削除しない。呼出しは失敗し、占有も保持。後続revisionを旧receipt結果とは扱わない。 |
+
+今回の終了対応は履歴の追加だけで、Baseの予約/旧draft headとproject unique採用、journalのactive claimを保持する。次編集も引き続き拒否する。履歴とactive占有の分離、終了対応を結ぶjournal claim終了CAS、次サイクル世代管理は後続工程であり、今回のmarkerを単独で解除根拠にしない。Baseだけ保存済みの状態は正常な中断状態として残せる。
+
+remote・Base・project・初回/更新journalは単一transactionではない。guard直後の別DB/remote変化を排除する分散lockはなく、postcommit失敗は証跡取消ではない。同一origin任意writerによる同サイズBlob差し替えはmetadata CASを通り得るが、commit後/read時のhash検証で拒否する。転送・メモリの全呼出最適化は未実施。通常UI/Local only/公開リンク経路/初回fence・baselineは変更せず、独立ステージング未検証、本番未反映。
+
+合成unitで入力固定、元row完全一致、同一request retry/二タブ、stale/異なる対応、quota、hash後guard、commit後取消・remote進行・同サイズ原本破損、digest改変と元履歴保持を検証する。実Chromiumでv1–v5追加upgrade・blocked/旧固定version拒否、実Base/project/journalの終了対応、二タブretry、応答消失/reload、quota、後続revision/原本破損拒否と原本/履歴/占有保持を検証する。
+
+本工程のローカル検証は全非browser127/127、対象Base/journal unit、実Chromium Base/journal（PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/tmp/chromium）、syntax/diffレビューが合格。追加unitの変数名重複とstale fixtureの構造不整合は開発中に修正し、既存assertの削除・緩和やtimeout変更は行っていない。新commitのUbuntu/Windows/PostgreSQL・明示browser/packagingはGitHub CIで別途確認する。

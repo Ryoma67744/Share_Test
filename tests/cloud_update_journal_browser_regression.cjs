@@ -341,9 +341,11 @@ async function main(){
    const payload=proof.binding.reservation.payload,baseStore=CloudBaseStore.create({dbName,enableDevelopment:true}),controller=new AbortController();let revision=mode.endsWith('-later')?3:2,saves=0,network=0;
    const client={recoverReceipt:async()=>receipt,getProject:async()=>({protocol:1,id:payload.projectId,revision,display_name:payload.displayName,document:structuredClone(payload.document),asset_paths:structuredClone(payload.assetPaths),updated_at:receipt.updated_at}),
     readSession:async(pw,id,rev)=>({protocol:1,bucket:'cloud-originals-v1',project_id:id,revision:rev,token:'a'.repeat(64),expires_at:new Date(Date.now()+60000).toISOString()}),
-    download:async()=>{if(mode==='offline')throw Error('offline');return new Blob([(mode==='corrupt'||mode==='closure-corrupt'||mode==='intent-corrupt'||mode==='base-closure-corrupt')?original.toUpperCase():original]);},saveProject:()=>{saves++;throw Error('unexpected resend');}};
+    download:async()=>{if(mode==='offline')throw Error('offline');return new Blob([(mode==='corrupt'||mode==='closure-corrupt'||mode==='intent-corrupt'||mode==='base-closure-corrupt'||mode==='record-base-closure-corrupt')?original.toUpperCase():original]);},saveProject:()=>{saves++;throw Error('unexpected resend');}};
    for(const key of ['recoverReceipt','getProject','readSession','download']){const original=client[key];client[key]=async(...args)=>{network++;if(mode==='resolve-history'||mode==='intent-history')throw Error('recovery network forbidden');return original(...args);};}
    const record=updates.recordResultSnapshot,put=IDBObjectStore.prototype.put,add=IDBObjectStore.prototype.add;
+   if(mode==='record-base-closure-quota')IDBObjectStore.prototype.add=function(value,...rest){if(this.name==='resultClosures')throw new DOMException('synthetic quota','QuotaExceededError');return add.call(this,value,...rest);};
+   if(mode==='record-base-closure-lost'){const record=baseStore.recordResultClosure;baseStore.recordResultClosure=async input=>{await record(input);throw Error('base closure response lost');};}
    if(mode==='adopt-quota')IDBObjectStore.prototype.add=function(value,...rest){if(this.name==='resultAdoptions')throw new DOMException('synthetic quota','QuotaExceededError');return add.call(this,value,...rest);};
    if(mode==='adopt-lost'){const adopt=baseStore.adoptReservedResult;baseStore.adoptReservedResult=async input=>{await adopt(input);throw Error('adoption response lost');};}
    if(mode==='intent-quota')IDBObjectStore.prototype.put=function(value,...rest){if(this.name==='requests'&&value.closureIntent)throw new DOMException('synthetic quota','QuotaExceededError');return put.call(this,value,...rest);};
@@ -358,7 +360,7 @@ async function main(){
    }};
    if(mode==='resolve-lost')wrapped.resolveResultAdoption=async input=>{await updates.resolveResultAdoption(input);throw Error('resolution response lost');};
    if(mode==='intent-lost')wrapped.recordClosureIntent=async input=>{await updates.recordClosureIntent(input);throw Error('intent response lost');};
-   try{return {result:await CloudUpdateBinding[mode.startsWith('base-closure')?'prepareBaseClosure':mode.startsWith('intent')?'recordResolvedClosure':mode.startsWith('closure')?'verifyResolvedResultForClosure':mode.startsWith('resolve')?'resolveReservedResult':mode.startsWith('verify-adoption')?'verifyResultAdoption':mode.startsWith('adopt')?'adoptReservedResult':mode==='prepare'?'prepareResultAdoption':'captureReservedResult']({enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal:wrapped,client,masterPassword:'synthetic-result',signal:controller.signal}),saves,...((mode.startsWith('resolve')||mode.startsWith('intent'))?{network}:{})};}
+   try{return {result:await CloudUpdateBinding[mode.startsWith('record-base-closure')?'recordBaseClosure':mode.startsWith('base-closure')?'prepareBaseClosure':mode.startsWith('intent')?'recordResolvedClosure':mode.startsWith('closure')?'verifyResolvedResultForClosure':mode.startsWith('resolve')?'resolveReservedResult':mode.startsWith('verify-adoption')?'verifyResultAdoption':mode.startsWith('adopt')?'adoptReservedResult':mode==='prepare'?'prepareResultAdoption':'captureReservedResult']({enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal:wrapped,client,masterPassword:'synthetic-result',signal:controller.signal}),saves,...((mode.startsWith('resolve')||mode.startsWith('intent'))?{network}:{})};}
    catch(e){return {error:typeof e.code==='string'?e.code:e.name,message:e.message,saves};}
    finally{IDBObjectStore.prototype.put=put;IDBObjectStore.prototype.add=add;}
   },{proof:sendProof,dbName:sendBaseDb,receipt:sentResult.result.row.receiptEvidence.receipt,original:syntheticOriginal,mode});
@@ -461,6 +463,38 @@ async function main(){
   await a.reload();await a.waitForFunction(()=>window.ready);assert.deepEqual(await captureResult(a,'base-closure'),baseClosures[0]);
   assert.deepEqual(await a.evaluate(id=>updates.read(id),sendProof.binding.requestId),intentRow);
   assert.deepEqual(await adoptionState(a),closed);assert.deepEqual(await storedResult(),baseOnly);assert.deepEqual(await a.evaluate(x=>snapshot(x),sixth),sixthBefore);
+  // A real v5 database with adopted work upgrades without losing its old originals/history.
+  const upgradedAdoption=await a.evaluate(async({dbName,projectId})=>{
+   const open=(name,version,upgrade)=>new Promise((resolve,reject)=>{const r=indexedDB.open(name,version);r.onupgradeneeded=()=>upgrade?.(r.result);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+   const source=await open(dbName),names=[...source.objectStoreNames].filter(n=>n!=='resultClosures');
+   const stored=await new Promise((resolve,reject)=>{const t=source.transaction(names),requests=Object.fromEntries(names.map(n=>[n,t.objectStore(n).getAll()]));t.oncomplete=()=>resolve(Object.fromEntries(names.map(n=>[n,requests[n].result])));t.onabort=()=>reject(t.error);});source.close();
+   const targetName=dbName+'-v5-adopted',old=await open(targetName,5,db=>{
+    for(const name of names){const store=db.createObjectStore(name,{keyPath:['selectionHeads','draftHeads'].includes(name)?'projectId':'id'});
+     if(['selectionHistory','draftHistory','saveReservations','resultAdoptions'].includes(name))store.createIndex('byProject','projectId',{unique:['saveReservations','resultAdoptions'].includes(name)});
+     if(['selectionHistory','draftHistory'].includes(name))store.createIndex('byProjectGeneration',['projectId','generation'],{unique:true});
+     if(name==='draftHistory')store.createIndex('byDraftGeneration',['draftId','generation'],{unique:true});
+     if(['draftHeads','saveReservations'].includes(name))store.createIndex('byDraft','draftId',{unique:true});
+    }
+   });
+   await new Promise((resolve,reject)=>{const t=old.transaction(names,'readwrite');for(const name of names)for(const row of stored[name])t.objectStore(name).add(row);t.oncomplete=resolve;t.onabort=()=>reject(t.error);});old.close();
+   const base=CloudBaseStore.create({dbName:targetName,enableDevelopment:true});return {adoption:await base.readResultAdoption(projectId),closure:await base.readResultClosure(projectId),reservation:await base.readSaveReservation(projectId),draft:await base.readDraft(projectId)};
+  },{dbName:sendBaseDb,projectId:sendProof.binding.projectId});
+  assert.deepEqual(upgradedAdoption,{adoption:closed.adoption,closure:null,reservation:closed.reservation,draft:null});
+  const readBaseClosure=page=>page.evaluate(({dbName,projectId})=>CloudBaseStore.create({dbName,enableDevelopment:true}).readResultClosure(projectId),{dbName:sendBaseDb,projectId:sendProof.binding.projectId});
+  assert.equal(await readBaseClosure(a),null);
+  assert.equal((await captureResult(a,'record-base-closure-later')).error,'CLOUD_BASE_REMOTE_CHANGED');
+  assert.equal((await captureResult(a,'record-base-closure-corrupt')).error,'CLOUD_ORIGINAL_MISMATCH');
+  assert.equal((await captureResult(a,'record-base-closure-quota')).error,'QuotaExceededError');assert.equal(await readBaseClosure(a),null);
+  const lostBaseClosures=await Promise.all([a,b].map(page=>captureResult(page,'record-base-closure-lost')));for(const value of lostBaseClosures)assert.equal(value.message,'base closure response lost');
+  const persistedBaseClosure=await readBaseClosure(a);assert.ok(persistedBaseClosure.closure.closureSha256);
+  const recordedClosures=await Promise.all([a,b].map(page=>captureResult(page,'record-base-closure')));
+  for(const value of recordedClosures){assert.equal(value.error,undefined,JSON.stringify(value));assert.equal(value.result.state,'recorded-reserved-base-closure');assert.equal(value.result.cacheState,'revalidation-required');assert.deepEqual(value.result.row,intentRow);assert.deepEqual(value.result.closure,persistedBaseClosure.closure);assert.equal(value.saves,0);}
+  assert.deepEqual(recordedClosures[0],recordedClosures[1]);
+  await a.reload();await a.waitForFunction(()=>window.ready);assert.deepEqual(await captureResult(a,'record-base-closure'),recordedClosures[0]);
+  assert.equal((await captureResult(a,'record-base-closure-later')).error,'CLOUD_BASE_REMOTE_CHANGED');assert.deepEqual(await readBaseClosure(a),persistedBaseClosure);
+  await replaceResultOriginal(syntheticOriginal.toUpperCase());assert.equal((await captureResult(a,'record-base-closure')).error,'CLOUD_ORIGINAL_MISMATCH');await replaceResultOriginal(syntheticOriginal);assert.deepEqual(await readBaseClosure(a),persistedBaseClosure);
+  assert.deepEqual(await a.evaluate(id=>updates.read(id),sendProof.binding.requestId),intentRow);assert.deepEqual(await adoptionState(a),closed);assert.deepEqual(await storedResult(),baseOnly);assert.deepEqual(await a.evaluate(x=>snapshot(x),sixth),sixthBefore);
+
   // v5 resolved history survives upgrade; two tabs persist the same first intent.
   await a.evaluate(async row=>{const r=indexedDB.open('cloud-update-dev-intent-race',5);const db=await new Promise((resolve,reject)=>{r.onupgradeneeded=()=>r.result.createObjectStore('requests',{keyPath:'id'});r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});await new Promise((resolve,reject)=>{const tx=db.transaction('requests','readwrite');tx.objectStore('requests').add(row);tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});db.close();},resolvedRow);
   const intentRace=page=>page.evaluate(async row=>CloudUpdateJournal.create({dbName:'cloud-update-dev-intent-race',enableDevelopment:true}).recordClosureIntent({expectedRow:row}),resolvedRow);

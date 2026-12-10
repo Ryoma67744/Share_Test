@@ -676,6 +676,25 @@ async function main(){
  await assert.rejects(Binding.prepareBaseClosure({...baseClosureArgs,baseStore:preparationBase,subtle:adoptionChange}),/ADOPTION_CHANGED/);
  assert.deepEqual(await integrationIntent.j.read(linked.id),intentDone.row);
  assert.deepEqual(await Binding.prepareBaseClosure(baseClosureArgs),preparedClosure);
+ // Integrated persistence always prepares fresh and guards the other DBs after hashing.
+ let baseMarker=null,baseWrites=0;
+ const persistenceBase={...closureBase,recordResultClosure:async input=>{
+  assert.deepEqual(input.expectedAdoption,evidence);assert.equal(input.closureIntentSha256,intentDone.row.closureIntent.closureSha256);assert.equal(input.proposalSha256,preparedClosure.proposalSha256);
+  await input.beforeCommit();baseWrites++;
+  baseMarker ||= {state:'recorded-cloud-base-result-closure',cacheState:'revalidation-required',closure:{id:linked.id,projectId,adoptionSha256:evidence.adoptionSha256,closureIntentSha256:input.closureIntentSha256,proposalSha256:input.proposalSha256}};
+  return structuredClone(baseMarker);
+ },readResultClosure:async()=>structuredClone(baseMarker)};
+ const persistArgs={...baseClosureArgs,baseStore:persistenceBase},persistCaller=structuredClone(proof);
+ const persisting=Binding.recordBaseClosure({...persistArgs,expectedProvenance:persistCaller});persistCaller.binding.origin.localId='mutated';
+ const persisted=await persisting;assert.equal(persisted.state,'recorded-reserved-base-closure');assert.deepEqual(persisted.row,intentDone.row);assert.equal(baseWrites,1);
+ assert.deepEqual(await Binding.recordBaseClosure(persistArgs),persisted);
+ await assert.rejects(Binding.recordBaseClosure({...persistArgs,client:{...resultClient,recoverReceipt:async()=>null}}),/RECEIPT_CHANGED/);assert.equal(baseWrites,2);
+ await assert.rejects(Binding.recordBaseClosure({...persistArgs,baseStore:{...persistenceBase,recordResultClosure:async input=>{current.baseline.storageRevision=6;return persistenceBase.recordResultClosure(input);}}}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;assert.equal(baseWrites,2);
+ await assert.rejects(Binding.recordBaseClosure({...persistArgs,baseStore:{...persistenceBase,recordResultClosure:async input=>{const result=await persistenceBase.recordResultClosure(input);current.baseline.storageRevision=6;return result;}}}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;assert.ok(baseMarker);
+ await assert.rejects(Binding.recordBaseClosure({...persistArgs,baseStore:{...persistenceBase,readResultClosure:async()=>null}}),/CLOSURE_CHANGED/);
+ const persistAbort=new AbortController();await assert.rejects(Binding.recordBaseClosure({...persistArgs,signal:persistAbort.signal,baseStore:{...persistenceBase,recordResultClosure:async input=>{const result=await persistenceBase.recordResultClosure(input);persistAbort.abort();return result;}}}),/CANCELLED/);
+ assert.deepEqual(await integrationIntent.j.read(linked.id),intentDone.row);assert.deepEqual(await Binding.recordBaseClosure(persistArgs),persisted);
+
 
  }
  console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');

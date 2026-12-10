@@ -43,8 +43,8 @@ function refsOf(p){
  for(const item of p.meta?.roiMedia?.items||[])refs.push({label:'roiMedia/'+item.id,blobId:item.blobId});return refs;
 }
 function memoryBase(){
- const rows=new Map(),heads=new Map(),history=new Map(),draftHeads=new Map(),draftHistory=new Map(),saveReservations=new Map(),resultAdoptions=new Map(),operations=[],stores={snapshots:rows,selectionHeads:heads,selectionHistory:history,draftHeads,draftHistory,saveReservations,resultAdoptions};let tail=Promise.resolve();
- const control={rows,heads,history,draftHeads,draftHistory,saveReservations,resultAdoptions,operations,failNextCommit:false,beforeTransaction:null,afterCommit:null};
+ const rows=new Map(),heads=new Map(),history=new Map(),draftHeads=new Map(),draftHistory=new Map(),saveReservations=new Map(),resultClosures=new Map(),resultAdoptions=new Map(),operations=[],stores={snapshots:rows,selectionHeads:heads,selectionHistory:history,draftHeads,draftHistory,saveReservations,resultClosures,resultAdoptions};let tail=Promise.resolve();
+ const control={rows,heads,history,draftHeads,draftHistory,saveReservations,resultClosures,resultAdoptions,operations,failNextCommit:false,beforeTransaction:null,afterCommit:null};
  const db={close(){},transaction(name,mode){
   const names=Array.isArray(name)?name:[name];for(const n of names)assert.ok(stores[n]);
   let release,done=false,count=0,drafts;
@@ -82,7 +82,7 @@ function memoryBase(){
    return {get:id=>issue('get',id),getAll:()=>issue('getAll'),put:r=>issue('put',r),add:r=>issue('add',r),index:n=>{assert.equal(n,'byProject');return {getAll:id=>issue('byProject',id),get:id=>issue('byProjectOne',id)};}};
   }};return tx;
  }};
- control.indexedDB={open(name,version){assert.match(name,/^cloud-base-dev-/);assert.equal(version,5);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
+ control.indexedDB={open(name,version){assert.match(name,/^cloud-base-dev-/);assert.equal(version,6);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
  return control;
 }
 const snapshotId='44444444-4444-4444-8444-444444444444',secondId='55555555-5555-4555-8555-555555555555';
@@ -90,7 +90,7 @@ async function main(){
  const memory=memoryBase(),make=extra=>Base.create({indexedDB:memory.indexedDB,dbName:'cloud-base-dev-unit',enableDevelopment:true,subtle:webcrypto.subtle,...extra});
  assert.throws(()=>Base.create({indexedDB:memory.indexedDB,dbName:'cloud-base-dev-unit'}),/CLOUD_BASE_DISABLED/);
  for(const dbName of ['desi-projects','cloud-update-dev-unit','fixture-resolution-journal','cloud-base-dev-'])assert.throws(()=>make({dbName}),/CLOUD_BASE_INPUT/);
- const store=make();assert.deepEqual(Object.keys(store).sort(),['adoptReservedResult','beginDraft','capture','captureExpected','read','readDraft','readResultAdoption','readSaveReservation','readSelection','reserveDraftSave','revalidate','select','updateDraft'],'no authority adoption, send, release or delete');
+ const store=make();assert.deepEqual(Object.keys(store).sort(),['adoptReservedResult','beginDraft','capture','captureExpected','read','readDraft','readResultAdoption','readResultClosure','readSaveReservation','readSelection','recordResultClosure','reserveDraftSave','revalidate','select','updateDraft'],'no authority adoption, send, release or delete');
  let f=await fixture(),before=structuredClone(f.c.remote);
  const args={snapshotId,projectId,client:f.client,masterPassword:'fixture-password'};
  const concurrent=await Promise.allSettled([store.capture(args),make().capture(args)]);
@@ -528,6 +528,31 @@ async function main(){
   await assert.rejects(y.b.adoptReservedResult({...y.args,signal:controller.signal}),/quota|CLOUD_BASE_CANCELLED|CLOUD_BASE_EXPECTED_MISMATCH|CLOUD_ADOPTION_STALE|CLOUD_ORIGINAL_MISMATCH/);
   const committed=['cancel','advance','corrupt'].includes(mode);assert.equal(y.m.resultAdoptions.size,committed?1:0);assert.equal(y.m.history.size,committed?2:1);assert.equal(y.m.saveReservations.size,1);assert.equal(y.m.draftHistory.size,1);
   if(mode==='cancel'){y.m.afterCommit=null;const recovered=await y.b.adoptReservedResult(y.args);assert.deepEqual(recovered.adoption,[...y.m.resultAdoptions.values()][0]);}
+ }
+ // Base closure correspondence is immutable and leaves every occupied/history row.
+ for(const mode of ['normal','quota','cancel','advance','stale','corrupt','guard','input']){
+  const z=await setup(),adopted=await z.b.adoptReservedResult(z.args),controller=new AbortController();
+  const preserved={drafts:structuredClone([...z.m.draftHistory]),reservations:structuredClone([...z.m.saveReservations]),adoptions:structuredClone([...z.m.resultAdoptions]),heads:structuredClone([...z.m.heads])};
+  const input={expectedAdoption:structuredClone(adopted.adoption),closureIntentSha256:'c'.repeat(64),proposalSha256:'d'.repeat(64),client:z.f.client,masterPassword:'fixture-password',signal:controller.signal};
+  assert.equal(await z.b.readResultClosure(projectId),null);
+  if(mode==='quota')z.m.failNextCommit=true;
+  if(mode==='cancel'||mode==='advance')z.m.afterCommit=()=>{if(mode==='cancel')controller.abort();else z.f.c.remote.revision++;};
+  if(mode==='stale')input.expectedAdoption.proposalSha256='f'.repeat(64);
+  if(mode==='guard')input.beforeCommit=()=>{throw Error('synthetic guard changed');};
+  if(mode==='corrupt')z.m.beforeTransaction=(names,access)=>{if(access==='readwrite'){z.m.beforeTransaction=null;const o=z.m.rows.get(ids[4]).originals[0];o.blob=new Blob([new Uint8Array(o.blob.size)]);}};
+  const operation=z.b.recordResultClosure(input);if(mode==='input')input.expectedAdoption.adoptedAt='mutated';
+  if(mode==='normal'||mode==='input'){
+   const saved=await operation;assert.equal(saved.state,'recorded-cloud-base-result-closure');assert.equal(saved.cacheState,'revalidation-required');
+   const retry={...input,expectedAdoption:adopted.adoption};assert.deepEqual(await z.b.recordResultClosure(retry),saved);assert.deepEqual(await z.b.readResultClosure(projectId),saved);
+   const race=await Promise.all([z.b.recordResultClosure(retry),z.b.recordResultClosure(retry)]);assert.deepEqual(race,[saved,saved]);
+   await assert.rejects(z.b.recordResultClosure({...retry,proposalSha256:'e'.repeat(64)}),/CLOUD_CLOSURE_REPLAY/);
+   const row=z.m.resultClosures.get(ids[4]);row.proposalSha256='e'.repeat(64);await assert.rejects(z.b.readResultClosure(projectId),/CLOUD_CLOSURE_CORRUPT/);
+  }else{
+   const error={quota:/quota/,cancel:/CLOUD_BASE_CANCELLED/,advance:/CLOUD_BASE_REMOTE_CHANGED/,stale:/CLOUD_CLOSURE_STALE/,corrupt:/CLOUD_ORIGINAL_MISMATCH/,guard:/synthetic guard changed/}[mode];await assert.rejects(operation,error);
+   assert.equal(z.m.resultClosures.size,['cancel','advance','corrupt'].includes(mode)?1:0);
+   if(mode==='cancel'){z.m.afterCommit=null;const saved=structuredClone(z.m.resultClosures.get(ids[4]));const recovered=await z.b.recordResultClosure({...input,signal:undefined});assert.deepEqual(recovered.closure,saved);}
+  }
+  assert.deepEqual([...z.m.draftHistory],preserved.drafts);assert.deepEqual([...z.m.saveReservations],preserved.reservations);assert.deepEqual([...z.m.resultAdoptions],preserved.adoptions);assert.deepEqual([...z.m.heads],preserved.heads);
  }
  const y=await setup(),expected=structuredClone(y.args.expectedReservation),pending=y.b.adoptReservedResult({...y.args,expectedReservation:expected});expected.createdAt='wrong';await pending;
  y.m.resultAdoptions.get(ids[4]).proposalSha256='b'.repeat(64);await assert.rejects(y.b.readResultAdoption(projectId),/CLOUD_ADOPTION_DIGEST/);
