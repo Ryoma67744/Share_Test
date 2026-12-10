@@ -602,6 +602,24 @@ async function main(){
  for(const method of ['sendReserved','verifyReservedBase','recoverReservedReceipt','verifyReservedResult'])await assert.rejects(Binding[method]({...verifyArgs,attemptId:'12121212-1212-4212-8212-121212121212',client:{...resultClient,uploadSession:()=>{throw Error('must not request session');},saveProject:()=>{throw Error('must not resend');}}}),/RESOLVED/);
  assert.deepEqual(await sender.j.read(linked.id),savedResolution);
 
+ let closureReads=0;
+ const closureObservation={state:'cloud-base-revalidated',cacheState:'revalidation-required',snapshotId:snapshot.snapshotId,projectId,observedRevision:snapshot.observedRevision,snapshotSha256:snapshot.snapshotSha256};
+ const closureBase={...verifiedBase,revalidate:async input=>{closureReads++;assert.equal(input.snapshotId,savedResolution.id);return structuredClone(closureObservation);}};
+ const closureArgs={...verifyArgs,baseStore:closureBase};
+ const closure=await Binding.verifyResolvedResultForClosure(closureArgs);assert.equal(closure.state,'verified-resolved-update-for-closure');assert.deepEqual(closure.row,savedResolution);assert.equal(closureReads,1);
+ const closureCaller=structuredClone(proof),closurePromise=Binding.verifyResolvedResultForClosure({...closureArgs,expectedProvenance:closureCaller});closureCaller.binding.origin.localId='changed';assert.deepEqual(await closurePromise,closure);
+ const unresolved=resolutionFixture();await assert.rejects(Binding.verifyResolvedResultForClosure({...closureArgs,updateJournal:unresolved.j}),/RESOLUTION_REQUIRED/);assert.deepEqual(await unresolved.j.read(linked.id),captured.row);
+ for(const receipt of [null,{...savedResolution.receiptEvidence.receipt,revision:3},{...savedResolution.receiptEvidence.receipt,extra:true}])await assert.rejects(Binding.verifyResolvedResultForClosure({...closureArgs,client:{...resultClient,recoverReceipt:async()=>receipt}}),/RECEIPT_CHANGED/);
+ for(const value of [{...closureObservation,observedRevision:3},{...closureObservation,extra:true},null])await assert.rejects(Binding.verifyResolvedResultForClosure({...closureArgs,baseStore:{...closureBase,revalidate:async()=>value}}),/RESULT_SNAPSHOT/);
+ const closureAbort=new AbortController();await assert.rejects(Binding.verifyResolvedResultForClosure({...closureArgs,signal:closureAbort.signal,baseStore:{...closureBase,revalidate:async()=>{closureAbort.abort();return closureObservation;}}}),/CANCELLED/);
+ await assert.rejects(Binding.verifyResolvedResultForClosure({...closureArgs,baseStore:{...closureBase,revalidate:async()=>{current.baseline.storageRevision=6;return closureObservation;}}}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;
+ await assert.rejects(Binding.verifyResolvedResultForClosure({...closureArgs,baseStore:{...closureBase,revalidate:async()=>{throw Error('offline');}}}),/offline/);
+ assert.deepEqual(await sender.j.read(linked.id),savedResolution);
+
+ await assert.rejects(Binding.verifyResolvedResultForClosure({...closureArgs,baseStore:{...closureBase,revalidate:async()=>{sender.m.rows.get(linked.id).resolution.resolvedAt='2026-12-11T00:00:00Z';return closureObservation;}}}),/JOURNAL_CHANGED/);sender.m.rows.set(linked.id,structuredClone(savedResolution));
+ let reverted=false;const rollbackStorage={readCloudAuthority:async()=>{if(!reverted){reverted=true;sender.m.rows.set(linked.id,structuredClone(captured.row));}return structuredClone(current);}};
+ await assert.rejects(Binding.verifyResolvedResultForClosure({...closureArgs,storage:rollbackStorage}),/RESOLUTION_REQUIRED/);assert.deepEqual(await sender.j.read(linked.id),captured.row);sender.m.rows.set(linked.id,structuredClone(savedResolution));
+
  }
  console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');
 }

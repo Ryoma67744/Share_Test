@@ -449,3 +449,15 @@ remote・Base・project・初回journal・更新journalは非原子的。guard�
 合成unitは厳密schema/domain/元pending対応、別proposal、stale、二タブCAS、入力固定、quota、commit後取消、解決後追記/新claim拒否、fresh remote競合、guard時baseline変更、応答消失→network-free復旧を検証する。実Chromiumは実DB＋合成remoteでquota、後続revision拒否、応答消失/reload/二タブ復旧、v4結果対応を含むupgradeと二タブ初回CAS、全原本・初回履歴保持を検証する。全非browser回帰でLocal onlyと既存公開リンク等の互換性を確認する。
 
 残工程は解決証跡に基づくclaim/予約の安全な終了管理と次編集サイクルの世代・履歴設計。現在はBaseのproject unique採用と元draft head/予約を保持して新編集を拒否する。実Supabaseステージング未検証、通常UI未接続、本番未反映。
+
+## Stage 2Z-5H-A：終了管理に先立つ解決済み結果のfresh照合
+
+親9fc48285のCI48623306307 attempt1（全3ジョブ、明示Chromium、Windows packaging）成功後、`Binding.verifyResolvedResultForClosure`を追加した。5G-Dのnetwork-free履歴復旧だけでは、終了処理時点のcloud結果と対応しないため、別の明示的な検証入口を設ける。
+
+期待proofをawait前cloneし、journal readでresolvedと同じproofを要求する。pendingなら解決を暗黙実行せず拒否する。初回baselineを保持し、内部resolveReservedResultの解決済み経路で現行authority/初回履歴/予約/採用/両snapshot原本science/現在selection/終了draftを検証する。保持receiptと同一request・予約payloadによるrecoverReceipt再照会を厳密一致させる。その後、実Base.revalidateを採用結果のsnapshot IDで実行し、保存snapshotと現在remoteの7フィールド、全原本SHA/bytes、scientific roundtripを検証する。結果metadataもsnapshot/project/revision/digest/state全体で一致を要求する。最後に履歴復旧を再実行し全row、呼出しを跨ぐbaselineの不変性を照合する。
+
+出力は`verified-resolved-update-for-closure / revalidation-required`と元resolved row・観測metadata。claim/予約解除、終了markerの永続化、次編集・送信、原本削除を行わない。過去の出力を解除権限として使わない。Base5/journal5維持。内側のclaimReservedは存在する同一proofの履歴取得であり、rowを変更しない。Base側に設定済みの単体/合計サイズ上限（既定各256MiB）が適用される。
+
+receipt不在/不一致、後続remote revision、同revision内容変更、原本破損、通信断/取消、途中の各DB変化は拒否し、元resolved・採用・原本・claim・予約を保持する。別端末が進めた後続revisionを旧receiptの結果と混同しない。remote/各DBは非原子的で、最後の確認後にも変更され得る。初回baselineの原本再hashを保証するものではない。出力は永続fresh保証でも分散lockでもない。
+
+合成unitは入力固定、pending拒否、厳密receipt/metadata、取消・通信断・照合中baseline変化、履歴保持を検証。実Chromiumは実Base/project/journalと合成remoteで二タブ、後続revision・同サイズremote原本破損拒否、reload再検証、元原本/全履歴保持を検証する。次はこの検証を内部実行する終了orchestratorと、解除前後の永続証跡・複数DB中断復旧、次編集サイクルの世代管理。現時点で解除/次サイクルは未実装。ステージング未検証、通常UI未接続、本番未反映。
