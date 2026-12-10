@@ -62,6 +62,7 @@
   const active=()=>{if(signal?.aborted)throw fail('CLOUD_BINDING_CANCELLED');};
   const before=await bindReserved(frozen);active();
   if(Object.hasOwn(before.row,'receiptEvidence'))throw fail('CLOUD_BINDING_RECEIPT_REQUIRES_RECOVERY');
+  if(Object.hasOwn(before.row,'sendAttempt'))throw fail('CLOUD_BINDING_ATTEMPT_REQUIRES_RECOVERY');
   const localBefore=structuredClone(await frozen.storage.readCloudAuthority(expected.binding.origin.localId));active();
   if(!localBefore?.baseline||!same(localBefore.authority,expected.binding.initialHistory.resolution.authority))throw fail('CLOUD_BINDING_AUTHORITY_CHANGED');
   const observation=structuredClone(await baseStore.revalidate({snapshotId:selection.snapshotId,client,masterPassword,signal}));active();
@@ -69,6 +70,7 @@
   if(!same(observation,required))throw fail('CLOUD_BINDING_BASE_MISMATCH');
   const after=await bindReserved(frozen);active();
   if(Object.hasOwn(after.row,'receiptEvidence'))throw fail('CLOUD_BINDING_RECEIPT_REQUIRES_RECOVERY');
+  if(Object.hasOwn(after.row,'sendAttempt'))throw fail('CLOUD_BINDING_ATTEMPT_REQUIRES_RECOVERY');
   if(!same(before.row,after.row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
   const localAfter=structuredClone(await frozen.storage.readCloudAuthority(expected.binding.origin.localId));active();
   if(!same(localBefore,localAfter))throw fail('CLOUD_BINDING_BASELINE_CHANGED');

@@ -35,7 +35,7 @@
  const remoteInput=row=>isReserved(row)?row.provenance.binding.reservation.payload:row.input;
  function validRow(row){
   const reserved=isReserved(row);
-  const keys=['id','protocol','kind','state','createdAt','activeProjectId','activeLocalId',...(reserved?['provenance']:['input','initialHistory','payloadSha256']),...(Object.hasOwn(row||{},'receiptEvidence')?['receiptEvidence']:[])];
+  const keys=['id','protocol','kind','state','createdAt','activeProjectId','activeLocalId',...(reserved?['provenance']:['input','initialHistory','payloadSha256']),...(Object.hasOwn(row||{},'receiptEvidence')?['receiptEvidence']:[]),...(Object.hasOwn(row||{},'sendAttempt')?['sendAttempt']:[])];
   if(!exact(row,keys)||row.protocol!==1||(!reserved&&row.kind!=='cloud-update-development')||row.state!=='pending'||typeof row.createdAt!=='string'||!Number.isFinite(Date.parse(row.createdAt)))throw fail('CLOUD_UPDATE_CORRUPT');
   if(reserved){
    const p=provenanceApi.validatePrepared(row.provenance),b=p.binding;
@@ -44,6 +44,10 @@
    if(typeof row.payloadSha256!=='string'||!/^[a-f0-9]{64}$/.test(row.payloadSha256))throw fail('CLOUD_UPDATE_CORRUPT');
    inputValue(row.input);historyValue(row.initialHistory,row.input);
    if(row.id!==row.input.requestId||row.activeProjectId!==row.input.projectId||row.activeLocalId!==row.input.localId)throw fail('CLOUD_UPDATE_CORRUPT');
+  }
+  if(Object.hasOwn(row,'sendAttempt')){
+   const a=row.sendAttempt;
+   if(!reserved||!exact(a,['protocol','attemptId','requestId','bindingSha256','startedAt'])||a.protocol!==1||!uuid(a.attemptId)||a.requestId!==row.id||a.bindingSha256!==row.provenance.bindingSha256||typeof a.startedAt!=='string'||!Number.isFinite(Date.parse(a.startedAt)))throw fail('CLOUD_UPDATE_CORRUPT');
   }
   if(Object.hasOwn(row,'receiptEvidence')){
    const e=row.receiptEvidence;
@@ -69,7 +73,7 @@
    active(signal);return row;
   }
   function open(){return new Promise((resolve,reject)=>{
-   const r=indexedDB.open(dbName,2);let blocked=false;
+   const r=indexedDB.open(dbName,3);let blocked=false;
    r.onblocked=()=>{blocked=true;reject(fail('CLOUD_UPDATE_BLOCKED'));};
    r.onupgradeneeded=event=>{if(blocked){r.transaction.abort();return;}if(event.oldVersion<1)r.result.createObjectStore('requests',{keyPath:'id'});};
    r.onerror=()=>reject(r.error||fail('CLOUD_UPDATE_OPEN'));
@@ -119,6 +123,27 @@
    const row=await operation('readonly',rows=>rows.find(r=>r.id===requestId)||null,signal);
    return row?verify(row,signal):null;
   }
+  // One-way attempt record only, not a send capability. A future integrated
+  // sender must freshly verify sources/base and use server CAS. Once recorded,
+  // neither the same attempt nor a replacement may retry this operation: even
+  // a response lost before network dispatch is ambiguous and recovery-only.
+  async function recordSendAttempt({expectedRow,attemptId,signal}={}){
+   const expected=structuredClone(expectedRow);
+   validRow(expected);
+   if(!isReserved(expected)||!uuid(attemptId))throw fail('CLOUD_UPDATE_INPUT');
+   await verify(expected,signal);
+   const recorded=await operation('readwrite',(rows,store)=>{
+    const current=rows.find(r=>r.id===expected.id);
+    if(!current)throw fail('CLOUD_UPDATE_STALE');
+    if(current.receiptEvidence||current.sendAttempt)throw fail('CLOUD_UPDATE_RECOVERY_REQUIRED');
+    if(!same(current,expected))throw fail('CLOUD_UPDATE_STALE');
+    const next={...current,sendAttempt:{protocol:1,attemptId,requestId:current.id,bindingSha256:current.provenance.bindingSha256,startedAt:new Date().toISOString()}};
+    validRow(next);store.put(next);return next;
+   },signal);
+   // Postcommit cancellation or verification failure retains the attempt.
+   await verify(recorded,signal);
+   return {state:'recorded-update-send-attempt',cacheState:'revalidation-required',row:recorded};
+  }
   // This low-level CAS records an observation, not fresh remote integrity,
   // cache adoption, or permission to send. The active claim remains pending.
   async function retainReceipt({expectedRow,receipt,signal}={}){
@@ -140,7 +165,7 @@
    // the response ambiguous after commit; recovery uses the same request.
    return verify(recorded,signal);
   }
-  return {claim,claimReserved,read,retainReceipt};
+  return {claim,claimReserved,read,retainReceipt,recordSendAttempt};
  }
  return {create};
 });

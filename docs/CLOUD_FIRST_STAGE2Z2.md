@@ -4,7 +4,7 @@
 
 ## APIと永続化
 
-`CloudUpdateJournal.create({indexedDB,dbName,enableDevelopment:true,subtle})`で作成する。dbNameは明示的な`cloud-update-dev-`接頭辞を要求し、既存project DB・初回pending DBを開かない。`requests` storeにrequest IDをkeyとする行を追加する。Stage 2Z-2A/BはDB version 1、Stage 2Z-4Dの現行versionは2である。以下の`claim`は既存8フィールド入力形式の動作であり、新しい予約形式は末尾に記載する。
+`CloudUpdateJournal.create({indexedDB,dbName,enableDevelopment:true,subtle})`で作成する。dbNameは明示的な`cloud-update-dev-`接頭辞を要求し、既存project DB・初回pending DBを開かない。`requests` storeにrequest IDをkeyとする行を追加する。Stage 2Z-2A/BはDB version 1、Stage 2Z-4Dはversion 2、Stage 2Z-5Bの現行versionは3である。以下の`claim`は既存8フィールド入力形式の動作であり、新しい予約形式は末尾に記載する。
 
 `claim({input,initialHistory,signal})`はexpectedRevisionが1以上の要求と、Stage 2Y形式のresolved初回履歴を要求する。同じcloud/local identity、初回と異なるrequest ID、過去の観測revision以上であることを検査する。元payloadと初回履歴のdigestを検証し、非同期処理前に入力をコピーする。digestには既存のdomain-separated pendingDigestを使用する。原本・科学的文書を読み直すfresh verificationはこの低レベルAPIでは実施しない。
 
@@ -83,3 +83,15 @@ base DBと更新journal DBは別transactionであり、原子的に予約とclai
 保存証跡のdigest一致は、その時点の全原本が読めることや現在の科学的内容の検証を意味しない。snapshotSha256／previous*Sha256は包含するdigestに固定した履歴参照であり、含まれない過去snapshotや直前rowの再検証は行わない。実CloudBaseStoreとprepareによる原本検証は別途必要であり、過去の検証を現在の送信許可に使わない。同一originの任意writerへの認証境界でもない。
 
 合成unit／実Chromium回帰では、両形式間のcloud/local/request排他、完全一致retryとfirst timestamp、改変proof・stale CASの拒否、receipt保持、二タブ・reload・応答消失・quota、v1からv2への履歴保持と旧version拒否を検証対象とする。試験追加と実行合格は区別し、対象HEADのCIで結果を確認する。
+
+## Stage 2Z-5B：一方向の送信試行記録
+
+`recordSendAttempt({expectedRow,attemptId,signal})`を予約形式に追加した。全rowをawait前に複製し、proofのdigestを検証した後、単一requests transactionで完全一致CASし、`sendAttempt: {protocol:1,attemptId,requestId,bindingSha256,startedAt}`を一度だけ追加する。旧形式は拒否する。既存receiptまたは試行記録があれば、同じattemptId・同じexpectedRowであっても`CLOUD_UPDATE_RECOVERY_REQUIRED`となる。時刻による失効・再取得・別試行への置換はない。
+
+戻り値は`recorded-update-send-attempt` / `revalidation-required`。これは低レベルの永続記録であり、現在authority/baseを検証するAPIでも送信許可でもない。ネットワーク通信はしない。後続の統合senderが内部でfresh照合とこのCASを直結し、server revision CASを必須とする必要がある。記録成功と実際の送信は別であり、記録直後の停止は「送信した可能性あり」として保持する。実際には未送信でも自動再試行しない。将来の読取専用receipt復旧で不存在でも、記録を削除したり別requestに置き換えたりしない。
+
+commit前の取消・quotaはrowを変更せず、commit後の取消・検証失敗・応答消失では試行を保持する。`read`とhistoricalな`claimReserved` retryで回復できるが、再実行許可にはならない。`retainReceipt`は試行全体を含めたrow CASを要求し、試行と初回時刻を保持する。試行前rowを使ったreceipt書込みはstaleとして拒否する。pending、active cloud/local claim、Base予約、初回authority/fence、原本は解除・変更しない。
+
+DB version 3へ追加upgradeし、v1/v2の全row・receiptを保持する。store/schemaの移動や既存研究DB操作はない。固定version 1/2 clientは再接続できず、versionchange/blockedの既存fail-closed処理を維持する。同一origin任意writerへの認証境界ではない。
+
+単体回帰は二重試行、同一ID再試行拒否、stale/legacy/不正入力、await後入力変更、quota、commit前後取消、再起動、証跡改変、receipt保持と試行前row拒否を検証する。Chromium回帰は実DBの二タブ競合、quota、reload/応答消失、v1/v2からv3へのupgrade/blockedと旧version拒否、初回原本・科学的内容・履歴保持を追加した。ブラウザ試験の合否は対象HEADのCIで確認する。

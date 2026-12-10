@@ -257,3 +257,11 @@ Baseの既存検証は保存snapshotとremote全7フィールドの一致、全�
 SQL監査ではsave_cloud_project_v1は現在p.asset_pathsに含まれる既存pathを許容し、新規pathには当該request prefixを要求する。したがって既存原本のpathを保持する現在の予約は、この契約に整合する。ただし原本存在確認だけでは科学的完全性を保証せず、上記hash/科学的検証を省略しない。SQL変更・本番適用は行わない。
 
 unitにscope/digest/state不一致、offline、取消、authority変化、照合中receipt追加、既存receiptによるnetwork抑止を追加。実Chromiumに実Baseのremote照合とremote revision変更拒否、要求保持を追加する。実行結果は対象HEADのCIで確認する。次は送信試行の永続的排他とserver CAS、同一request受領復旧・結果採用を接続する。fresh観測だけを長期に再利用して送信せず、二タブの送信・応答消失を扱うprotocolが必要である。
+
+## Stage 2Z-5B：送信試行の排他と復旧専用状態
+
+更新journal v3に、一方向の`recordSendAttempt`完全一致CASを追加した（詳細は[更新journal](CLOUD_FIRST_STAGE2Z2.md)）。同時に開始する二タブの一方だけが試行を記録でき、以後の同一/別attempt IDは拒否する。記録は送信済みの証明ではなく、送信前停止も含む不確定状態として保全する。履歴のread/claimReserved retryは可能だが試行を解除しない。
+
+`verifyReservedBase`は試行記録済み要求をremote開始前に`CLOUD_BINDING_ATTEMPT_REQUIRES_RECOVERY`で拒否し、照合中の記録も事後に拒否する。receiptが存在すれば従来のreceipt復旧エラーを優先する。全原本・science・authority・履歴の既存照合を維持するが、過去の照合結果や試行rowだけで送信しない。
+
+現在の試作は送信記録の低レベルAPIまでである。次工程ではfresh検証、試行CAS、実際のserver revision CAS送信を一つの呼出経路へ接続し、同一requestのreceipt読取復旧を実装する。各DBとremoteは非原子的で、試行記録後にネットワークへ到達しなかった場合も自動再送しない。結果採用証跡・履歴解決・claim/予約解除は引き続き未実装。通常UI、実Supabase、本番、既存研究データへ未接続。

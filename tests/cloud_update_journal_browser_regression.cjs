@@ -80,18 +80,18 @@ window.prepareReserved=async({input,initialHistory,requestId})=>{
  await bases.reserveDraftSave({...common,ownerId,requestId,expectedDraft:begun.draft});
  return CloudUpdateProvenance.prepare({enableDevelopment:true,baseStore:bases,projectId,initialHistory});
 };
-window.journalUpgradeFixture=async({rows,provenance,blocked})=>{
+window.journalUpgradeFixture=async({rows,provenance,blocked,oldVersion})=>{
  const open=(name,version,onUpgrade)=>new Promise((resolve,reject)=>{const r=indexedDB.open(name,version);r.onupgradeneeded=()=>onUpgrade?.(r.result);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
- const name='cloud-update-dev-upgrade-'+(blocked?'blocked':'closed');
- const old=await open(name,1,db=>db.createObjectStore('requests',{keyPath:'id'}));
+ const name='cloud-update-dev-upgrade-'+oldVersion+'-'+(blocked?'blocked':'closed');
+ const old=await open(name,oldVersion,db=>db.createObjectStore('requests',{keyPath:'id'}));
  await new Promise((resolve,reject)=>{const t=old.transaction('requests','readwrite');for(const row of rows)t.objectStore('requests').add(row);t.oncomplete=resolve;t.onabort=()=>reject(t.error);});
  let changes=0;old.onversionchange=()=>{changes++;if(!blocked)old.close();};
  const upgraded=CloudUpdateJournal.create({dbName:name,enableDevelopment:true});let blockedError=null;
  if(blocked){try{await upgraded.read(rows[0].id);blockedError='unexpected';}catch(e){blockedError=e.code||e.message;}finally{old.close();}}
  const retained=await Promise.all(rows.map(row=>upgraded.read(row.id)));
  const reserved=await upgraded.claimReserved({provenance});
- const db=await open(name,2),version=db.version,stores=[...db.objectStoreNames];db.close();
- let oldError;try{const stale=await open(name,1);stale.close();oldError='unexpected';}catch(e){oldError=e.name;}
+ const db=await open(name,3),version=db.version,stores=[...db.objectStoreNames];db.close();
+ let oldError;try{const stale=await open(name,oldVersion);stale.close();oldError='unexpected';}catch(e){oldError=e.name;}
  return {blockedError,changes,version,stores,oldError,retained,reserved};
 };
 window.updates=CloudUpdateJournal.create({dbName:'cloud-update-dev-browser',enableDevelopment:true});
@@ -218,12 +218,14 @@ async function main(){
   assert.equal(recovered.activeLocalId,fourth.localId);assert.equal(recovered.state,'pending');
   assert.deepEqual(await a.evaluate(x=>snapshot(x),fourth),fourthBefore);
 
-  for(const blocked of [false,true]){
-   const upgraded=await a.evaluate(value=>journalUpgradeFixture(value),{rows:[retained[0],afterLoss],provenance:proof,blocked});
-   assert.equal(upgraded.version,2);assert.deepEqual(upgraded.stores,['requests']);
+  for(const oldVersion of [1,2])for(const blocked of [false,true]){
+   const previousRows=oldVersion===2?[retained[0],afterLoss,reservedRetained[0]]:[retained[0],afterLoss];
+   const upgraded=await a.evaluate(value=>journalUpgradeFixture(value),{rows:previousRows,provenance:proof,blocked,oldVersion});
+   assert.equal(upgraded.version,3);assert.deepEqual(upgraded.stores,['requests']);
    assert.equal(upgraded.changes,1);assert.equal(upgraded.oldError,'VersionError');
    assert.equal(upgraded.blockedError,blocked?'CLOUD_UPDATE_BLOCKED':null);
-   assert.deepEqual(upgraded.retained,[retained[0],afterLoss],'v1 upgrade retains all legacy rows and receipts');
+   assert.deepEqual(upgraded.retained,previousRows,'v1/v2 upgrade retains legacy/reserved rows and receipts');
+   if(oldVersion===2)assert.deepEqual(upgraded.reserved,reservedRetained[0]);
    assert.deepEqual(upgraded.reserved.provenance,proof);assert.equal(upgraded.reserved.state,'pending');
   }
   const fifth=await a.evaluate(()=>seed('5'));
@@ -254,8 +256,39 @@ async function main(){
   await a.reload();await a.waitForFunction(()=>window.ready);
   assert.deepEqual(await bind(a),bindings[0]);
   assert.deepEqual(await a.evaluate(x=>snapshot(x),fifth),fifthBefore);
+  const attemptExpected=bindings[0].result.row;
+  const attemptId='12121212-1212-4212-8212-121212121212',otherAttempt='13131313-1313-4313-8313-131313131313';
+  const attemptQuota=await a.evaluate(async expectedRow=>{
+   const put=IDBObjectStore.prototype.put;
+   IDBObjectStore.prototype.put=function(...args){if(this.name==='requests')throw new DOMException('synthetic quota','QuotaExceededError');return put.apply(this,args);};
+   try{await updates.recordSendAttempt({expectedRow,attemptId:'12121212-1212-4212-8212-121212121212'});return 'unexpected';}catch(e){return e.name;}finally{IDBObjectStore.prototype.put=put;}
+  },attemptExpected);
+  assert.equal(attemptQuota,'QuotaExceededError');assert.deepEqual(await a.evaluate(id=>updates.read(id),attemptExpected.id),attemptExpected);
+  const attemptRace=await Promise.all([a,b].map((page,i)=>page.evaluate(async value=>{try{return {result:await updates.recordSendAttempt(value)};}catch(e){return {error:e.code};}},{expectedRow:attemptExpected,attemptId:i?otherAttempt:attemptId})));
+  assert.equal(attemptRace.filter(x=>x.result).length,1);assert.equal(attemptRace.find(x=>x.error).error,'CLOUD_UPDATE_RECOVERY_REQUIRED');
+  const attempted=attemptRace.find(x=>x.result).result;assert.equal(attempted.state,'recorded-update-send-attempt');assert.equal(attempted.cacheState,'revalidation-required');
+  for(const id of [attemptId,otherAttempt])assert.equal(await a.evaluate(async value=>{try{await updates.recordSendAttempt(value);return 'unexpected';}catch(e){return e.code;}},{expectedRow:attemptExpected,attemptId:id}),'CLOUD_UPDATE_RECOVERY_REQUIRED');
+  await a.reload();await a.waitForFunction(()=>window.ready);
+  assert.deepEqual(await a.evaluate(id=>updates.read(id),attemptExpected.id),attempted.row);
+  assert.deepEqual((await bind(a)).result.row,attempted.row,'historical binding retry preserves one-way attempt');
+  const guard=await a.evaluate(async({proof,dbName})=>{
+   let network=0;const baseStore=CloudBaseStore.create({dbName,enableDevelopment:true});
+   const client={getProject:async()=>{network++;throw Error('unexpected network');},readSession:async()=>{network++;},download:async()=>{network++;}};
+   try{await CloudUpdateBinding.verifyReservedBase({enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal:updates,client,masterPassword:'synthetic'});return {error:'unexpected',network};}catch(e){return {error:e.code,network};}
+  },{proof:bindingProof,dbName:bindingDb});
+  assert.deepEqual(guard,{error:'CLOUD_BINDING_ATTEMPT_REQUIRES_RECOVERY',network:0});
+  const attemptReceipt={protocol:1,id:fifth.projectId,request_id:attemptExpected.id,revision:2,updated_at:receipt.updated_at};
+  const completedAttempt=await a.evaluate(value=>updates.retainReceipt(value),{expectedRow:attempted.row,receipt:attemptReceipt});assert.deepEqual(completedAttempt.sendAttempt,attempted.row.sendAttempt);assert.equal(completedAttempt.state,'pending');
+  assert.deepEqual(await a.evaluate(x=>snapshot(x),fifth),fifthBefore);
+  // Another isolated request loses its response immediately after committing.
+  const loss=await a.evaluate(async({expectedRow,attemptId})=>{try{await updates.recordSendAttempt({expectedRow,attemptId});throw Error('attempt response lost');}catch(e){return e.message;}},{expectedRow:recovered,attemptId});
+  assert.equal(loss,'attempt response lost');
+  await a.reload();await a.waitForFunction(()=>window.ready);
+  const lossRow=await a.evaluate(id=>updates.read(id),recovered.id);assert.equal(lossRow.sendAttempt.attemptId,attemptId);
+  assert.equal(await a.evaluate(async value=>{try{await updates.recordSendAttempt(value);return 'unexpected';}catch(e){return e.code;}},{expectedRow:recovered,attemptId}),'CLOUD_UPDATE_RECOVERY_REQUIRED');
+  assert.deepEqual(await a.evaluate(x=>snapshot(x),fourth),fourthBefore);
   assert.deepEqual(errors,[]);
-  console.log('Cloud update journal browser: PASS (legacy/reserved two-tab exclusion, exact retry, restart, lost response, quota rollback, v1 upgrade and immutable original history/bytes)');
+  console.log('Cloud update journal browser: PASS (legacy/reserved two-tab exclusion, exact retry, restart, lost response, quota rollback, one-way send attempts, v1/v2 upgrade and immutable original history/bytes)');
  }finally{if(browser)await browser.close();await new Promise(r=>server.close(r));}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

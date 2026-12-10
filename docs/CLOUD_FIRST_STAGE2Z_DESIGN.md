@@ -131,3 +131,9 @@ CloudUpdateBindingで、現行初回authority/baseline、初回resolved journal�
 ### Stage 2Z-5Aの追加境界
 
 verifyReservedBaseで現行bindingと実Base.revalidateを接続し、選択snapshot/remote文書・全原本/scienceを照合する。receipt保持済み要求は照合開始前・後とも受領復旧専用として拒否する。常にrevalidation-requiredであり、送信処理や送信試行の排他は未実装。SQLは現行asset_pathsの再利用を許容することを確認した。既存原本pathを保持する予約payloadを、根拠なく新request prefixへ変更しない。次工程は永続送信試行管理とserver CAS/受領復旧/結果採用である。
+
+### Stage 2Z-5Bの追加境界
+
+更新journal v3のrecordSendAttemptは予約row全体CASで試行証跡を一度だけ追加する。同じIDでも再実行は復旧専用として拒否し、時間切れや別IDによる取り直しを行わない。二タブの一方だけが記録でき、取消/応答消失後も元row/claim/予約を保持する。verifyReservedBaseも試行済み要求を前後で拒否する。v1/v2からの追加upgrade、旧固定version拒否、receipt追加時の試行保持を回帰対象とした。
+
+この低レベルAPI単体はfresh検証も実送信もしない。記録したのに未送信で停止する場合を安全側へ分類するため、復旧可能性の改善は次工程で扱う。次は統合sender内でfresh照合→試行CAS→server revision CASを接続し、同一requestの読取専用receipt復旧を作る。試行証跡や過去gate出力を持ち回って送信するAPIにはしない。receipt不存在だけで再送・解除しない。結果採用/解決/解除の永続証跡は別途必要である。

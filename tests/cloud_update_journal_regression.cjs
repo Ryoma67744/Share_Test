@@ -93,7 +93,7 @@ function memoryUpdate(){
    return {get:id=>issue('get',id),getAll:()=>issue('getAll'),put:r=>issue('put',r),add:r=>issue('add',r)};
   }};return tx;
  }};
- control.indexedDB={open(name,version){assert.equal(version,2);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
+ control.indexedDB={open(name,version){assert.equal(version,3);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
  return control;
 }
 const Update=require('../viewer/cloud-update-journal.js');
@@ -183,7 +183,7 @@ async function main(){
  assert.equal(different.filter(r=>r.status==='fulfilled').length,1);assert.equal(different.find(r=>r.status==='rejected').reason.code,'CLOUD_UPDATE_STALE');
  const malformed=structuredClone(retained);malformed.receiptEvidence.receipt.token='synthetic';memory.rows.set(saved.id,malformed);
  await assert.rejects(journal.read(saved.id),/CLOUD_UPDATE_RECEIPT/);
- assert.deepEqual(Object.keys(q).sort(),['claim','claimReserved','read','retainReceipt'],'no release or send API');
+ assert.deepEqual(Object.keys(q).sort(),['claim','claimReserved','read','recordSendAttempt','retainReceipt'],'attempt recording grants no release or network-send API');
  // Reserved draft provenance is retained in a separate row variant; the
  // initial local identity and frozen revision never become a draft generation.
  const proof=await reservedProof(history),proofCopy=structuredClone(proof),boundMemory=memoryUpdate();
@@ -322,6 +322,51 @@ async function main(){
  await assert.rejects(Binding.verifyReservedBase({...remoteArgs,baseStore:{...remoteArgs.baseStore,revalidate:async()=>{await bindingJournal.retainReceipt({expectedRow:receivedDuring,receipt:rsReceipt});return observation;}}}),/CLOUD_BINDING_RECEIPT_REQUIRES_RECOVERY/);
  remoteCalls=0;await assert.rejects(Binding.verifyReservedBase(remoteArgs),/CLOUD_BINDING_RECEIPT_REQUIRES_RECOVERY/);assert.equal(remoteCalls,0,'receipt is recovery-only, before network');
  assert.ok((await bindingJournal.read(boundRow.id)).receiptEvidence);assert.deepEqual(await f.journal.read(projectId),history);
+ // Durable one-way send attempts are shared across instances. Historical
+ // claim retry remains readable but must never clear the attempt or re-arm it.
+ const attemptMemory=memoryUpdate(),attemptJournal=Update.create({indexedDB:attemptMemory.indexedDB,dbName:'cloud-update-dev-attempt',enableDevelopment:true,subtle:webcrypto.subtle});
+ const attemptRow=await attemptJournal.claimReserved({provenance:proof});
+ const attemptId='12121212-1212-4212-8212-121212121212',secondAttemptId='13131313-1313-4313-8313-131313131313';
+ const attemptArgs={expectedRow:attemptRow,attemptId};
+ await assert.rejects(journal.recordSendAttempt({expectedRow:saved,attemptId}),/CLOUD_UPDATE_INPUT/);
+ await assert.rejects(attemptJournal.recordSendAttempt({...attemptArgs,attemptId:'invalid'}),/CLOUD_UPDATE_INPUT/);
+ const staleAttempt=structuredClone(attemptRow);staleAttempt.createdAt=at;
+ await assert.rejects(attemptJournal.recordSendAttempt({...attemptArgs,expectedRow:staleAttempt}),/CLOUD_UPDATE_STALE/);
+ attemptMemory.failNextCommit=true;await assert.rejects(attemptJournal.recordSendAttempt(attemptArgs),{name:'QuotaExceededError'});
+ assert.deepEqual(await attemptJournal.read(attemptRow.id),attemptRow);
+ const preCancel=new AbortController();preCancel.abort();await assert.rejects(attemptJournal.recordSendAttempt({...attemptArgs,signal:preCancel.signal}),/CANCELLED/);
+ assert.deepEqual(await attemptJournal.read(attemptRow.id),attemptRow);
+ const mutableExpected=structuredClone(attemptRow),racing=attemptJournal.recordSendAttempt({expectedRow:mutableExpected,attemptId});mutableExpected.provenance.binding.origin.localId='caller-mutated';
+ const sendRace=await Promise.allSettled([racing,attemptJournal.recordSendAttempt({...attemptArgs,attemptId:secondAttemptId})]);
+ assert.equal(sendRace.filter(x=>x.status==='fulfilled').length,1);assert.equal(sendRace.find(x=>x.status==='rejected').reason.code,'CLOUD_UPDATE_RECOVERY_REQUIRED');
+ const attempted=sendRace.find(x=>x.status==='fulfilled').value;assert.equal(attempted.state,'recorded-update-send-attempt');assert.equal(attempted.cacheState,'revalidation-required');
+ const attemptRecord=attempted.row;assert.deepEqual(attemptRecord.provenance,proof);assert.equal(attemptRecord.createdAt,attemptRow.createdAt);assert.equal(attemptRecord.sendAttempt.bindingSha256,proof.bindingSha256);
+ for(const id of [attemptId,secondAttemptId])await assert.rejects(attemptJournal.recordSendAttempt({...attemptArgs,attemptId:id}),/CLOUD_UPDATE_RECOVERY_REQUIRED/);
+ assert.deepEqual(await attemptJournal.claimReserved({provenance:proof}),attemptRecord);
+ const attemptedRemote={...remoteArgs,updateJournal:attemptJournal};remoteCalls=0;
+ await assert.rejects(Binding.verifyReservedBase(attemptedRemote),/CLOUD_BINDING_ATTEMPT_REQUIRES_RECOVERY/);assert.equal(remoteCalls,0);
+ const attemptReceipt=await attemptJournal.retainReceipt({expectedRow:attemptRecord,receipt:rsReceipt});assert.deepEqual(attemptReceipt.sendAttempt,attemptRecord.sendAttempt);
+ assert.deepEqual(await attemptJournal.retainReceipt({expectedRow:attemptRecord,receipt:rsReceipt}),attemptReceipt);
+ await assert.rejects(attemptJournal.recordSendAttempt({expectedRow:attemptReceipt,attemptId}),/CLOUD_UPDATE_RECOVERY_REQUIRED/);
+ for(const change of [a=>{a.requestId=secondAttemptId;},a=>{a.bindingSha256='0'.repeat(64);},a=>{a.attemptId='bad';},a=>{a.startedAt='bad';},a=>{a.extra='bad';}]){
+  const damaged=structuredClone(attemptReceipt);change(damaged.sendAttempt);attemptMemory.rows.set(damaged.id,damaged);await assert.rejects(attemptJournal.read(damaged.id),/CLOUD_UPDATE_CORRUPT/);
+ }
+ attemptMemory.rows.set(attemptReceipt.id,structuredClone(attemptReceipt));
+ const lostAttemptMemory=memoryUpdate(),lostAttemptJournal=Update.create({indexedDB:lostAttemptMemory.indexedDB,dbName:'cloud-update-dev-attempt-lost',enableDevelopment:true,subtle:webcrypto.subtle});
+ const lostAttemptRow=await lostAttemptJournal.claimReserved({provenance:proof}),cancelAttempt=new AbortController();
+ lostAttemptMemory.afterCommit=()=>cancelAttempt.abort();
+ await assert.rejects(lostAttemptJournal.recordSendAttempt({expectedRow:lostAttemptRow,attemptId,signal:cancelAttempt.signal}),/CANCELLED/);lostAttemptMemory.afterCommit=null;
+ const restart=Update.create({indexedDB:lostAttemptMemory.indexedDB,dbName:'cloud-update-dev-attempt-lost',enableDevelopment:true,subtle:webcrypto.subtle});
+ const lostAttempt=await restart.read(lostAttemptRow.id);assert.equal(lostAttempt.sendAttempt.attemptId,attemptId);
+ await assert.rejects(restart.recordSendAttempt({expectedRow:lostAttemptRow,attemptId}),/CLOUD_UPDATE_RECOVERY_REQUIRED/);
+ const duringMemory=memoryUpdate(),duringJournal=Update.create({indexedDB:duringMemory.indexedDB,dbName:'cloud-update-dev-attempt-during',enableDevelopment:true,subtle:webcrypto.subtle});
+ await assert.rejects(Binding.verifyReservedBase({...remoteArgs,updateJournal:duringJournal,baseStore:{...remoteArgs.baseStore,revalidate:async()=>{await duringJournal.recordSendAttempt({expectedRow:await duringJournal.read(proof.binding.requestId),attemptId});return observation;}}}),/CLOUD_BINDING_ATTEMPT_REQUIRES_RECOVERY/);
+ assert.equal((await duringJournal.read(proof.binding.requestId)).sendAttempt.attemptId,attemptId);
+ // Concurrent receipt with a stale pre-attempt row cannot overwrite the attempt.
+ await assert.rejects(restart.retainReceipt({expectedRow:lostAttemptRow,receipt:rsReceipt}),/CLOUD_UPDATE_STALE/);
+ assert.deepEqual(await restart.read(lostAttemptRow.id),lostAttempt);
+ await assert.rejects(bindingJournal.recordSendAttempt({expectedRow:await bindingJournal.read(boundRow.id),attemptId}),/CLOUD_UPDATE_RECOVERY_REQUIRED/);
+ assert.deepEqual(await f.journal.read(projectId),history);assert.deepEqual(proof,proofCopy);
  console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
