@@ -1,5 +1,5 @@
 /* Isolated development prototype: an immutable request row also owns its
- * cloud/local active claims. No send, adoption, resolution or claim release. */
+ * cloud/local active claims. Receipt retention does not resolve or release them. */
 (function(root,factory){
  const node=typeof module==='object'&&module.exports;
  const api=factory(node?require('./cloud-document.js'):root.CloudDocument,node?require('./cloud-pending-journal.js'):root.CloudPendingJournal,node?require('./cloud-save-preflight.js'):root.CloudSavePreflight);
@@ -22,10 +22,24 @@
   if(history.projectId!==input.projectId||history.input.localId!==input.localId||history.input.requestId===input.requestId||input.expectedRevision<history.resolution.observedRevision||a.projectId!==input.projectId)throw fail('CLOUD_UPDATE_HISTORY');
   return history;
  }
+ function same(a,b){
+  if(a===b)return true;
+  if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+  const keys=Object.keys(a);return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&same(a[k],b[k]));
+ }
+ function receiptValue(r,input){
+  if(!exact(r,['protocol','id','request_id','revision','updated_at'])||r.protocol!==1||r.id!==input.projectId||r.request_id!==input.requestId||r.revision!==input.expectedRevision+1||!Number.isSafeInteger(r.revision)||typeof r.updated_at!=='string'||!Number.isFinite(Date.parse(r.updated_at)))throw fail('CLOUD_UPDATE_RECEIPT');
+  return r;
+ }
  function validRow(row){
-  if(!exact(row,['id','protocol','kind','state','createdAt','input','initialHistory','payloadSha256','activeProjectId','activeLocalId'])||row.protocol!==1||row.kind!=='cloud-update-development'||row.state!=='pending'||typeof row.createdAt!=='string'||!Number.isFinite(Date.parse(row.createdAt))||typeof row.payloadSha256!=='string'||!/^[a-f0-9]{64}$/.test(row.payloadSha256))throw fail('CLOUD_UPDATE_CORRUPT');
+  if(!exact(row,['id','protocol','kind','state','createdAt','input','initialHistory','payloadSha256','activeProjectId','activeLocalId',...(Object.hasOwn(row||{},'receiptEvidence')?['receiptEvidence']:[])])||row.protocol!==1||row.kind!=='cloud-update-development'||row.state!=='pending'||typeof row.createdAt!=='string'||!Number.isFinite(Date.parse(row.createdAt))||typeof row.payloadSha256!=='string'||!/^[a-f0-9]{64}$/.test(row.payloadSha256))throw fail('CLOUD_UPDATE_CORRUPT');
   inputValue(row.input);historyValue(row.initialHistory,row.input);
   if(row.id!==row.input.requestId||row.activeProjectId!==row.input.projectId||row.activeLocalId!==row.input.localId)throw fail('CLOUD_UPDATE_CORRUPT');
+  if(Object.hasOwn(row,'receiptEvidence')){
+   const e=row.receiptEvidence;
+   if(!exact(e,['receipt','recordedAt'])||typeof e.recordedAt!=='string'||!Number.isFinite(Date.parse(e.recordedAt)))throw fail('CLOUD_UPDATE_CORRUPT');
+   receiptValue(e.receipt,row.input);
+  }
   return row;
  }
  function catalog(rows){
@@ -72,7 +86,25 @@
    const row=await operation('readonly',rows=>rows.find(r=>r.id===requestId)||null,signal);
    return row?verify(row,signal):null;
   }
-  return {claim,read};
+  // This low-level CAS records an observation, not fresh remote integrity,
+  // cache adoption, or permission to send. The active claim remains pending.
+  async function retainReceipt({expectedRow,receipt,signal}={}){
+   const expected=structuredClone(expectedRow),received=structuredClone(receipt);
+   validRow(expected);receiptValue(received,expected.input);await verify(expected,signal);
+   return operation('readwrite',(rows,store)=>{
+    const current=rows.find(r=>r.id===expected.id);
+    if(!current)throw fail('CLOUD_UPDATE_STALE');
+    if(current.receiptEvidence){
+     const original=structuredClone(current);delete original.receiptEvidence;
+     if((same(current,expected)||same(original,expected))&&same(current.receiptEvidence.receipt,received))return current;
+     throw fail('CLOUD_UPDATE_STALE');
+    }
+    if(!same(current,expected))throw fail('CLOUD_UPDATE_STALE');
+    const next={...current,receiptEvidence:{receipt:received,recordedAt:new Date().toISOString()}};
+    validRow(next);store.put(next);return next;
+   },signal);
+  }
+  return {claim,read,retainReceipt};
  }
  return {create};
 });

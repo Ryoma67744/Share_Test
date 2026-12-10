@@ -133,7 +133,34 @@ async function main(){
  const invalid=structuredClone(args);invalid.input.expectedRevision=0;await assert.rejects(journal.claim(invalid),/CLOUD_UPDATE_INPUT/);
  invalid.input.expectedRevision=1;invalid.initialHistory.state='pending';await assert.rejects(journal.claim(invalid),/CLOUD_JOURNAL_/);
  const ac=new AbortController();ac.abort();await assert.rejects(q.claim({...args,signal:ac.signal}),/CLOUD_UPDATE_CANCELLED/);
- assert.deepEqual(Object.keys(q).sort(),['claim','read'],'no release or send API');
+ // Receipt CAS keeps the immutable input and active claims, even on retry.
+ memory.rows.set(saved.id,structuredClone(saved));
+ const receipt={protocol:1,id:projectId,request_id:saved.id,revision:2,updated_at:at};
+ for(const badReceipt of [null,{...receipt,revision:1},{...receipt,request_id:requestId},{...receipt,id:otherId},{...receipt,token:'must-not-persist'},{...receipt,updated_at:42}])await assert.rejects(journal.retainReceipt({expectedRow:saved,receipt:badReceipt}),/CLOUD_UPDATE_RECEIPT/);
+ const stale=structuredClone(saved);stale.createdAt='2026-12-08T00:00:00Z';
+ await assert.rejects(journal.retainReceipt({expectedRow:stale,receipt}),/CLOUD_UPDATE_STALE/);
+ memory.failNextCommit=true;await assert.rejects(journal.retainReceipt({expectedRow:saved,receipt}),{name:'QuotaExceededError'});
+ assert.deepEqual(await journal.read(saved.id),saved);
+ const concurrent=await Promise.all([journal.retainReceipt({expectedRow:saved,receipt}),make().retainReceipt({expectedRow:saved,receipt})]);
+ assert.deepEqual(concurrent[0],concurrent[1]);const retained=concurrent[0];
+ const without=structuredClone(retained);delete without.receiptEvidence;assert.deepEqual(without,saved);
+ assert.deepEqual(await make().read(saved.id),retained,'reload retains first receipt timestamp');
+ assert.deepEqual(await journal.retainReceipt({expectedRow:retained,receipt}),retained);
+ await assert.rejects(journal.retainReceipt({expectedRow:saved,receipt:{...receipt,updated_at:'2026-12-10T00:00:00Z'}}),/CLOUD_UPDATE_STALE/);
+ await assert.rejects(journal.retainReceipt({expectedRow:stale,receipt}),/CLOUD_UPDATE_STALE/);
+ await assert.rejects(journal.claim({input:next,initialHistory:history}),/CLOUD_UPDATE_BUSY/);
+ await assert.rejects(journal.retainReceipt({expectedRow:saved,receipt,signal:ac.signal}),/CLOUD_UPDATE_CANCELLED/);
+ const qrow=await q.read(input.requestId),mutableReceipt={expectedRow:qrow,receipt:structuredClone(receipt)};
+ const retention=q.retainReceipt(mutableReceipt);mutableReceipt.expectedRow.createdAt=at;mutableReceipt.receipt.updated_at='invalid';
+ assert.deepEqual((await retention).receiptEvidence.receipt,receipt);
+ assert.deepEqual(await f.journal.read(projectId),history);
+ const raceMemory=memoryUpdate();raceMemory.rows.set(saved.id,structuredClone(saved));
+ const race=Update.create({indexedDB:raceMemory.indexedDB,dbName:'cloud-update-dev-race',enableDevelopment:true,subtle:webcrypto.subtle});
+ const different=await Promise.allSettled([receipt,{...receipt,updated_at:'2026-12-11T00:00:00Z'}].map(receipt=>race.retainReceipt({expectedRow:saved,receipt})));
+ assert.equal(different.filter(r=>r.status==='fulfilled').length,1);assert.equal(different.find(r=>r.status==='rejected').reason.code,'CLOUD_UPDATE_STALE');
+ const malformed=structuredClone(retained);malformed.receiptEvidence.receipt.token='synthetic';memory.rows.set(saved.id,malformed);
+ await assert.rejects(journal.read(saved.id),/CLOUD_UPDATE_RECEIPT/);
+ assert.deepEqual(Object.keys(q).sort(),['claim','read','retainReceipt'],'no release or send API');
  console.log('Cloud update journal: PASS (atomic claims, duplicate denial, immutable history, restart reads, quota rollback, frozen inputs, corruption, opt-in)');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

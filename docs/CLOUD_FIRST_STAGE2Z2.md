@@ -1,6 +1,6 @@
-# Stage 2Z-2A — 更新要求の履歴とactive claimの隔離試作
+# Stage 2Z-2A / 2Z-2B — 更新要求の履歴とactive claimの隔離試作
 
-`viewer/cloud-update-journal.js`は開発専用のclaim/readだけを実装する。通常保存、remote送信、cache採用、claim解除・履歴解決は未実装である。PR #295はDraftを維持し、本番や既存研究データへ適用しない。
+`viewer/cloud-update-journal.js`は開発専用のclaim/readと、受領情報を保持する完全一致CASを実装する。通常保存、remote送信、cache採用、claim解除・履歴解決は未実装である。PR #295はDraftを維持し、本番や既存研究データへ適用しない。
 
 ## APIと永続化
 
@@ -28,3 +28,17 @@
 - `node tests/cloud_update_journal_browser_regression.cjs`：隔離された合成DBで二タブ競合、reload、応答消失、初回履歴・project/index・原本SHA-256の保持。
 
 実ChromiumはCIで実行する。単体テスト合格とCI全合格を区別し、実環境・本番検証済みとは扱わない。Stage 2Z-2全体は未完了であり、次は履歴解決とclaim解除の証跡・CAS設計、検証済みbase管理との接続である。
+
+## Stage 2Z-2B：受領情報の永続保持
+
+`retainReceipt({expectedRow,receipt,signal})`は、要求の全rowが完全一致する場合に限り、`receiptEvidence: {receipt, recordedAt}`を同じrowへ追加する。receiptはprotocol/id/request_id/revision/updated_atの5フィールドだけを受け入れ、cloud/request IDとexpectedRevision+1を照合する。余分な認証情報は拒否する。
+
+入力は非同期処理前にコピーし、元payloadと初回履歴のdigestを検証する。transaction内で現在rowを再読し、完全一致CASを行う。すでに同じreceiptが記録されている場合、元のreceiptなしrowまたは現在rowとの完全一致retryだけを認め、最初の記録時刻を保持する。異なるreceiptやstale rowでは上書きしない。quota abortは元rowを保持し、commit後の応答消失では再読／同一CASで記録を取得する。
+
+stateはpendingのまま、activeProjectId/activeLocalIdも保持する。新規要求を拒否し続け、初回resolved履歴・fence・project・原本を変更しない。送信、解決、claim解除APIは存在しない。
+
+このAPIは呼出し側から渡された受領情報の構造・identityとjournalのCASだけを検証する。認証済みRPCで実際に受領した事実、全remote原本、科学的復元、最新revision、base/cache採用を証明しない。将来のorchestratorが同一payloadによる受領復旧とfresh検証を行う必要がある。cloud/project/journal間は単一transactionではない。受領保持後の停止でも排他を維持し、別request IDへ置換しない。
+
+DB versionは1のまま、旧2Z-2Aコードは追加フィールドを拒否してfail-closedになる。通常UIに接続しない隔離試作であり、本番DBのupgradeではない。合成単体試験はstale CAS、同一／異なるreceipt、入力変更、取消、quota、再起動、排他保持を検証する。既存の実Chromium試験には二タブCAS、再読、応答消失、原本SHA-256と初回履歴の保持を追加する。
+
+次は検証済みbase/cache採用証跡の設計・永続化と接続し、その証跡が揃うまで履歴の解決・排他解除を追加しない。

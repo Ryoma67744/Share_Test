@@ -1,6 +1,6 @@
 # Stage 2Z — 通常クラウド保存とキャッシュ更新の設計案
 
-本書はStage 2Yに続く通常保存の設計案である。2Z-1の独立した最新cloud候補の読み取り・完全性検証を実装した。複数要求journal、候補の永続採用、作業コピー、通常保存は引き続き未実装であり、通常UIも有効化しない。実装済みという記載は、実Supabase検証や本番利用の完了を意味しない。PR #295はDraftを維持し、mainへのマージ、本番SQL・Storage変更、既存研究データの移行を行わない。
+本書はStage 2Yに続く通常保存の設計案である。2Z-1の独立した最新cloud候補の読み取り・完全性検証を実装した。複数要求journalはclaim/readと受領保持CASのみ部分実装。候補の永続採用、作業コピー、通常保存は引き続き未実装であり、通常UIも有効化しない。実装済みという記載は、実Supabase検証や本番利用の完了を意味しない。PR #295はDraftを維持し、mainへのマージ、本番SQL・Storage変更、既存研究データの移行を行わない。
 
 ## 現行コードから確認できる前提
 
@@ -48,9 +48,9 @@
 
 合成transportによる回帰テストを追加する。実Supabase接続は隔離環境を確認した後に行う。既定の原本単体・合計上限は各256 MiBであり、最大メモリ消費の保証ではない。研究データ文書・原本は変更しないが、実環境のread session RPCは一時的なcapabilityをserverに記録する。実行結果は対象commitごとに確認する。
 
-### 2Z-2：複数要求journalの隔離試作（claim/readを部分実装）
+### 2Z-2：複数要求journalの隔離試作（claim/readと受領保持を部分実装）
 
-[Stage 2Z-2A](CLOUD_FIRST_STAGE2Z2.md)で、合成DBを対象としたimmutable要求行とactive claimの原子的追加・読取を実装した。解決・claim解除は未実装。通常UI・remote送信へは接続しない。
+[Stage 2Z-2A](CLOUD_FIRST_STAGE2Z2.md)で、合成DBを対象としたimmutable要求行とactive claimの原子的追加・読取を実装した。Stage 2Z-2Bで完全一致CASによる受領保持を追加した。受領だけではpendingもactive claimも解除しない。解決・claim解除は未実装。通常UI・remote送信へは接続しない。
 
 - request IDごとのimmutable要求履歴と、同一cloud/localに一つだけのactive claimを同じtransactionで追加する。
 - 初回resolved履歴・authorityへの結び付きを明記し、渡された証跡だけでfresh verificationが済んだとは扱わない。
