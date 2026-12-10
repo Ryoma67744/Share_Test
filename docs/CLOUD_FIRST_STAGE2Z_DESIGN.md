@@ -1,6 +1,6 @@
 # Stage 2Z — 通常クラウド保存とキャッシュ更新の設計案
 
-本書はStage 2Yに続く通常保存の設計案である。2Z-1の独立した最新cloud候補の読み取り・完全性検証を実装した。複数要求journalはclaim/readと受領保持CASのみ部分実装。候補の永続採用、作業コピー、通常保存は引き続き未実装であり、通常UIも有効化しない。実装済みという記載は、実Supabase検証や本番利用の完了を意味しない。PR #295はDraftを維持し、mainへのマージ、本番SQL・Storage変更、既存研究データの移行を行わない。
+本書はStage 2Yに続く通常保存の設計案である。2Z-1の独立した最新cloud候補の読み取り・完全性検証を実装した。複数要求journalはclaim/readと受領保持CASのみ部分実装。2Z-3Aでimmutable snapshotの隔離永続化を追加した。現在のcacheとしての採用、作業コピー、通常保存は引き続き未実装であり、通常UIも有効化しない。実装済みという記載は、実Supabase検証や本番利用の完了を意味しない。PR #295はDraftを維持し、mainへのマージ、本番SQL・Storage変更、既存研究データの移行を行わない。
 
 ## 現行コードから確認できる前提
 
@@ -60,7 +60,9 @@
 
 初回resolved rowを新形式へ無断で移動したり、空きrowに戻したりしない。要求IDとcloud/localのunique制約・履歴参照方式は、試作の結果を踏まえて確定する。
 
-### 2Z-3：検証済みcloud候補のbase管理（未実装）
+### 2Z-3：検証済みcloud候補のbase管理（immutable保存・再検証を部分実装）
+
+[Stage 2Z-3A](CLOUD_FIRST_STAGE2Z3.md)の`CloudBaseStore`で、隔離DBへのimmutable snapshot追加と再起動後の全原本・科学的再検証を実装した。current-base採用、draft/更新journalへの接続は未実装。戻り値は常にrevalidation-requiredとし、保存や排他解除の許可にはしない。
 
 - 2Z-1の読み取り専用検証を、候補の永続化・採用プロトコルへ接続する。認証付きでcloud文書を取得し、schema、cloud ID、revision、manifestを検証する。
 - 全原本を検証可能な仮領域へ取得し、SHA-256とbyte countを確認する。科学的復元と再シリアライズも照合する。
