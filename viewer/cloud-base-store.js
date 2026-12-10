@@ -54,6 +54,12 @@
    if(row.draft.projectId!==row.projectId||row.draft.draftId!==row.draftId||row.id===row.draft.document.originalManifest.requestId||canonical(row.payload)!==canonical(savePayload(row.draft,row.id)))throw fail('CLOUD_SAVE_RESERVATION_CORRUPT');
    doc.validateDocument({projectId:row.projectId,document:row.payload.document,assetPaths:row.payload.assetPaths});
   }
+  function validateAdoption(row){
+   if(!exact(row,['id','protocol','kind','projectId','reservation','selection','proposalSha256','adoptedAt','cacheState','adoptionSha256'])||!uuid(row.id)||row.protocol!==1||row.kind!=='cloud-result-adoption-development'||!uuid(row.projectId)||!hash(row.proposalSha256)||!hash(row.adoptionSha256)||!stamp(row.adoptedAt)||row.cacheState!=='revalidation-required')throw fail('CLOUD_ADOPTION_CORRUPT');
+   validateReservation(row.reservation);validateSelection(row.selection);
+   const r=row.reservation,s=row.selection,old=r.draft.baseSelection;
+   if(row.id!==r.id||row.projectId!==r.projectId||s.id!==r.id||s.snapshotId!==r.id||s.projectId!==r.projectId||s.generation!==old.generation+1||s.previousSelectionId!==old.id||s.observedRevision!==r.payload.expectedRevision+1||s.selectedAt!==row.adoptedAt)throw fail('CLOUD_ADOPTION_CORRUPT');
+  }
  function create({indexedDB=globalThis.indexedDB,dbName,enableDevelopment=false,subtle=globalThis.crypto?.subtle,maxBytes=limit,maxTotalBytes=limit}={}){
   if(enableDevelopment!==true)throw fail('CLOUD_BASE_DISABLED');
   if(!indexedDB||typeof indexedDB.open!=='function'||typeof dbName!=='string'||!/^cloud-base-dev-[A-Za-z0-9_-]+$/.test(dbName)||!positive(maxBytes)||!positive(maxTotalBytes))throw fail('CLOUD_BASE_INPUT');
@@ -441,12 +447,6 @@
   }
   // One retained closure per project. The original draft head and reservation
   // remain immutable evidence; a closure makes them unavailable for new work.
-  function validateAdoption(row){
-   if(!exact(row,['id','protocol','kind','projectId','reservation','selection','proposalSha256','adoptedAt','cacheState','adoptionSha256'])||!uuid(row.id)||row.protocol!==1||row.kind!=='cloud-result-adoption-development'||!uuid(row.projectId)||!hash(row.proposalSha256)||!hash(row.adoptionSha256)||!stamp(row.adoptedAt)||row.cacheState!=='revalidation-required')throw fail('CLOUD_ADOPTION_CORRUPT');
-   validateReservation(row.reservation);validateSelection(row.selection);
-   const r=row.reservation,s=row.selection,old=r.draft.baseSelection;
-   if(row.id!==r.id||row.projectId!==r.projectId||s.id!==r.id||s.snapshotId!==r.id||s.projectId!==r.projectId||s.generation!==old.generation+1||s.previousSelectionId!==old.id||s.observedRevision!==r.payload.expectedRevision+1||s.selectedAt!==row.adoptedAt)throw fail('CLOUD_ADOPTION_CORRUPT');
-  }
   function assertAdoptionState(value,projectId){
    const a=value.adoption;if(!a)return;
    validateAdoption(a);
@@ -508,5 +508,6 @@
  }
  // Structural metadata validation only; original bytes require an instance read.
  function validateReservationRecord(value){const row=structuredClone(value);validateReservation(row);return row;}
- return {create,validateReservationRecord};
+ function validateAdoptionRecord(value){const row=structuredClone(value);validateAdoption(row);return row;}
+ return {create,validateReservationRecord,validateAdoptionRecord};
 });

@@ -338,7 +338,7 @@ async function main(){
   assert.deepEqual(await a.evaluate(id=>updates.read(id),sendProof.binding.requestId),sentResult.result.row);
   assert.deepEqual(await a.evaluate(x=>snapshot(x),sixth),sixthBefore);
   const captureResult=async(page,mode='normal')=>page.evaluate(async({proof,dbName,receipt,original,mode})=>{
-   const payload=proof.binding.reservation.payload,baseStore=CloudBaseStore.create({dbName,enableDevelopment:true}),controller=new AbortController();let revision=2,saves=0;
+   const payload=proof.binding.reservation.payload,baseStore=CloudBaseStore.create({dbName,enableDevelopment:true}),controller=new AbortController();let revision=mode==='verify-adoption-later'?3:2,saves=0;
    const client={recoverReceipt:async()=>receipt,getProject:async()=>({protocol:1,id:payload.projectId,revision,display_name:payload.displayName,document:structuredClone(payload.document),asset_paths:structuredClone(payload.assetPaths),updated_at:receipt.updated_at}),
     readSession:async(pw,id,rev)=>({protocol:1,bucket:'cloud-originals-v1',project_id:id,revision:rev,token:'a'.repeat(64),expires_at:new Date(Date.now()+60000).toISOString()}),
     download:async()=>{if(mode==='offline')throw Error('offline');return new Blob([mode==='corrupt'?original.toUpperCase():original]);},saveProject:()=>{saves++;throw Error('unexpected resend');}};
@@ -353,7 +353,7 @@ async function main(){
     if(mode==='cancel')controller.abort();
     return row;
    }};
-   try{return {result:await CloudUpdateBinding[mode.startsWith('adopt')?'adoptReservedResult':mode==='prepare'?'prepareResultAdoption':'captureReservedResult']({enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal:wrapped,client,masterPassword:'synthetic-result',signal:controller.signal}),saves};}
+   try{return {result:await CloudUpdateBinding[mode.startsWith('verify-adoption')?'verifyResultAdoption':mode.startsWith('adopt')?'adoptReservedResult':mode==='prepare'?'prepareResultAdoption':'captureReservedResult']({enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal:wrapped,client,masterPassword:'synthetic-result',signal:controller.signal}),saves};}
    catch(e){return {error:typeof e.code==='string'?e.code:e.name,message:e.message,saves};}
    finally{IDBObjectStore.prototype.put=put;IDBObjectStore.prototype.add=add;}
   },{proof:sendProof,dbName:sendBaseDb,receipt:sentResult.result.row.receiptEvidence.receipt,original:syntheticOriginal,mode});
@@ -406,6 +406,12 @@ async function main(){
   await a.reload();await a.waitForFunction(()=>window.ready);assert.deepEqual(await captureResult(a,'adopt'),adopted[0]);assert.deepEqual(await adoptionState(a),closed);
   assert.deepEqual(await storedResult(),baseOnly);assert.deepEqual(await a.evaluate(x=>snapshot(x),sixth),sixthBefore);
   assert.deepEqual(await a.evaluate(id=>updates.read(id),sendProof.binding.requestId),linkedRow);
+  const verifiedAdoptions=await Promise.all([a,b].map(page=>captureResult(page,'verify-adoption')));
+  for(const value of verifiedAdoptions)assert.equal(value.error,undefined,JSON.stringify(value));
+  assert.deepEqual(verifiedAdoptions[0],verifiedAdoptions[1]);assert.equal(verifiedAdoptions[0].result.state,'verified-reserved-update-adoption');assert.deepEqual(verifiedAdoptions[0].result.adoption,closed.adoption.adoption);
+  assert.equal((await captureResult(a,'verify-adoption-later')).error,'CLOUD_BINDING_RESULT_CHANGED');
+  await a.reload();await a.waitForFunction(()=>window.ready);assert.deepEqual(await captureResult(a,'verify-adoption'),verifiedAdoptions[0]);
+  assert.deepEqual(await adoptionState(a),closed);assert.deepEqual(await storedResult(),baseOnly);assert.deepEqual(await a.evaluate(id=>updates.read(id),sendProof.binding.requestId),linkedRow);
   assert.deepEqual(errors,[]);
   console.log('Cloud update journal browser: PASS (legacy/reserved two-tab exclusion, exact retry, restart, lost response, quota rollback, one-way send attempts, v1/v2/v3 upgrade and immutable original history/bytes)');
  }finally{if(browser)await browser.close();await new Promise(r=>server.close(r));}

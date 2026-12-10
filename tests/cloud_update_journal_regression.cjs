@@ -530,6 +530,28 @@ async function main(){
  assert.equal(adoptionCalls,3);assert.equal(guardCalls,2);
  await assert.rejects(Binding.adoptReservedResult({...captureArgs,baseStore:adoptionBase,client:{...resultClient,recoverReceipt:async()=>null}}),/RECEIPT_CHANGED/);assert.equal(adoptionCalls,3);
  assert.deepEqual(await sender.j.read(linked.id),captured.row);
+ {
+ const oldSelection=proof.binding.reservation.draft.baseSelection;
+ const selection={...oldSelection,id:captured.row.id,generation:oldSelection.generation+1,previousSelectionId:oldSelection.id,previousSelectionSha256:await hash(oldSelection,'cloud-base-selection-v1'),snapshotId:snapshot.snapshotId,snapshotSha256:snapshot.snapshotSha256,observedRevision:snapshot.observedRevision,selectedAt:at};
+ const evidence={id:captured.row.id,protocol:1,kind:'cloud-result-adoption-development',projectId,reservation:structuredClone(proof.binding.reservation),selection,proposalSha256:proposalResult.proposalSha256,adoptedAt:at,cacheState:'revalidation-required'};
+ evidence.adoptionSha256=await hash(evidence,'cloud-result-adoption-v1');
+ const verifiedBase={...captureBase,readResultAdoption:async()=>({state:'recorded-cloud-result-adoption',cacheState:'revalidation-required',adoption:structuredClone(evidence)}),readSelection:async()=>({state:'recorded-cloud-base-selection',cacheState:'revalidation-required',selection:structuredClone(selection)}),readDraft:async()=>null};
+ const verifyArgs={...captureArgs,baseStore:verifiedBase};
+ const checked=await Binding.verifyResultAdoption(verifyArgs);assert.equal(checked.state,'verified-reserved-update-adoption');assert.deepEqual(checked.row,captured.row);assert.deepEqual(checked.adoption,evidence);
+ const caller=structuredClone(proof),verifying=Binding.verifyResultAdoption({...verifyArgs,expectedProvenance:caller});caller.binding.origin.localId='changed';assert.deepEqual(await verifying,checked);
+ for(const mode of ['absent','extra','proposal','digest','selection','draft','late']){
+  let reads=0;const changed={...verifiedBase,readResultAdoption:async()=>{const value=await verifiedBase.readResultAdoption();reads++;if(mode==='absent')return null;if(mode==='extra')value.adoption.extra=true;if(mode==='proposal'){value.adoption.proposalSha256='f'.repeat(64);const unsigned=structuredClone(value.adoption);delete unsigned.adoptionSha256;value.adoption.adoptionSha256=await hash(unsigned,'cloud-result-adoption-v1');}if(mode==='digest')value.adoption.adoptionSha256='f'.repeat(64);if(mode==='late'&&reads===2)value.adoption.adoptedAt='2026-01-01T00:00:00Z';return value;}};
+  if(mode==='selection')changed.readSelection=async()=>null;if(mode==='draft')changed.readDraft=async()=>({draft:'still active'});
+  await assert.rejects(Binding.verifyResultAdoption({...verifyArgs,baseStore:changed}),/ADOPTION/);
+ }
+ await assert.rejects(Binding.verifyResultAdoption({...verifyArgs,client:{...resultClient,getProject:async()=>({...savedRemote,revision:3})}}),/RESULT_CHANGED/);
+ await assert.rejects(Binding.verifyResultAdoption({...verifyArgs,client:{...resultClient,recoverReceipt:async()=>null}}),/RECEIPT_CHANGED/);
+ const abort=new AbortController(),hashAbort={digest:async(a,b)=>{if(new TextDecoder().decode(b).startsWith('cloud-result-adoption-v1'))abort.abort();return webcrypto.subtle.digest(a,b);}};
+ await assert.rejects(Binding.verifyResultAdoption({...verifyArgs,subtle:hashAbort,signal:abort.signal}),/CANCELLED/);
+ const hashChange={digest:async(a,b)=>{if(new TextDecoder().decode(b).startsWith('cloud-result-adoption-v1'))current.baseline.storageRevision=6;return webcrypto.subtle.digest(a,b);}};
+ await assert.rejects(Binding.verifyResultAdoption({...verifyArgs,subtle:hashChange}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;
+ assert.deepEqual(await sender.j.read(linked.id),captured.row);
+ }
  console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

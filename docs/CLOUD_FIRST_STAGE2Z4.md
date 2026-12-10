@@ -399,3 +399,15 @@ Base内の非同期検証後、transaction直前にorchestratorのguardで現行
 remote・project・初回journal・更新journal・Baseは非原子的で、guard終了直後や最後の検証後にも変化し得る。任意writerによる同サイズBlob差替えはcommit後検出となり得る。postcommit失敗は採用取消を意味しない。v1〜v4から追加upgradeで既存履歴を保持し、旧固定version接続とblocked接続を拒否する。DBv4の更新journal、初回authority/fence/baselineは変更しない。
 
 合成unitで完全一致retry、同時採用、入力固定、stale、quota、commit後取消/後続revision/同サイズ破損、採用digest破損、作業終了と全履歴保持を検証する。統合unitでBase検証後guardとcommit後baseline変化の拒否を検証する。実Chromiumは実Base/project/journal DBと合成remoteでquota、採用応答消失、二タブ復旧、reload、journal pending/原本保持、およびv1/v2/v3/v4 upgradeを検証する。実Supabaseステージングは未検証、通常UI未接続、本番未反映。
+
+## Stage 2Z-5G-C：採用履歴とpending journalの対応検証
+
+親a242cbe5のCI48600276024 attempt1（全3ジョブ、明示Chromium、Windows packaging）成功後、`Base.validateAdoptionRecord`（cloneを返す厳密な構造validator）と`Binding.verifyResultAdoption`を追加した。履歴解決CASに渡す前の対応検証であり、本工程はjournal state/claim/予約を変更しない。
+
+期待proofをawait前に固定し、実BaseのreadResultAdoptionで両snapshot原本/scienceと履歴digestを検証する。採用不存在なら新たな採用を作らず拒否する。内部prepareResultAdoptionで現行binding、初回authority/baseline、同一request受領、全remote原本/science、snapshot対応を毎回再検証し、現在のpending journal全rowから元proposalを再構成する。そのdigestと採用履歴のproposalSha256が一致し、request/結果snapshot/digest/receipt revisionが一致することを要求する。採用row自身と旧selectionのdomain digestも再計算する。
+
+現在selectionが採用selection全体と一致し、active draftがnullであることを確認した後、採用履歴を再読して全row一致、binding/journal全row/初回baselineを再照合する。成功は`verified-reserved-update-adoption / revalidation-required`と歴史的採用row、pending rowである。返り値は将来の解決CASが比較すべき証跡であり、再利用可能なfresh権限ではない。外部から渡された採用rowや過去gate結果を信頼するAPIは追加しない。
+
+準備処理内には既存snapshot/対応の完全一致retryがあるが、採用履歴・時刻やjournal状態は更新しない。Base-only採用、応答消失後も同一requestの既存採用から再検証する。後続remote revision、receipt不存在、採用schema/digest/proposal不一致、selection不一致、未終了draft、途中の採用/authority/baseline変更、取消は拒否し、原本・履歴・claim・予約を保持する。remote/各DBは非原子的で、最後の確認後にも変化は起こり得る。DBversionはBase5/journal4のまま。任意same-origin writerへの認証境界ではない。
+
+合成単体試験で厳密schema/digest/対応、不存在、入力固定、selection/draft不整合、再読時変更、hash中取消/baseline変更、後続revision/receipt不存在を検証。実Chromiumで実DBと合成remoteを用い二タブ同一検証、reload、後続revision拒否、採用row/時刻・journal pending・原本保持を検証する。次工程はこの対応検証を履歴解決の完全一致CASへ接続し、解決済み同一request復旧を設計する。claim/予約解除や次編集サイクルは未実装。通常UI未接続、ステージング未検証、本番未反映。
