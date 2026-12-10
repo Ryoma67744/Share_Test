@@ -1,6 +1,6 @@
-# Stage 2Z-3A — 検証済みcloud snapshotの隔離永続化
+# Stage 2Z-3A〜3C — 検証済みcloud snapshotと履歴付きbase選択
 
-`viewer/cloud-base-store.js`は、Stage 2Z-1の独立候補を隔離された開発用IndexedDBへimmutable snapshotとして保存し、再起動後に原本・科学的内容を再検証して取り出す。これはbase管理の最初の段階であり、現在のcache採用、編集、通常保存、更新要求の解決・claim解除は実装しない。通常UIに接続せず、PR #295はDraftを維持する。
+`viewer/cloud-base-store.js`は、Stage 2Z-1の独立候補を隔離された開発用IndexedDBへimmutable snapshotとして保存し、再起動後に原本・科学的内容を再検証して取り出す。Stage 2Z-3Cでは、保存済みsnapshotを基準として選ぶ履歴と世代を同じ隔離DBに記録する。選択headは過去の検証結果を指すものであり、最新cacheの保証、authority採用、編集、通常保存、更新要求の解決・claim解除は実装しない。通常UIに接続せず、PR #295はDraftを維持する。
 
 ## APIと所有範囲
 
@@ -15,9 +15,16 @@ const bases = CloudBaseStore.create({
 });
 await bases.capture({snapshotId, projectId, client, masterPassword, signal});
 await bases.read(snapshotId, {signal});
+await bases.revalidate({snapshotId, client, masterPassword, signal});
+const previous = await bases.readSelection(projectId, {signal});
+await bases.select({
+  selectionId, projectId, snapshotId,
+  expectedSelection: previous?.selection ?? null,
+  client, masterPassword, signal
+});
 ```
 
-snapshotIdは呼出し側が送信前に選んだUUIDであり、cloud保存のrequest IDではない。DB名は`cloud-base-dev-`接頭辞を要求し、既存project DB・初回journal・更新journalを開かない。version 1の`snapshots` storeを使用し、keyはsnapshotId。変更・削除・current pointer・編集許可のAPIはない。特定cloud/localに一つの最新cacheを選ぶ仕組みは後続工程とする。
+snapshotIdは呼出し側が送信前に選んだUUIDであり、cloud保存のrequest IDではない。DB名は`cloud-base-dev-`接頭辞を要求し、既存project DB・初回journal・更新journalを開かない。2Z-3A/3Bはversion 1の`snapshots` storeを使用した。2Z-3Cではversion 2へ追加upgradeし、既存のsnapshotIdをkeyとする`snapshots`を保持したまま`selectionHeads`と`selectionHistory`を追加する。snapshotの変更・削除、編集許可のAPIはない。cloud projectごとの選択headを記録するが、local project/draft/更新journalとの採用証跡への接続や最新cacheの保証は後続工程とする。
 
 同じcloudの別revisionを異なるsnapshotIdとして併存でき、古いsnapshotは残る。同じsnapshotIdの再保存は内容が一致していても拒否する。応答を失った場合は同じIDを`read`し、自動で新IDへ置き換えない。結果だけで更新journalのpendingやactive claimを解除してはならない。
 
@@ -52,7 +59,7 @@ readは単一readonly transactionで一つのrowを取得する。厳密な構�
 | DB upgrade blocked | 拒否し、遅れて届くupgradeをabort、成功接続も閉じる。versionchangeでは接続を閉じる。 |
 | 再起動後に原本・文書が破損 | readで拒否する。自動削除・既存cacheへの上書きをしない。 |
 
-cloud確認、snapshot DB、project DB、初回/更新journal DBは単一transactionにならない。2Z-3Aが原子的に保証するのは一つのsnapshot rowの保存だけである。将来のcurrent-base CAS、draft世代、更新要求との採用証跡は別工程で設計する。
+cloud確認、snapshot DB、project DB、初回/更新journal DBは単一transactionにならない。2Z-3Aは一つのsnapshot rowを原子的に保存する。2Z-3Cは同じsnapshot DB内の選択headと履歴を原子的に記録する。cloudの確認、draft世代、project/journalとの採用証跡を含む原子性は保証しない。
 
 既定の原本単体・合計上限は各256 MiB。これは原本byte countのguardであり、ブラウザの最大メモリやIDB quotaの保証ではない。保存前再検証とIDB structured cloneにもメモリ・時間を要する。全snapshotの累積容量制限、GC、disk-backed/resumable転送、複数GBの実運用は対象外。上限だけを引き上げて対応済みとしない。
 
@@ -60,7 +67,7 @@ cloud確認、snapshot DB、project DB、初回/更新journal DBは単一transac
 
 `tests/cloud_base_store_regression.cjs`と明示的なCI browser stepの`tests/cloud_base_store_browser_regression.cjs`を使用する。すべて合成文書・合成blob・合成transportと隔離DBで検証し、実Supabaseや既存研究データを使わない。テスト結果は対象HEADのCIで確認し、この文書だけで合格扱いしない。
 
-Local only、公開リンク、初回fence/authority、project/index/blob、既存journalの実装は変更しない。次はsnapshotからcurrent-baseを選択するCAS・世代管理、draftとの結び付け、更新保存後の検証済み採用証跡を設計・実装する。履歴解決・claim解除は必要な採用証跡とfresh検証がそろってから接続する。
+Local only、公開リンク、初回fence/authority、project/index/blob、既存journalの実装は変更しない。2Z-3Cでsnapshotを選択するCAS・世代管理を実装した。次はdraftとの結び付け、更新保存後の検証済み採用証跡を設計・実装する。履歴解決・claim解除は必要な採用証跡とfresh検証がそろってから接続する。
 
 ## Stage 2Z-3B — base選択前のfresh再照合gate
 
@@ -79,4 +86,79 @@ remote検証後に同じlocal rowを再読する。ID、記録時刻、snapshot 
 - 新storeやDB versionを導入する場合は旧clientの接続、blocked/versionchange、既存immutable snapshotの保持を実ブラウザで検証する。
 - project/journalとの複数DB間停止を扱うdurable採用証跡が揃うまで、更新要求の解決・claim解除へ接続しない。
 
-2Z-3Bではこのfresh gateまでを実装した。current-baseの永続CAS、draft管理、採用証跡は未実装。単体試験でremote変更・全remote原本破損・通信断・ローカルrow/原本の途中改変・取消・無書込みを検証し、既存browser suiteにも再照合と失敗時snapshot保持を追加した。実Supabase接続はしていない。
+2Z-3B時点ではこのfresh gateまでを実装した。履歴付き選択の永続CASは下記2Z-3Cで追加した。draft管理、採用証跡は未実装。単体試験でremote変更・全remote原本破損・通信断・ローカルrow/原本の途中改変・取消・無書込みを検証し、既存browser suiteにも再照合と失敗時snapshot保持を追加した。実Supabase接続はしていない。
+
+
+## Stage 2Z-3C — 履歴付きbase選択の永続CAS
+
+### 所有範囲とversion 2
+
+`select`と`readSelection`を追加する。選択は隔離DB内でcloud projectIdごとに管理し、初回authorityが固定したlocal baseline、write fence、原本を変更しない。既存の初回resolved rowや更新要求のpending/active claimも操作しない。選択履歴だけを更新保存の採用証跡に流用してはならない。
+
+| Store | keyPath | 用途 |
+|---|---|---|
+| `snapshots` | `id` | 既存のimmutable snapshot・原本。上書きしない。 |
+| `selectionHeads` | `projectId` | そのcloud projectについて最後に記録した選択row。 |
+| `selectionHistory` | `id` | selectionIdごとのimmutable選択履歴。`add`のみ。 |
+
+`selectionHistory`にはprojectId用の`byProject` indexと、`[projectId, generation]`の一意index `byProjectGeneration`を設ける。同じcloud projectの同一世代を別selectionIdで二重記録できない。
+
+v1→v2 upgradeはstore/indexの追加だけであり、snapshotをコピーし直したり削除したりしない。接続はversionchangeで閉じる。blockedになったopenは失敗し、遅れて届くupgradeはabort、成功接続も閉じる。upgrade後に固定version 1でopenする旧base-store clientはVersionErrorとなる。これは開発用base DBの互換性境界であり、production project DBのversionを変更しない。
+
+### 選択rowと返り値
+
+headと履歴には同じ厳密なrowを保存する。
+
+- `id`: selectionId。呼出し側が選ぶUUID。snapshotIdやcloud保存のrequest IDとは別の操作識別子。
+- `protocol: 1`, `kind: cloud-base-selection-development`, `projectId`
+- `generation`: 1から始まる正の安全整数。期待する旧選択の世代に1を加え、整数上限を超える更新は拒否。
+- `previousSelectionId`, `previousSelectionSha256`: 初回はともにnull。以降は旧選択IDと、旧rowのcanonical JSONに`cloud-base-selection-v1\n`を前置したSHA-256。
+- `snapshotId`, `snapshotSha256`, `observedRevision`: 対象snapshotとの完全性・revisionの結び付け。
+- `selectedAt`: 最初に記録した時刻。完全一致retryでは変更しない。
+- `cacheState: revalidation-required`
+
+成功結果は`{state: 'recorded-cloud-base-selection', cacheState: 'revalidation-required', selection}`。新規選択、履歴の再取得、`readSelection`のいずれも過去の観測を返す。結果に`current`や編集・送信許可を付けない。`selectionHeads`は記録上の最新選択を示すだけで、返却時のcloud revisionや別タブのheadが不変であることは保証しない。認証情報、session capability、原本、復元projectは選択rowに記録しない。previousSelectionSha256は元の期待rowとの完全一致retryに使用する。readSelectionでは過去全履歴のdigestを再計算する監査までは行わない。
+
+### 新しい選択
+
+1. `expectedSelection`を最初の非同期処理前に複製・厳密検証する。未指定は拒否し、初回だけ明示的なnullを使用する。projectIdが異なる旧選択は拒否する。
+2. readonly transactionでhead、headに対応する履歴、要求selectionIdの既存履歴、対象snapshot、対象projectの全選択履歴を取得する。世代が1から連続し、previousSelectionIdが直前の履歴を指すこと、headが最後の履歴と完全一致することを確認する。headが欠落して履歴だけ残った状態や、headを過去の正当なrowへ巻き戻した状態も拒否する。
+3. 既存の同一操作履歴がなければhead全体をexpectedSelectionと比較する。世代だけを比較せず、古い時刻やsnapshot等が異なる期待値も拒否する。snapshotのcloud IDが入力projectIdと一致することを通信前に確認する。
+4. 内部でfresh再照合を実行し、対象snapshotと現行remote文書・全原本・科学的内容を検証する。呼出し側から過去の検証結果だけを渡して選択するAPIは設けない。
+5. `snapshots`、`selectionHeads`、`selectionHistory`の単一readwrite transactionでhead/履歴、期待する旧row、snapshotの結び付け・metadataを再確認する。新履歴の`add`とheadの`put`を同じtransactionで行う。
+6. commit後に対象snapshotを再読し、digest・全原本・科学的内容を再検証してから結果を返す。通信やhashをIDB transaction中にawaitしない。
+
+同じ旧headから二タブが異なるselectionIdを記録した場合、一方のみが進められ、他方は`CLOUD_BASE_SELECTION_STALE`となる。後続選択は選択履歴の世代を進める記録であり、同じsnapshotを再選択する場合も新しいselectionIdならfresh検証とCASが必要となる。
+
+### 再試行・障害復旧
+
+同じselectionIdの履歴をfresh通信より先に確認する。projectId、対象snapshotId、世代、元のexpectedSelection ID/digestが一致し、対象snapshotをローカルで再検証できるときだけ、記録済みの同じ履歴を返す。異なる対象・旧選択でのID再利用は`CLOUD_BASE_SELECTION_REPLAY`として拒否する。別cloudへの同一IDの流用も拒否する。
+
+この再試行はoffline、remote更新後、headが後の世代へ進んだ後でも履歴の確認として利用できる。headを再度書き込まず、過去の選択へ巻き戻さない。freshな選択成功や送信許可を意味しない。
+
+`readSelection(projectId)`はネットワークを使わず、同じreadonly transactionでhead・対象projectの全選択履歴・対象snapshotを取得する。headも履歴もなければnull。存在する場合は厳密構造、連続世代・直前ID参照、head/最新履歴の完全一致、snapshotの結び付け、snapshot digest、全原本SHA-256/byte count、科学的round-tripを検証して履歴結果を返す。欠落や破損を自動で修復・削除しない。
+
+| 境界 | 動作 |
+|---|---|
+| 新規選択前のremote変更・原本破損・通信失敗 | headと履歴を更新しない。既存snapshotを保持。 |
+| stale CAS・異なるID再利用 | 既存head、全履歴、原本を保持して拒否。 |
+| quota・transaction abort | headと履歴の両方をrollback。片方だけ記録しない。 |
+| commit直後の取消・応答消失 | 永続head/履歴を保持。同じselectionIdと元の引数で履歴を再取得。 |
+| commit後の原本再検証失敗 | 成功結果を返さないが、既にcommitされたhead/履歴を削除・巻き戻さない。履歴が存在し得る未確定結果として扱う。 |
+| headと履歴の不一致・対象snapshot破損 | readSelection/retryを拒否。自動再選択しない。 |
+
+### 原子性の限界と後続の接続条件
+
+remoteの最終読み取りとlocal CASは同じtransactionにできない。remoteが直後に更新されてもこの選択記録は観測revisionの履歴として残る。将来の保存時にfreshなbase照合とserver revision CASが必要であり、この工程では通常保存を実装しない。
+
+snapshotのmetadata比較は原本Blobの同一性を証明しない。任意の同一origin writerがhash後・CAS前に同サイズBlobを直接差し替えた場合、metadata比較だけでは検出できず、選択head/履歴のcommit後に再検証で拒否する場合がある。commit後の原本再検証と`readSelection`の再hashで検出するが、その後も任意writerによる変更を排除するセキュリティ境界ではない。既知APIはsnapshotを上書きしない。原本未検証状態の編集・送信を許可しない前提を保ち、履歴があることだけでfreshnessや採用を認定しない。
+
+開発版は対象projectの全選択履歴を読み出し、世代順に並べて構造を検査する。履歴数に比例する読取メモリを要し、並べ替えコストも生じるため、長期運用での履歴量・性能上限は未検証。履歴のGC・削除や本番向けの集約方式は導入していない。
+
+draft世代、local projectとの対応、未解決更新要求、更新保存後の採用証跡との連動は未実装である。これらを複数DB間の停止・再起動から復旧可能なプロトコルへ接続するまで、authority変更、draft編集、送信、要求解決、claim解除、通常UI接続に使用しない。
+
+### 追加回帰試験
+
+単体試験に、同じ旧headからの競合、完全一致offline retry、head進行後の履歴再取得、ID再利用拒否、旧rowの完全一致、project不一致、呼出し元引数の途中変更、世代上限、quota rollback、commit直後取消、remote/原本変更、CAS直前metadata改変、同サイズBlob改変後の未確定記録保持、head/履歴破損、履歴を残したhead欠落、過去headへの巻き戻しを追加する。
+
+実Chromium試験には、二タブ競合、再読込、応答消失後のoffline retry、履歴による巻き戻し防止、snapshot・科学的内容の保持、原本破損拒否、v1 snapshotを保持した追加upgrade、versionchange、blockedからの復旧、固定v1再接続拒否を追加する。すべて隔離した合成DB・合成transportを使用する。追加テストの存在は実行合格を意味せず、合格状況は対象HEADの実行結果で確認する。

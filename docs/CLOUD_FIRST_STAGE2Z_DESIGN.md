@@ -60,9 +60,9 @@
 
 初回resolved rowを新形式へ無断で移動したり、空きrowに戻したりしない。要求IDとcloud/localのunique制約・履歴参照方式は、試作の結果を踏まえて確定する。
 
-### 2Z-3：検証済みcloud候補のbase管理（immutable保存・再検証を部分実装）
+### 2Z-3：検証済みcloud候補のbase管理（保存・再検証・履歴付き選択CASを実装）
 
-[Stage 2Z-3A](CLOUD_FIRST_STAGE2Z3.md)の`CloudBaseStore`で、隔離DBへのimmutable snapshot追加と再起動後の全原本・科学的再検証を実装した。2Z-3Bで保存snapshotを現行cloud文書・全原本と照合する読み取り専用fresh gateを追加した。current-baseの永続CAS、draft/更新journalへの接続は未実装。戻り値は常にrevalidation-requiredとし、保存や排他解除の許可にはしない。
+[Stage 2Z-3A](CLOUD_FIRST_STAGE2Z3.md)の`CloudBaseStore`で、隔離DBへのimmutable snapshot追加と再起動後の全原本・科学的再検証を実装した。2Z-3Bで保存snapshotを現行cloud文書・全原本と照合する読み取り専用fresh gateを追加した。2Z-3Cで隔離base DB v2にselectionHeads/selectionHistoryを追加し、旧選択row全体のCASと世代管理、immutable履歴、offline完全一致retryを実装した。project/世代の一意indexと連続履歴の検査によりheadの欠落や巻き戻しを拒否する。対象projectの履歴を全件読む開発版であり、大量履歴への性能は未検証。新しい選択は内部でfresh検証し、headと履歴を単一transactionで記録する。古い操作のretryは履歴を返すだけでheadを巻き戻さない。commit後とreadSelectionでも原本・科学的内容を再検証する。draft/更新journalへの採用証跡の接続は未実装。選択headも過去の観測であり、戻り値は常にrevalidation-requiredとし、編集・保存や排他解除の許可にはしない。
 
 - 2Z-1の読み取り専用検証を、候補の永続化・採用プロトコルへ接続する。認証付きでcloud文書を取得し、schema、cloud ID、revision、manifestを検証する。
 - 全原本を検証可能な仮領域へ取得し、SHA-256とbyte countを確認する。科学的復元と再シリアライズも照合する。
@@ -102,7 +102,7 @@
 
 ## UI・実環境へ進む前の未確定事項
 
-- 新journalのDB配置、history/claim schema、cache/draftの世代管理と旧クライアント対策。
+- 更新journalとbase選択履歴の連携、draftの世代管理、複数DB間の採用証跡と旧クライアント対策。base DB v2の履歴付き選択CASは2Z-3Cで実装したが、draftや送信要求の権限管理には未接続。
 - cloud最新snapshotとdraftの採用を結ぶ永続証跡、複数DB間での中断・復旧手順。
 - 認証権限のUI、競合時の利用者操作、offline時に許可する操作。
 - 大容量MSIの合計サイズ・メモリ・ブラウザ容量・転送再開・partial uploadの扱い。

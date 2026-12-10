@@ -1,5 +1,5 @@
-/* Development-only immutable cloud snapshots. No current-cache pointer,
- * authority adoption, draft editing, save permission or original deletion. */
+/* Development-only immutable cloud snapshots and historical base selections.
+ * No authority adoption, draft editing, save permission or original deletion. */
 (function(root,factory){
  const node=typeof module==='object'&&module.exports;
  const api=factory(node?require('./cloud-latest-candidate.js'):root.CloudLatestCandidate,
@@ -65,9 +65,9 @@
    return {state:'stored-cloud-base',cacheState:'revalidation-required',snapshotId:row.id,projectId:s.id,observedRevision:s.revision,project:checked.project,originals:row.originals,assetCount:row.originals.length,totalBytes};
   }
   function open(){return new Promise((resolve,reject)=>{
-   const r=indexedDB.open(dbName,1);let blocked=false;
+   const r=indexedDB.open(dbName,2);let blocked=false;
    r.onblocked=()=>{blocked=true;reject(fail('CLOUD_BASE_BLOCKED'));};
-   r.onupgradeneeded=()=>{if(blocked){r.transaction.abort();return;}r.result.createObjectStore('snapshots',{keyPath:'id'});};
+   r.onupgradeneeded=event=>{if(blocked){r.transaction.abort();return;}if(event.oldVersion<1)r.result.createObjectStore('snapshots',{keyPath:'id'});if(event.oldVersion<2){r.result.createObjectStore('selectionHeads',{keyPath:'projectId'});const h=r.result.createObjectStore('selectionHistory',{keyPath:'id'});h.createIndex('byProject','projectId');h.createIndex('byProjectGeneration',['projectId','generation'],{unique:true});}};
    r.onerror=()=>reject(r.error||fail('CLOUD_BASE_OPEN'));
    r.onsuccess=()=>{if(blocked){r.result.close();return;}r.result.onversionchange=()=>r.result.close();resolve(r.result);};
   });}
@@ -105,11 +105,12 @@
   }
   // Read-only gate for future base-selection CAS. Neither this observation
   // nor its digest grants authority, current-cache adoption or send permission.
-  async function revalidate({snapshotId,client,masterPassword,signal}={}){
+  async function revalidateRow({snapshotId,client,masterPassword,signal}={},projectId){
    if(!uuid(snapshotId)||!client||['getProject','readSession','download'].some(k=>typeof client[k]!=='function'))throw fail('CLOUD_BASE_INPUT');
    const row=await operation('readonly',snapshotId,null,signal);active(signal);
    if(!row)throw fail('CLOUD_BASE_MISSING');
    if(row.id!==snapshotId)throw fail('CLOUD_BASE_CORRUPT');
+   if(projectId!==undefined&&row.snapshot?.id!==projectId)throw fail('CLOUD_BASE_SELECTION_INPUT');
    await verify(row,signal);
    const expected=canonical(row.snapshot);
    const wrapped={getProject:async(...args)=>{
@@ -121,9 +122,111 @@
    const after=await operation('readonly',snapshotId,null,signal);active(signal);
    if(!after||after.id!==row.id||after.createdAt!==row.createdAt||after.snapshotSha256!==row.snapshotSha256||canonical(after.snapshot)!==expected)throw fail('CLOUD_BASE_LOCAL_CHANGED');
    await verify(after,signal);
-   return {state:'cloud-base-revalidated',snapshotId,projectId:row.snapshot.id,observedRevision:row.snapshot.revision,snapshotSha256:row.snapshotSha256,cacheState:'revalidation-required'};
+   return after;
   }
-  return {capture,read,revalidate};
+  async function revalidate(args){
+   const row=await revalidateRow(args);
+   return {state:'cloud-base-revalidated',snapshotId:row.id,projectId:row.snapshot.id,observedRevision:row.snapshot.revision,snapshotSha256:row.snapshotSha256,cacheState:'revalidation-required'};
+  }
+  const selectionKeys=['id','protocol','kind','projectId','generation','previousSelectionId','previousSelectionSha256','snapshotId','snapshotSha256','observedRevision','selectedAt','cacheState'];
+  const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+  function validateSelection(row){
+   if(!exact(row,selectionKeys)||!uuid(row.id)||row.protocol!==1||row.kind!=='cloud-base-selection-development'||!uuid(row.projectId)||!positive(row.generation)||!uuid(row.snapshotId)||!hash(row.snapshotSha256)||!positive(row.observedRevision)||row.observedRevision===Number.MAX_SAFE_INTEGER||!stamp(row.selectedAt)||row.cacheState!=='revalidation-required')throw fail('CLOUD_BASE_SELECTION_CORRUPT');
+   if(row.generation===1?(row.previousSelectionId!==null||row.previousSelectionSha256!==null):(!uuid(row.previousSelectionId)||row.previousSelectionId===row.id||!hash(row.previousSelectionSha256)))throw fail('CLOUD_BASE_SELECTION_CORRUPT');
+  }
+  const selectionResult=selection=>({state:'recorded-cloud-base-selection',cacheState:'revalidation-required',selection:structuredClone(selection)});
+  async function previousDigest(row,signal){
+   if(row===null)return null;
+   active(signal);if(!subtle||typeof subtle.digest!=='function')throw fail('CLOUD_HASH_UNAVAILABLE');
+   const raw=await subtle.digest('SHA-256',new TextEncoder().encode('cloud-base-selection-v1\n'+canonical(row)));active(signal);
+   return Array.from(new Uint8Array(raw),x=>x.toString(16).padStart(2,'0')).join('');
+  }
+  function assertState(value,projectId){
+   const chain=value.projectHistory.slice().sort((a,b)=>a.generation-b.generation);
+   for(let i=0;i<chain.length;i++){validateSelection(chain[i]);if(chain[i].projectId!==projectId||chain[i].generation!==i+1||chain[i].previousSelectionId!==(i?chain[i-1].id:null))throw fail('CLOUD_BASE_SELECTION_CORRUPT');}
+   if(canonical(value.head)!==canonical(chain.at(-1)||null))throw fail('CLOUD_BASE_SELECTION_CORRUPT');
+   if(value.head!==null){validateSelection(value.head);if(value.head.projectId!==projectId||!value.headHistory||canonical(value.head)!==canonical(value.headHistory))throw fail('CLOUD_BASE_SELECTION_CORRUPT');}
+   if(value.history!==null)validateSelection(value.history);
+  }
+  // All requests and callbacks stay inside one IDB transaction. Hashing and
+  // transport are deliberately outside; no arbitrary awaits keep a tx alive.
+  async function selectionTransaction({projectId,selectionId,snapshotId,signal,commit}){
+   active(signal);const db=await open();
+   try{active(signal);return await new Promise((resolve,reject)=>{
+    const tx=db.transaction(['snapshots','selectionHeads','selectionHistory'],commit?'readwrite':'readonly');let result,error;
+    tx.oncomplete=()=>resolve(result);tx.onabort=()=>reject(error||tx.error||fail('CLOUD_BASE_ABORT'));tx.onerror=()=>{};
+    const heads=tx.objectStore('selectionHeads'),history=tx.objectStore('selectionHistory'),snapshots=tx.objectStore('snapshots');
+    const get=(store,key,fn)=>{const r=store.get(key);r.onsuccess=()=>{try{active(signal);fn(r.result===undefined?null:r.result);}catch(e){error=e;tx.abort();}};};
+    const projectRows=history.index('byProject').getAll(projectId);
+    projectRows.onsuccess=()=>{try{active(signal);
+    get(heads,projectId,head=>{
+     const withHeadHistory=headHistory=>{
+      const withHistory=entry=>{
+       const target=snapshotId||head?.snapshotId;
+       const finish=snapshot=>{result={head,headHistory,history:entry,snapshot,projectHistory:projectRows.result};assertState(result,projectId);if(commit)result=commit(result,heads,history);};
+       if(target)get(snapshots,target,finish);else finish(null);
+      };
+      if(selectionId)get(history,selectionId,withHistory);else withHistory(null);
+     };
+     if(head)get(history,head.id,withHeadHistory);else withHeadHistory(null);
+    });
+    }catch(e){error=e;tx.abort();}};
+   });}finally{db.close();}
+  }
+  function validateBinding(row,selection){
+   if(!row)throw fail('CLOUD_BASE_MISSING');validate(row);
+   if(row.id!==selection.snapshotId||row.snapshot.id!==selection.projectId||row.snapshotSha256!==selection.snapshotSha256||row.snapshot.revision!==selection.observedRevision)throw fail('CLOUD_BASE_SELECTION_CORRUPT');
+  }
+  // metadata equality cannot prove Blob identity. Known APIs never replace a
+  // snapshot; post-commit and readSelection verify bytes again before return.
+  function snapshotMetadata(row){
+   validate(row);return canonical({...row,originals:row.originals.map(o=>({id:o.id,path:o.path,bytes:o.blob.size,type:o.blob.type}))});
+  }
+  async function readSelection(projectId,{signal}={}){
+   if(!uuid(projectId))throw fail('CLOUD_BASE_SELECTION_INPUT');
+   const value=await selectionTransaction({projectId,signal});active(signal);
+   if(!value.head)return null;
+   validateBinding(value.snapshot,value.head);await verify(value.snapshot,signal);
+   return selectionResult(value.head);
+  }
+  async function select({selectionId,projectId,snapshotId,expectedSelection,client,masterPassword,signal}={}){
+   if(!uuid(selectionId)||!uuid(projectId)||!uuid(snapshotId)||expectedSelection===undefined)throw fail('CLOUD_BASE_SELECTION_INPUT');
+   // Prevent mutation of the caller's expected row while crypto/network awaits.
+   const expected=structuredClone(expectedSelection);
+   if(expected!==null){validateSelection(expected);if(expected.projectId!==projectId||expected.id===selectionId)throw fail('CLOUD_BASE_SELECTION_INPUT');}
+   const previousSha256=await previousDigest(expected,signal);
+   const generation=expected===null?1:expected.generation+1;
+   if(!positive(generation))throw fail('CLOUD_BASE_SELECTION_INPUT');
+   const request={projectId,selectionId,snapshotId,signal};
+   function matchingHistory(value){
+    const h=value.history;if(!h)return null;
+    if(h.projectId!==projectId||h.snapshotId!==snapshotId||h.generation!==generation||h.previousSelectionId!==(expected?.id||null)||h.previousSelectionSha256!==previousSha256)throw fail('CLOUD_BASE_SELECTION_REPLAY');
+    validateBinding(value.snapshot,h);return h;
+   }
+   function checkExpected(value){if(canonical(value.head)!==canonical(expected))throw fail('CLOUD_BASE_SELECTION_STALE');}
+   const before=await selectionTransaction(request);active(signal);
+   const prior=matchingHistory(before);
+   if(prior){await verify(before.snapshot,signal);return selectionResult(prior);}
+   checkExpected(before);
+   if(!before.snapshot)throw fail('CLOUD_BASE_MISSING');
+   validate(before.snapshot);if(before.snapshot.id!==snapshotId||before.snapshot.snapshot.id!==projectId)throw fail('CLOUD_BASE_SELECTION_INPUT');
+   const verified=await revalidateRow({snapshotId,client,masterPassword,signal},projectId);active(signal);
+   // A remote revision is only an observation. Newer cloud writes after the
+   // final remote read are caught by future save-time revalidation/server CAS.
+   const entry={id:selectionId,protocol:1,kind:'cloud-base-selection-development',projectId,generation,previousSelectionId:expected?.id||null,previousSelectionSha256:previousSha256,snapshotId,snapshotSha256:verified.snapshotSha256,observedRevision:verified.snapshot.revision,selectedAt:new Date().toISOString(),cacheState:'revalidation-required'};
+   validateSelection(entry);const metadata=snapshotMetadata(verified);
+   const recorded=await selectionTransaction({...request,commit:(value,heads,history)=>{
+    const existing=matchingHistory(value);if(existing)return existing;
+    checkExpected(value);validateBinding(value.snapshot,entry);
+    if(snapshotMetadata(value.snapshot)!==metadata)throw fail('CLOUD_BASE_LOCAL_CHANGED');
+    history.add(entry);heads.put(entry);return entry;
+   }});active(signal);
+   // A failure here is ambiguous, never rollback/delete the durable selection.
+   const after=await operation('readonly',snapshotId,null,signal);active(signal);
+   validateBinding(after,recorded);await verify(after,signal);
+   return selectionResult(recorded);
+  }
+  return {capture,read,revalidate,select,readSelection};
  }
  return {create};
 });
