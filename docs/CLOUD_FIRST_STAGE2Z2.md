@@ -95,3 +95,9 @@ commit前の取消・quotaはrowを変更せず、commit後の取消・検証失
 DB version 3へ追加upgradeし、v1/v2の全row・receiptを保持する。store/schemaの移動や既存研究DB操作はない。固定version 1/2 clientは再接続できず、versionchange/blockedの既存fail-closed処理を維持する。同一origin任意writerへの認証境界ではない。
 
 単体回帰は二重試行、同一ID再試行拒否、stale/legacy/不正入力、await後入力変更、quota、commit前後取消、再起動、証跡改変、receipt保持と試行前row拒否を検証する。Chromium回帰は実DBの二タブ競合、quota、reload/応答消失、v1/v2からv3へのupgrade/blockedと旧version拒否、初回原本・科学的内容・履歴保持を追加した。ブラウザ試験の合否は対象HEADのCIで確認する。
+
+### Stage 2Z-5F-B：結果snapshotの歴史的対応（DB v4）
+
+reserved rowへ任意の`resultSnapshot: {snapshot, recordedAt}`を追加する。`recordResultSnapshot`は試行/receiptを必須とし、request IDをsnapshot IDに固定、receipt revisionとprojectを照合し、予約payload/receiptから期待snapshot digestを再計算して完全一致CASを行う。完全一致retryは初回時刻を保持し、readもdigestを検証する。未知フィールドや異なる対応を拒否する。v1/v2/v3からのupgradeは既存要求・受領・試行を保持し、旧固定versionを拒否、blockedはfail-closedとする。
+
+この低レベル記録はsnapshotの実在/原本/freshnessを保証しない。実Base/remoteを前後検証する`CloudUpdateBinding.captureReservedResult`を開発用統合経路とする。対応はpending/active claim/予約を解除せず、cache採用の完了を意味しない。詳細と複数DB中断復旧は[CLOUD_FIRST_STAGE2Z4.md](CLOUD_FIRST_STAGE2Z4.md)を参照。

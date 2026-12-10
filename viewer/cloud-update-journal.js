@@ -35,7 +35,7 @@
  const remoteInput=row=>isReserved(row)?row.provenance.binding.reservation.payload:row.input;
  function validRow(row){
   const reserved=isReserved(row);
-  const keys=['id','protocol','kind','state','createdAt','activeProjectId','activeLocalId',...(reserved?['provenance']:['input','initialHistory','payloadSha256']),...(Object.hasOwn(row||{},'receiptEvidence')?['receiptEvidence']:[]),...(Object.hasOwn(row||{},'sendAttempt')?['sendAttempt']:[])];
+  const keys=['id','protocol','kind','state','createdAt','activeProjectId','activeLocalId',...(reserved?['provenance']:['input','initialHistory','payloadSha256']),...(Object.hasOwn(row||{},'receiptEvidence')?['receiptEvidence']:[]),...(Object.hasOwn(row||{},'sendAttempt')?['sendAttempt']:[]),...(Object.hasOwn(row||{},'resultSnapshot')?['resultSnapshot']:[])];
   if(!exact(row,keys)||row.protocol!==1||(!reserved&&row.kind!=='cloud-update-development')||row.state!=='pending'||typeof row.createdAt!=='string'||!Number.isFinite(Date.parse(row.createdAt)))throw fail('CLOUD_UPDATE_CORRUPT');
   if(reserved){
    const p=provenanceApi.validatePrepared(row.provenance),b=p.binding;
@@ -54,7 +54,23 @@
    if(!exact(e,['receipt','recordedAt'])||typeof e.recordedAt!=='string'||!Number.isFinite(Date.parse(e.recordedAt)))throw fail('CLOUD_UPDATE_CORRUPT');
    receiptValue(e.receipt,remoteInput(row));
   }
+  if(Object.hasOwn(row,'resultSnapshot')){
+   const e=row.resultSnapshot;
+   if(!exact(e,['snapshot','recordedAt'])||typeof e.recordedAt!=='string'||!Number.isFinite(Date.parse(e.recordedAt)))throw fail('CLOUD_UPDATE_CORRUPT');
+   snapshotValue(e.snapshot,row);
+  }
   return row;
+ }
+ // A historical association, never evidence that another database is present
+ // or fresh. The integrated binder checks the actual snapshot before and after.
+ function snapshotValue(s,row){
+  if(!isReserved(row)||!row.sendAttempt||!row.receiptEvidence||!exact(s,['state','cacheState','snapshotId','projectId','observedRevision','snapshotSha256'])||s.state!=='stored-expected-cloud-base'||s.cacheState!=='revalidation-required'||s.snapshotId!==row.id||s.projectId!==row.activeProjectId||s.observedRevision!==row.receiptEvidence.receipt.revision||typeof s.snapshotSha256!=='string'||!/^[a-f0-9]{64}$/.test(s.snapshotSha256))throw fail('CLOUD_UPDATE_RESULT_SNAPSHOT');
+ }
+ function canonical(v){
+  if(v===null||typeof v==='string'||typeof v==='boolean'||(typeof v==='number'&&Number.isFinite(v)))return JSON.stringify(v);
+  if(Array.isArray(v))return '['+v.map(canonical).join(',')+']';
+  if(v&&typeof v==='object'&&(Object.getPrototypeOf(v)===Object.prototype||Object.getPrototypeOf(v)===null))return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}';
+  throw fail('CLOUD_UPDATE_CORRUPT');
  }
  function catalog(rows){
   const ids=new Set(),cloud=new Set(),local=new Set();
@@ -70,10 +86,20 @@
    validRow(row);active(signal);
    if(isReserved(row))await provenanceApi.verifyPrepared(row.provenance,{subtle,signal});
    else if(await preflight.pendingDigest(row.input,{subtle,signal})!==row.payloadSha256||await preflight.pendingDigest(row.initialHistory.input,{subtle,signal})!==row.initialHistory.resolution.authority.payloadSha256)throw fail('CLOUD_UPDATE_DIGEST');
+   if(row.resultSnapshot)await verifySnapshot(row.resultSnapshot.snapshot,row,signal);
    active(signal);return row;
   }
+  async function verifySnapshot(snapshot,row,signal){
+   snapshotValue(snapshot,row);active(signal);
+   const p=remoteInput(row),r=row.receiptEvidence.receipt;
+   const expected={protocol:1,id:p.projectId,revision:r.revision,display_name:p.displayName,document:p.document,asset_paths:p.assetPaths,updated_at:r.updated_at};
+   if(!subtle||typeof subtle.digest!=='function')throw fail('CLOUD_HASH_UNAVAILABLE');
+   const raw=await subtle.digest('SHA-256',new TextEncoder().encode('cloud-base-snapshot-v1\n'+canonical(expected)));active(signal);
+   const digest=Array.from(new Uint8Array(raw),x=>x.toString(16).padStart(2,'0')).join('');
+   if(snapshot.snapshotSha256!==digest)throw fail('CLOUD_UPDATE_RESULT_DIGEST');
+  }
   function open(){return new Promise((resolve,reject)=>{
-   const r=indexedDB.open(dbName,3);let blocked=false;
+   const r=indexedDB.open(dbName,4);let blocked=false;
    r.onblocked=()=>{blocked=true;reject(fail('CLOUD_UPDATE_BLOCKED'));};
    r.onupgradeneeded=event=>{if(blocked){r.transaction.abort();return;}if(event.oldVersion<1)r.result.createObjectStore('requests',{keyPath:'id'});};
    r.onerror=()=>reject(r.error||fail('CLOUD_UPDATE_OPEN'));
@@ -165,7 +191,26 @@
    // the response ambiguous after commit; recovery uses the same request.
    return verify(recorded,signal);
   }
-  return {claim,claimReserved,read,retainReceipt,recordSendAttempt};
+  // Low-level evidence CAS; it cannot inspect the Base DB or remote. Exact
+  // retry recovers only this association and preserves the first timestamp.
+  async function recordResultSnapshot({expectedRow,snapshot,signal}={}){
+   const expected=structuredClone(expectedRow),value=structuredClone(snapshot);
+   await verify(expected,signal);await verifySnapshot(value,expected,signal);
+   const recorded=await operation('readwrite',(rows,store)=>{
+    const current=rows.find(r=>r.id===expected.id);
+    if(!current)throw fail('CLOUD_UPDATE_STALE');
+    if(current.resultSnapshot){
+     const original=structuredClone(current);delete original.resultSnapshot;
+     if((same(current,expected)||same(original,expected))&&same(current.resultSnapshot.snapshot,value))return current;
+     throw fail('CLOUD_UPDATE_STALE');
+    }
+    if(!same(current,expected))throw fail('CLOUD_UPDATE_STALE');
+    const next={...current,resultSnapshot:{snapshot:value,recordedAt:new Date().toISOString()}};
+    validRow(next);store.put(next);return next;
+   },signal);
+   return verify(recorded,signal);
+  }
+  return {claim,claimReserved,read,retainReceipt,recordSendAttempt,recordResultSnapshot};
  }
  return {create};
 });

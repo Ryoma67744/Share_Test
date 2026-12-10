@@ -93,7 +93,7 @@ function memoryUpdate(){
    return {get:id=>issue('get',id),getAll:()=>issue('getAll'),put:r=>issue('put',r),add:r=>issue('add',r)};
   }};return tx;
  }};
- control.indexedDB={open(name,version){assert.equal(version,3);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
+ control.indexedDB={open(name,version){assert.equal(version,4);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
  return control;
 }
 const Update=require('../viewer/cloud-update-journal.js');
@@ -183,7 +183,7 @@ async function main(){
  assert.equal(different.filter(r=>r.status==='fulfilled').length,1);assert.equal(different.find(r=>r.status==='rejected').reason.code,'CLOUD_UPDATE_STALE');
  const malformed=structuredClone(retained);malformed.receiptEvidence.receipt.token='synthetic';memory.rows.set(saved.id,malformed);
  await assert.rejects(journal.read(saved.id),/CLOUD_UPDATE_RECEIPT/);
- assert.deepEqual(Object.keys(q).sort(),['claim','claimReserved','read','recordSendAttempt','retainReceipt'],'attempt recording grants no release or network-send API');
+ assert.deepEqual(Object.keys(q).sort(),['claim','claimReserved','read','recordResultSnapshot','recordSendAttempt','retainReceipt'],'attempt recording grants no release or network-send API');
  // Reserved draft provenance is retained in a separate row variant; the
  // initial local identity and frozen revision never become a draft generation.
  const proof=await reservedProof(history),proofCopy=structuredClone(proof),boundMemory=memoryUpdate();
@@ -439,6 +439,62 @@ async function main(){
  await assert.rejects(Binding.verifyReservedResult({...resultArgs,client:{...resultClient,download:async()=>{const row=sender.m.rows.get(proof.binding.requestId);row.receiptEvidence.recordedAt=at;return new Blob(['immutable original']);}}}),/JOURNAL_CHANGED/);
  sender.m.rows.set(proof.binding.requestId,resultRow);
  assert.deepEqual(await sender.j.read(proof.binding.requestId),sent.row);assert.deepEqual(await f.journal.read(projectId),history);
+ // Persistent request/result association is scoped to the exact receipt and
+ // payload digest. Low-level recording itself supplies no cross-DB freshness.
+ const snapshot={state:'stored-expected-cloud-base',cacheState:'revalidation-required',snapshotId:proof.binding.requestId,projectId,observedRevision:2,snapshotSha256:await hash(savedRemote,'cloud-base-snapshot-v1')};
+ const resultExpected=await sender.j.read(proof.binding.requestId),snapshotArgs={expectedRow:resultExpected,snapshot};
+ for(const mutate of [s=>{s.snapshotId=secondAttemptId;},s=>{s.projectId=secondAttemptId;},s=>{s.observedRevision=3;},s=>{s.cacheState='fresh';},s=>{s.extra='token';},s=>{s.snapshotSha256='0'.repeat(64);}]){
+  const bad=structuredClone(snapshot);mutate(bad);await assert.rejects(sender.j.recordResultSnapshot({...snapshotArgs,snapshot:bad}),/CLOUD_UPDATE_RESULT_/);
+ }
+ await assert.rejects(sender.j.recordResultSnapshot({...snapshotArgs,expectedRow:{...resultExpected,createdAt:at}}),/CLOUD_UPDATE_STALE/);
+ await assert.rejects(attemptJournal.recordResultSnapshot({expectedRow:attemptRow,snapshot}),/RESULT_SNAPSHOT/);
+ sender.m.failNextCommit=true;await assert.rejects(sender.j.recordResultSnapshot(snapshotArgs),{name:'QuotaExceededError'});
+ assert.deepEqual(await sender.j.read(resultExpected.id),resultExpected);
+ const mutableSnapshot=structuredClone(snapshot),mutableRow=structuredClone(resultExpected);
+ const captureRace=sender.j.recordResultSnapshot({expectedRow:mutableRow,snapshot:mutableSnapshot});mutableSnapshot.snapshotSha256='0'.repeat(64);mutableRow.createdAt=at;
+ const recordedPair=await Promise.all([captureRace,sender.j.recordResultSnapshot(snapshotArgs)]);assert.deepEqual(recordedPair[0],recordedPair[1]);
+ const linked=recordedPair[0];assert.deepEqual(linked.resultSnapshot.snapshot,snapshot);assert.equal(linked.state,'pending');assert.equal(linked.activeLocalId,'local');
+ assert.deepEqual(await sender.j.recordResultSnapshot(snapshotArgs),linked);
+ assert.deepEqual(await sender.j.claimReserved({provenance:proof}),linked);
+ assert.deepEqual(await sender.j.retainReceipt({expectedRow:linked,receipt:rsReceipt}),linked);
+ await assert.rejects(sender.j.retainReceipt({expectedRow:resultExpected,receipt:rsReceipt}),/STALE/);
+ for(const mutate of [r=>{r.resultSnapshot.extra='token';},r=>{r.resultSnapshot.recordedAt='bad';},r=>{r.resultSnapshot.snapshot.snapshotId=secondAttemptId;},r=>{r.resultSnapshot.snapshot.snapshotSha256='0'.repeat(64);},r=>{delete r.sendAttempt;},r=>{r.receiptEvidence.receipt.updated_at='2026-12-12T00:00:00Z';}]){
+  const bad=structuredClone(linked);mutate(bad);sender.m.rows.set(bad.id,bad);await assert.rejects(sender.j.read(bad.id),/CLOUD_UPDATE_/);
+ }
+ sender.m.rows.set(linked.id,structuredClone(resultExpected));
+ const snapshotAbort=new AbortController();sender.m.afterCommit=()=>snapshotAbort.abort();
+ await assert.rejects(sender.j.recordResultSnapshot({...snapshotArgs,signal:snapshotAbort.signal}),/CANCELLED/);sender.m.afterCommit=null;
+ const afterAbort=await sender.j.read(resultExpected.id);assert.deepEqual(afterAbort.resultSnapshot.snapshot,snapshot);
+ assert.deepEqual(await sender.j.recordResultSnapshot(snapshotArgs),afterAbort);
+ // Orchestration fault injection: Base-only durable state, journal-committed
+ // response loss, postcommit cancellation/other-DB change, and exact retry.
+ let captures=0,stored=null;
+ const captureBase={...resultArgs.baseStore,captureExpected:async input=>{
+  captures++;assert.equal(input.snapshotId,proof.binding.requestId);assert.deepEqual(input.expectedSnapshot,savedRemote);assert.equal(input.client,resultClient);
+  stored??=structuredClone(snapshot);return structuredClone(stored);
+ }};
+ const captureArgs={...resultArgs,baseStore:captureBase};
+ await assert.rejects(Binding.captureReservedResult({...captureArgs,enableDevelopment:false}),/DISABLED/);
+ const actualRecord=sender.j.recordResultSnapshot;
+ sender.m.rows.set(linked.id,structuredClone(resultExpected));
+ sender.j.recordResultSnapshot=async()=>{throw Error('journal unavailable');};
+ await assert.rejects(Binding.captureReservedResult(captureArgs),/journal unavailable/);
+ assert.deepEqual(stored,snapshot);assert.deepEqual(await sender.j.read(linked.id),resultExpected);
+ sender.j.recordResultSnapshot=async input=>{await actualRecord(input);throw Error('association response lost');};
+ await assert.rejects(Binding.captureReservedResult(captureArgs),/association response lost/);
+ const responseLost=await sender.j.read(linked.id);assert.deepEqual(responseLost.resultSnapshot.snapshot,snapshot);
+ sender.j.recordResultSnapshot=actualRecord;
+ const captured=await Binding.captureReservedResult(captureArgs);assert.equal(captured.state,'recorded-reserved-update-result-snapshot');assert.equal(captured.cacheState,'revalidation-required');assert.deepEqual(captured.row,responseLost);
+ const frozenCaptureProof=structuredClone(proof),frozenCapture=Binding.captureReservedResult({...captureArgs,expectedProvenance:frozenCaptureProof});frozenCaptureProof.binding.origin.localId='caller-change';
+ assert.deepEqual(await frozenCapture,captured);assert.ok(captures>=6);
+ const captureAbort=new AbortController();sender.j.recordResultSnapshot=async input=>{const row=await actualRecord(input);captureAbort.abort();return row;};
+ await assert.rejects(Binding.captureReservedResult({...captureArgs,signal:captureAbort.signal}),/CANCELLED/);
+ sender.j.recordResultSnapshot=async input=>{const row=await actualRecord(input);current.baseline.storageRevision=6;return row;};
+ await assert.rejects(Binding.captureReservedResult(captureArgs),/BASELINE_CHANGED/);current.baseline.storageRevision=5;sender.j.recordResultSnapshot=actualRecord;
+ await assert.rejects(Binding.captureReservedResult({...captureArgs,baseStore:{...captureBase,captureExpected:async()=>({...snapshot,observedRevision:3})}}),/RESULT_SNAPSHOT/);
+ await assert.rejects(Binding.captureReservedResult({...captureArgs,baseStore:{...captureBase,captureExpected:async()=>({...snapshot,snapshotSha256:'0'.repeat(64)})}}),/RESULT_DIGEST/);
+ await assert.rejects(Binding.captureReservedResult({...captureArgs,client:{...resultClient,getProject:async()=>({...savedRemote,revision:3})}}),/RESULT_CHANGED/);
+ assert.deepEqual(await sender.j.read(linked.id),captured.row);assert.deepEqual(await f.journal.read(projectId),history);assert.deepEqual(proof,proofCopy);assert.equal(sender.counts().sends,1);
  console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

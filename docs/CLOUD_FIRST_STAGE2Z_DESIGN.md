@@ -154,3 +154,9 @@ verifyReservedResultは保持済み試行/receiptと現行bindingを必要とし
 ### Stage 2Z-5F-Aの追加境界
 
 Base.captureExpectedはawait前固定した厳密7フィールドの期待snapshotだけを保存し、同一IDの競合・中断後には保存rowとremoteの全原本/scienceを再検証する。既存rowを上書きせず、postcommit失敗でも保持する。期待値はreceipt/authority検証の代替ではなく、出力は常にrevalidation-required。5Eとの接続、requestとsnapshotの一意な対応、永続採用証跡、複数DBの中断復旧は未実装。remote更新とBase DBのcommitは非原子的であり、最後の観測をcurrent cacheや新規送信権限としない。次工程で現行binding/receiptと対応証跡を接続するまで、初回fence・journal・claim・予約を変更しない。
+
+### Stage 2Z-5F-Bの追加境界
+
+`captureReservedResult`は現行binding・同一request受領再照会・5Eの全remote原本/science検証を内部実行し、receipt/予約payloadに固定したsnapshotをrequest IDで`captureExpected`へ保存する。更新journal v4の`recordResultSnapshot`は同じpending rowへの厳密対応追加CASであり、receipt/payloadから期待snapshot digestを再計算する。同一retryで初回時刻と証跡を保持し、Base保存のみ／対応記録済みの途中状態を区別して復旧する。記録後も実Base/remoteとbindingを再照合する。v1/v2/v3履歴を保持し、古い固定version接続を拒否する。
+
+対応証跡は歴史的参照であり、採用完了・current cache・fresh権限ではない。低レベルjournal APIは他DBの実在を保証しない。全DB/remoteは非原子的で、postcommit失敗でもsnapshot/対応/receipt/claim/予約を保持する。後続remote revisionを古い保存結果として取り込まない。初回authority/fence/baseline、通常UI、Local only、公開リンクは変更しない。次は特定snapshotと対応履歴に基づく採用手順・採用証跡を設計する。解決/解除はまだ行わない。

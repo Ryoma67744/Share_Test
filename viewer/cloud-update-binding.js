@@ -175,5 +175,45 @@
   active();return {state:'verified-reserved-update-result',cacheState:'revalidation-required',row:after.row,
    observation:{projectId:b.projectId,requestId:b.requestId,observedRevision:receipt.revision,updatedAt:receipt.updated_at,assetCount:candidate.assetCount,totalBytes:candidate.totalBytes}};
  }
- return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult};
+ // Persist the exact receipt result and its historical request association.
+ // No caller-supplied observation, snapshot ID or past gate grants permission.
+ async function captureReservedResult(args={}){
+  if(args.enableDevelopment!==true)throw fail('CLOUD_BINDING_DISABLED');
+  const {baseStore,updateJournal,client,masterPassword,signal}=args;
+  if(typeof baseStore?.captureExpected!=='function'||typeof updateJournal?.recordResultSnapshot!=='function')throw fail('CLOUD_BINDING_INPUT');
+  const expected=provenance.validatePrepared(args.expectedProvenance),frozen={...args,expectedProvenance:expected},b=expected.binding;
+  const active=()=>{if(signal?.aborted)throw fail('CLOUD_BINDING_CANCELLED');};
+  const before=await bindReserved(frozen);active();
+  const baseline=structuredClone(await frozen.storage.readCloudAuthority(b.origin.localId));active();
+  if(!baseline?.baseline||!same(baseline.authority,b.initialHistory.resolution.authority))throw fail('CLOUD_BINDING_AUTHORITY_CHANGED');
+  const verified=await verifyReservedResult(frozen);active();
+  if(!same(before.row,verified.row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+  const p=b.reservation.payload,r=verified.row.receiptEvidence.receipt;
+  const required={protocol:1,id:b.projectId,revision:r.revision,display_name:p.displayName,document:structuredClone(p.document),asset_paths:structuredClone(p.assetPaths),updated_at:r.updated_at};
+  async function capture(){
+   active();const value=structuredClone(await baseStore.captureExpected({snapshotId:b.requestId,expectedSnapshot:structuredClone(required),client,masterPassword,signal}));active();
+   const shape={state:'stored-expected-cloud-base',cacheState:'revalidation-required',snapshotId:b.requestId,projectId:b.projectId,observedRevision:r.revision,snapshotSha256:value?.snapshotSha256};
+   if(!same(value,shape)||typeof value.snapshotSha256!=='string'||!/^[a-f0-9]{64}$/.test(value.snapshotSha256))throw fail('CLOUD_BINDING_RESULT_SNAPSHOT');
+   return value;
+  }
+  async function unchanged(row){
+   const bound=await bindReserved(frozen);active();
+   if(!same(row,bound.row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+   if(!same(baseline,await frozen.storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');
+   active();return bound.row;
+  }
+  const snapshot=await capture();
+  await unchanged(verified.row);
+  // Base and journal commits are separate. Either may survive a lost response;
+  // retry the same request, never delete, replace, resolve, or release it.
+  const recorded=structuredClone(await updateJournal.recordResultSnapshot({expectedRow:verified.row,snapshot,signal}));active();
+  const original=structuredClone(recorded);delete original.resultSnapshot;
+  const previous=structuredClone(verified.row);delete previous.resultSnapshot;
+  if(!same(original,previous)||!same(recorded.resultSnapshot,{snapshot,recordedAt:recorded.resultSnapshot?.recordedAt})||typeof recorded.resultSnapshot?.recordedAt!=='string'||!Number.isFinite(Date.parse(recorded.resultSnapshot.recordedAt))||(verified.row.resultSnapshot&&!same(verified.row.resultSnapshot,recorded.resultSnapshot)))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+  // A durable association is historical even when postcommit checks fail.
+  if(!same(await capture(),snapshot))throw fail('CLOUD_BINDING_RESULT_SNAPSHOT');
+  const final=await unchanged(recorded);
+  return {state:'recorded-reserved-update-result-snapshot',cacheState:'revalidation-required',row:final};
+ }
+ return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult};
 });

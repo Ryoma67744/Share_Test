@@ -319,3 +319,31 @@ quotaでaddが失敗すればrowは作られない。commit後の取消、検証
 このAPIは期待値の由来、receipt、初回authority、journal、予約との対応を検証しない。呼出側の期待値はデータであって権限証跡ではない。異なるsnapshot IDへの同じ内容の保存も排除しない。remoteとBase DBは単一transactionではなく、保存後検証失敗でもrowが残り、最後の観測後にもremoteは更新できる。current selection/cache、draft、journal、初回fence/baselineは更新しない。採用・履歴解決・claim/予約解除・再送・通常UI有効化は行わない。
 
 合成単体試験で期待値の入力固定、完全一致retry、期待値不一致、quota、commit後取消と復旧、offline、同サイズ保存原本破損の拒否と保持を検証する。実Chromiumで同一IDの二タブcapture、reload後の再検証、後続revision拒否、同サイズremote原本破損拒否と既存原本保持を検証する。実Supabase・研究データは使用しない。次は5Eの現行binding/receipt再照会と本APIを接続し、request・予約・検証結果snapshotを結ぶ永続証跡と複数DB中断復旧を実装する。証跡が揃うまで解決/解除しない。
+
+## Stage 2Z-5F-B：受領済み要求と結果snapshotの永続対応
+
+親f3ed8df3のCI 48562544308 attempt 1（Ubuntu/Windows/PostgreSQL、明示Chromium、Windows packaging）成功を確認後、開発専用`CloudUpdateBinding.captureReservedResult(args)`を追加した。5Eの受領再照会・全remote原本/science検証と5F-Aの`captureExpected`を接続し、更新journalに結果snapshotへの歴史的対応を記録する。これはcacheとしての採用完了ではない。
+
+期待proofと引数をawait前に固定する。現行bindingと初回authority/baselineを確認し、内部で`verifyReservedResult`を実行する。保存先snapshot IDは予約request IDそのものとし、呼出側から別IDや過去のgate結果を受け取らない。期待する7フィールドsnapshotは保持receiptと予約payloadから構成する。実Baseの`captureExpected`で全原本SHA/bytes・scientific roundtrip・元文書一致を検査して保存し、binding/journal全row/初回baselineを再照合する。
+
+次に`CloudUpdateJournal.recordResultSnapshot({expectedRow,snapshot,signal})`の完全一致CASで、同じpending rowに`resultSnapshot: {snapshot, recordedAt}`を追加する。snapshotは厳密なstate/cacheState/snapshotId/projectId/observedRevision/snapshotSha256の6フィールドである。reserved形式、試行、receiptを必須とし、snapshotId=requestId、projectと受領revisionの一致を要求する。さらに予約payloadとreceiptから期待snapshotを再構成し、`cloud-base-snapshot-v1`のdomain-separated SHA-256を再計算する。未知フィールド、異なるID・revision・digestは拒否する。各readもこのdigestとproofを検証する。
+
+同一内容のCAS再試行は元recordedAtを保持する。元要求・proof・初回createdAt・sendAttempt・receipt・pending/active claimは変更しない。受領前の古いrowや異なる対応を上書きに使えない。低レベルAPIは他DBやremoteを読まないので、これだけでsnapshotの実在・原本・鮮度を認定しない。journal DBをv4へ進め、v1/v2/v3の既存rowを保持し、古い固定version再接続を拒否する。Base DBはv4のままである。
+
+対応記録後にも同じ`captureExpected`で保存原本とremoteを再検証し、同じmetadataであることを要求する。最後にbinding/journal全row/初回baselineを再照合する。成功結果は`recorded-reserved-update-result-snapshot / revalidation-required`と履歴rowであり、current selection/cacheの更新、draft終了、履歴解決、claim/予約解除、再送の許可ではない。
+
+| 中断時に残るもの | 同一requestでの扱い |
+|---|---|
+| snapshot未保存、受領履歴のみ | 最新のbinding/receipt/remoteから再検証する。 |
+| snapshot保存済み、journal対応未記録（quota等） | 同じrequest IDの既存snapshotを全検証し、対応CASを再試行する。 |
+| snapshotと対応が保存済み、応答消失・取消 | 元row・時刻・原本を保持し、両方を再照合する。 |
+| 保存後にremoteが後続revisionへ進行 | 完了扱いせず拒否する。古いsnapshot/receipt/対応を歴史的証跡として保持する。 |
+| 原本破損・別DB変化・offline | 成功を返さず、削除や別requestへの置換を行わない。 |
+
+Base/project/initial journal/update journal/remoteは単一transactionではない。上表の不確定状態を残すことは意図した動作である。最後の検証後にも変更は起こり得るので、対応rowの存在や成功出力を永続的fresh権限にしない。snapshot IDの対応は指定Base DB内のものであり、任意same-origin writerやDBの入替えへの認証境界でも、別DBへの複製禁止でもない。実在する同一digestのsnapshotを将来の採用時にも再照合する必要がある。
+
+この保守的な経路では5E検証、snapshot保存時検証、対応記録後検証で原本を複数回読む。既定転送上限は各検証の単体/合計256 MiBで、呼出全体の総転送量・メモリ上限ではない。性能最適化は未実施。認証情報は永続証跡に含めない。通常UI、実Supabase、本番、既存研究データへ未接続。
+
+単体試験は厳密schema/digest、stale CAS、二重記録の完全一致retry、初回時刻保持、quota rollback、入力固定、commit後取消、応答消失、baseline変化、破損read拒否を検証する。実Chromiumは実project/base/initial/update DBと合成remoteを用い、snapshotのみ保存済み状態、二タブ競合、対応記録後の応答消失/取消/remote進行、reload、offline/同サイズ破損拒否、初回履歴・原本保持を検証する。次工程はこの歴史的対応と特定snapshotを基にした採用手順・採用証跡の設計実装である。採用完了と現在のfreshnessを分離し、必要な証跡が揃うまで解決/解除を行わない。
+
+本工程のローカル検証は全非browser回帰127/127、最終対象unit、`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/tmp/chromium`による実Chromium更新journal回帰、syntax/diffチェックが合格した。初回の新規browser試験でDOMExceptionの数値codeを名称として比較していたfixtureを修正し、QuotaExceededErrorの名称を明示比較した。runtimeの拒否条件・既存assert・timeoutは緩和していない。両OS/PostgreSQLと全明示browserの最終結果は新HEADのCIで確認する。
