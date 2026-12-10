@@ -245,3 +245,15 @@ base DBの予約と更新journalのclaimは単一transactionにならない。�
 claim前の失敗は更新履歴を作らない。commit後の応答消失・取消・別DB変化では成功を返さず、予約/claim/証跡を保持する。同じ期待証跡で再実行して初回時刻・receiptを回復し、異なるrequestへ置換しない。並行receipt追加で最終row比較が変化した場合も保守的に拒否し、再読する。送信、解決、採用、予約/claim解除APIは追加しない。
 
 既存journal unit/browser suiteに、二重実行、現行authority欠落、初回履歴欠落、baseline変化、記録後予約欠落、取消・応答消失後の再試行、初回原本/履歴保持を追加する。browser試験は実project/base/journal DBを使う合成fixture。実Supabase・通常UI・本番・既存研究データには未接続。対象HEADのCI結果と実装済みを区別する。
+
+## Stage 2Z-5A：予約されたbaseのfresh remote照合
+
+`CloudUpdateBinding.verifyReservedBase(args)`を追加する。bindReservedと同じ依存・期待証跡に加え、実Base.revalidate、認証済みclient、masterPasswordが必要。期待証跡と引数をawait前に固定し、bindingを確認してから、予約draftのbaseSelection.snapshotIdを指定して実Base.revalidateを行う。snapshot ID、cloud ID、観測revision、snapshot digest、状態を選択履歴と完全一致照合し、bindingとjournalを再検証する。remote照合を跨ぐauthority/baseline全体の前後一致も要求する。
+
+Baseの既存検証は保存snapshotとremote全7フィールドの一致、全原本SHA-256/bytes、科学的round-trip、最終remote再取得を要求する。同revision内変更も拒否する。出力は`verified-reserved-update-base`かつ`revalidation-required`であり、将来の送信許可や最新cache採用ではない。remote検証後にも別端末は更新できるため、実送信にはserver revision CASが必須。
+
+既にreceiptEvidenceがある要求はnetwork開始前に`CLOUD_BINDING_RECEIPT_REQUIRES_RECOVERY`で拒否する。照合中にreceiptが追加された場合も同様であり、受領復旧/結果検証へ分岐すべき状態を新規保存へ流さない。取消、offline、remote差分、別DB変化でも元の予約/claim/receiptは保持する。claim未記録ならbindReservedが記録するため、全体は読み取り専用ではない。一方cloudへのsave/uploadは呼び出さず、read sessionが実環境で発行する一時capabilityのみがremote側読取に伴う状態である。
+
+SQL監査ではsave_cloud_project_v1は現在p.asset_pathsに含まれる既存pathを許容し、新規pathには当該request prefixを要求する。したがって既存原本のpathを保持する現在の予約は、この契約に整合する。ただし原本存在確認だけでは科学的完全性を保証せず、上記hash/科学的検証を省略しない。SQL変更・本番適用は行わない。
+
+unitにscope/digest/state不一致、offline、取消、authority変化、照合中receipt追加、既存receiptによるnetwork抑止を追加。実Chromiumに実Baseのremote照合とremote revision変更拒否、要求保持を追加する。実行結果は対象HEADのCIで確認する。次は送信試行の永続的排他とserver CAS、同一request受領復旧・結果採用を接続する。fresh観測だけを長期に再利用して送信せず、二タブの送信・応答消失を扱うprotocolが必要である。

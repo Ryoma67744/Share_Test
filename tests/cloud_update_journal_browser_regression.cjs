@@ -69,6 +69,7 @@ window.prepareReserved=async({input,initialHistory,requestId})=>{
   readSession:async(pw,id,revision)=>{check(pw,id);if(revision!==1)throw Error('wrong reserved revision');return structuredClone(session);},
   download:async(id,ticket,assetPath,options)=>{if(id!==projectId||ticket.revision!==1||!input.assetPaths.includes(assetPath)||options.expectedBytes!==new Blob(['${original}']).size)throw Error('wrong reserved original');return new Blob(['${original}']);},
   saveProject:()=>{throw Error('unexpected reserved remote save');},upload:()=>{throw Error('unexpected reserved upload');}};
+ window.lastReservedClient=client;window.lastReservedPassword=masterPassword;
  const dbName='cloud-base-dev-reserved-'+crypto.randomUUID();window.lastReservedBaseName=dbName;
  const bases=CloudBaseStore.create({dbName,enableDevelopment:true});
  const common={projectId,client,masterPassword},snapshotId=crypto.randomUUID(),selectionId=crypto.randomUUID();
@@ -237,6 +238,18 @@ async function main(){
   },{proof:bindingProof,dbName:bindingDb,mode});
   const bindings=await Promise.all([bind(a),bind(b)]);assert.ok(bindings[0].result);assert.deepEqual(bindings[0],bindings[1]);
   assert.equal(bindings[0].result.cacheState,'revalidation-required');
+  const gate=await a.evaluate(async({proof,dbName})=>{
+   const baseStore=CloudBaseStore.create({dbName,enableDevelopment:true});
+   const input={enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal:updates,client:lastReservedClient,masterPassword:lastReservedPassword};
+   const success=await CloudUpdateBinding.verifyReservedBase(input);
+   const get=lastReservedClient.getProject;let failure;
+   lastReservedClient.getProject=async(...args)=>({...await get(...args),revision:2});
+   try{await CloudUpdateBinding.verifyReservedBase(input);failure='unexpected';}catch(e){failure=e.code;}finally{lastReservedClient.getProject=get;}
+   return {success,failure,retained:await updates.read(proof.binding.requestId)};
+  },{proof:bindingProof,dbName:bindingDb});
+  assert.equal(gate.success.state,'verified-reserved-update-base');assert.equal(gate.success.cacheState,'revalidation-required');
+  assert.equal(gate.failure,'CLOUD_BASE_REMOTE_CHANGED');assert.deepEqual(gate.retained,bindings[0].result.row);
+
   assert.deepEqual(await bind(a,'lost'),{error:'binding response lost'});
   await a.reload();await a.waitForFunction(()=>window.ready);
   assert.deepEqual(await bind(a),bindings[0]);

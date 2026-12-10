@@ -302,6 +302,26 @@ async function main(){
  await assert.rejects(Binding.bindReserved({...bindingArgs,updateJournal:{claimReserved:originalClaim,read:async()=>null}}),/CLOUD_BINDING_JOURNAL_CHANGED/);
  assert.deepEqual(await bindingJournal.read(boundRow.id),boundResults[0].row);
  assert.deepEqual(await f.journal.read(projectId),history);
+ const sel=proof.binding.reservation.draft.baseSelection;
+ const observation={state:'cloud-base-revalidated',snapshotId:sel.snapshotId,projectId,observedRevision:sel.observedRevision,snapshotSha256:sel.snapshotSha256,cacheState:'revalidation-required'};
+ let remoteCalls=0;
+ const remoteArgs={...bindingArgs,client:{getProject(){},readSession(){},download(){}},masterPassword:'synthetic-only',baseStore:{...bindingArgs.baseStore,revalidate:async input=>{remoteCalls++;assert.equal(input.snapshotId,sel.snapshotId);return structuredClone(observation);}}};
+ const verifiedBase=await Binding.verifyReservedBase(remoteArgs);assert.equal(verifiedBase.state,'verified-reserved-update-base');assert.equal(verifiedBase.cacheState,'revalidation-required');assert.equal(remoteCalls,1);
+ assert.deepEqual(verifiedBase.row,boundResults[0].row);assert.ok(!JSON.stringify(verifiedBase).includes('synthetic-only'));
+ for(const key of ['snapshotId','projectId','observedRevision','snapshotSha256','state','cacheState']){
+  await assert.rejects(Binding.verifyReservedBase({...remoteArgs,baseStore:{...remoteArgs.baseStore,revalidate:async()=>({...observation,[key]:'wrong'})}}),/CLOUD_BINDING_BASE_MISMATCH/);
+ }
+ await assert.rejects(Binding.verifyReservedBase({...remoteArgs,baseStore:{...remoteArgs.baseStore,revalidate:async()=>{throw Error('offline');}}}),/offline/);
+ const gateCancel=new AbortController();
+ await assert.rejects(Binding.verifyReservedBase({...remoteArgs,signal:gateCancel.signal,baseStore:{...remoteArgs.baseStore,revalidate:async()=>{gateCancel.abort();return observation;}}}),/CLOUD_BINDING_CANCELLED/);
+ await assert.rejects(Binding.verifyReservedBase({...remoteArgs,baseStore:{...remoteArgs.baseStore,revalidate:async()=>{current.authority=null;return observation;}}}),/CLOUD_BINDING_AUTHORITY_CHANGED/);
+ current.authority=structuredClone(history.resolution.authority);
+ await assert.rejects(Binding.verifyReservedBase({...remoteArgs,baseStore:{...remoteArgs.baseStore,revalidate:async()=>{current.baseline.storageRevision=6;return observation;}}}),/CLOUD_BINDING_BASELINE_CHANGED/);
+ current.baseline.storageRevision=5;
+ const receivedDuring=await bindingJournal.read(boundRow.id);
+ await assert.rejects(Binding.verifyReservedBase({...remoteArgs,baseStore:{...remoteArgs.baseStore,revalidate:async()=>{await bindingJournal.retainReceipt({expectedRow:receivedDuring,receipt:rsReceipt});return observation;}}}),/CLOUD_BINDING_RECEIPT_REQUIRES_RECOVERY/);
+ remoteCalls=0;await assert.rejects(Binding.verifyReservedBase(remoteArgs),/CLOUD_BINDING_RECEIPT_REQUIRES_RECOVERY/);assert.equal(remoteCalls,0,'receipt is recovery-only, before network');
+ assert.ok((await bindingJournal.read(boundRow.id)).receiptEvidence);assert.deepEqual(await f.journal.read(projectId),history);
  console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

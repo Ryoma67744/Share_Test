@@ -127,3 +127,7 @@ CloudUpdateProvenanceの読み取り専用adapterで、初回resolved履歴のdi
 ### Stage 2Z-4Eの追加境界
 
 CloudUpdateBindingで、現行初回authority/baseline、初回resolved journal、実Base予約・原本/scienceの照合をclaimReservedの前後に接続した。完全一致expectedProvenanceだけで同一requestを回復し、記録後の取消/変化でも履歴を保持する。別DBの原子的commitやremote freshnessを保証しない。次は保存時remote base照合・server CASと受領復旧、結果採用証跡を実装する。通常UI、送信、claim/予約解除は未実装。
+
+### Stage 2Z-5Aの追加境界
+
+verifyReservedBaseで現行bindingと実Base.revalidateを接続し、選択snapshot/remote文書・全原本/scienceを照合する。receipt保持済み要求は照合開始前・後とも受領復旧専用として拒否する。常にrevalidation-requiredであり、送信処理や送信試行の排他は未実装。SQLは現行asset_pathsの再利用を許容することを確認した。既存原本pathを保持する予約payloadを、根拠なく新request prefixへ変更しない。次工程は永続送信試行管理とserver CAS/受領復旧/結果採用である。

@@ -50,5 +50,29 @@
   await history();await authority();active();
   return {state:'recorded-reserved-update-binding',cacheState:'revalidation-required',row:after};
  }
- return {bindReserved};
+ // Observe the exact selected remote base without sending. Even a successful
+ // observation is historical: the future sender must still use server CAS.
+ async function verifyReservedBase(args={}){
+  const {enableDevelopment=false,baseStore,client,masterPassword,signal}=args;
+  if(enableDevelopment!==true)throw fail('CLOUD_BINDING_DISABLED');
+  if(typeof baseStore?.revalidate!=='function'||!client||['getProject','readSession','download'].some(k=>typeof client[k]!=='function')||typeof masterPassword!=='string'||!masterPassword.trim())throw fail('CLOUD_BINDING_INPUT');
+  const expected=provenance.validatePrepared(args.expectedProvenance);
+  const frozen={...args,expectedProvenance:expected};
+  const selection=expected.binding.reservation.draft.baseSelection;
+  const active=()=>{if(signal?.aborted)throw fail('CLOUD_BINDING_CANCELLED');};
+  const before=await bindReserved(frozen);active();
+  if(Object.hasOwn(before.row,'receiptEvidence'))throw fail('CLOUD_BINDING_RECEIPT_REQUIRES_RECOVERY');
+  const localBefore=structuredClone(await frozen.storage.readCloudAuthority(expected.binding.origin.localId));active();
+  if(!localBefore?.baseline||!same(localBefore.authority,expected.binding.initialHistory.resolution.authority))throw fail('CLOUD_BINDING_AUTHORITY_CHANGED');
+  const observation=structuredClone(await baseStore.revalidate({snapshotId:selection.snapshotId,client,masterPassword,signal}));active();
+  const required={state:'cloud-base-revalidated',snapshotId:selection.snapshotId,projectId:selection.projectId,observedRevision:selection.observedRevision,snapshotSha256:selection.snapshotSha256,cacheState:'revalidation-required'};
+  if(!same(observation,required))throw fail('CLOUD_BINDING_BASE_MISMATCH');
+  const after=await bindReserved(frozen);active();
+  if(Object.hasOwn(after.row,'receiptEvidence'))throw fail('CLOUD_BINDING_RECEIPT_REQUIRES_RECOVERY');
+  if(!same(before.row,after.row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+  const localAfter=structuredClone(await frozen.storage.readCloudAuthority(expected.binding.origin.localId));active();
+  if(!same(localBefore,localAfter))throw fail('CLOUD_BINDING_BASELINE_CHANGED');
+  return {state:'verified-reserved-update-base',cacheState:'revalidation-required',row:after.row,observation};
+ }
+ return {bindReserved,verifyReservedBase};
 });
