@@ -306,6 +306,7 @@ async function main(){
   const sixthHistory=await a.evaluate(async()=>{await CloudPendingResolution.resolveVerifiedPending(args);return journal.read(args.projectId);});
   const sixthBefore=await a.evaluate(x=>snapshot(x),sixth);
   const sendProof=await a.evaluate(value=>prepareReserved(value),{input:sixth,initialHistory:sixthHistory,requestId:'dededede-dede-4ede-8ede-dededededede'});
+  const sendBaseDb=await a.evaluate(()=>lastReservedBaseName);
   const sentResult=await a.evaluate(async proof=>{
    const baseStore=CloudBaseStore.create({dbName:lastReservedBaseName,enableDevelopment:true});let saves=0;
    const client={...lastReservedClient,uploadSession:async(pw,pid,rid,rev)=>{if(rev!==1)throw Error('wrong base');return {protocol:1,bucket:'cloud-originals-v1',object_prefix:pid+'/'+rid+'/',token:'a'.repeat(64),expires_at:new Date(Date.now()+60000).toISOString()};},saveProject:async(pw,input)=>{saves++;const {session,...payload}=input;if(JSON.stringify(payload)!==JSON.stringify(proof.binding.reservation.payload))throw Error('wrong save payload');return {protocol:1,id:payload.projectId,request_id:payload.requestId,revision:2,updated_at:new Date().toISOString()};}};
@@ -316,6 +317,21 @@ async function main(){
   },sendProof);
   assert.equal(sentResult.result.state,'sent-reserved-update-receipt-retained');assert.equal(sentResult.result.cacheState,'revalidation-required');assert.equal(sentResult.saves,1);assert.equal(sentResult.retry,'CLOUD_BINDING_ATTEMPT_REQUIRES_RECOVERY');
   await a.reload();await a.waitForFunction(()=>window.ready);
+  assert.deepEqual(await a.evaluate(id=>updates.read(id),sendProof.binding.requestId),sentResult.result.row);
+  assert.deepEqual(await a.evaluate(x=>snapshot(x),sixth),sixthBefore);
+  const verifyResult=async(page,revision=2)=>page.evaluate(async({proof,dbName,receipt,original,revision})=>{
+   const payload=proof.binding.reservation.payload,baseStore=CloudBaseStore.create({dbName,enableDevelopment:true});
+   let downloads=0;
+   const client={recoverReceipt:async()=>receipt,getProject:async()=>({protocol:1,id:payload.projectId,revision,display_name:payload.displayName,document:structuredClone(payload.document),asset_paths:structuredClone(payload.assetPaths),updated_at:receipt.updated_at}),
+    readSession:async(pw,id,rev)=>({protocol:1,bucket:'cloud-originals-v1',project_id:id,revision:rev,token:'a'.repeat(64),expires_at:new Date(Date.now()+60000).toISOString()}),
+    download:async()=>{downloads++;return new Blob([original]);},saveProject:()=>{throw Error('unexpected resend');}};
+   try{return {result:await CloudUpdateBinding.verifyReservedResult({enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal:updates,client,masterPassword:'synthetic-result'}),downloads};}catch(e){return {error:e.code,downloads};}
+  },{proof:sendProof,dbName:sendBaseDb,receipt:sentResult.result.row.receiptEvidence.receipt,original,revision});
+  const verifiedResults=await Promise.all([a,b].map(page=>verifyResult(page)));
+  assert.deepEqual(verifiedResults[0],verifiedResults[1]);assert.equal(verifiedResults[0].result.state,'verified-reserved-update-result');assert.equal(verifiedResults[0].result.cacheState,'revalidation-required');assert.equal(verifiedResults[0].downloads,1);assert.deepEqual(verifiedResults[0].result.row,sentResult.result.row);
+  assert.deepEqual(await verifyResult(a,3),{error:'CLOUD_BINDING_RESULT_CHANGED',downloads:0});
+  await a.reload();await a.waitForFunction(()=>window.ready);
+  assert.deepEqual(await verifyResult(a),verifiedResults[0]);
   assert.deepEqual(await a.evaluate(id=>updates.read(id),sendProof.binding.requestId),sentResult.result.row);
   assert.deepEqual(await a.evaluate(x=>snapshot(x),sixth),sixthBefore);
   assert.deepEqual(errors,[]);

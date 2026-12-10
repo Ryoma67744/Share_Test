@@ -1,9 +1,10 @@
-/* Development-only cross-database binding. No send, adoption or release. */
+/* Development-only cross-database update orchestration. No adoption or release. */
 (function(root,factory){
  const node=typeof module==='object'&&module.exports;
- const api=factory(node?require('./cloud-update-provenance.js'):root.CloudUpdateProvenance);
+ const api=factory(node?require('./cloud-update-provenance.js'):root.CloudUpdateProvenance,
+  node?require('./cloud-latest-candidate.js'):root.CloudLatestCandidate);
  if(node)module.exports=api;else root.CloudUpdateBinding=api;
-})(typeof globalThis!=='undefined'?globalThis:this,function(provenance){
+})(typeof globalThis!=='undefined'?globalThis:this,function(provenance,latest){
  'use strict';
  const fail=code=>Object.assign(new Error(code),{code});
  function same(a,b){
@@ -139,5 +140,40 @@
   if(!same(baseline,await frozen.storage.readCloudAuthority(expected.binding.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');
   active();return {state:'sent-reserved-update-receipt-retained',cacheState:'revalidation-required',row:final.row};
  }
- return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved};
+ // A retained receipt identifies one historical save. Verify that exact result
+ // against current remote bytes; never relabel a later revision as this save.
+ async function verifyReservedResult(args={}){
+  if(args.enableDevelopment!==true)throw fail('CLOUD_BINDING_DISABLED');
+  const {client,masterPassword,signal,subtle,maxBytes,maxTotalBytes}=args;
+  if(!client||['recoverReceipt','getProject','readSession','download'].some(k=>typeof client[k]!=='function')||typeof masterPassword!=='string'||!masterPassword.trim())throw fail('CLOUD_BINDING_INPUT');
+  const expected=provenance.validatePrepared(args.expectedProvenance),frozen={...args,expectedProvenance:expected};
+  const b=expected.binding,payload=b.reservation.payload;
+  const active=()=>{if(signal?.aborted)throw fail('CLOUD_BINDING_CANCELLED');};
+  const before=await bindReserved(frozen);active();
+  if(!before.row.sendAttempt)throw fail('CLOUD_BINDING_ATTEMPT_REQUIRED');
+  if(!before.row.receiptEvidence)throw fail('CLOUD_BINDING_RECEIPT_REQUIRED');
+  const baseline=structuredClone(await frozen.storage.readCloudAuthority(b.origin.localId));active();
+  if(!baseline?.baseline||!same(baseline.authority,b.initialHistory.resolution.authority))throw fail('CLOUD_BINDING_AUTHORITY_CHANGED');
+  // Re-observe the receipt for the exact original request/payload. This is not
+  // a resend; an absent or different receipt fails without releasing anything.
+  const recovered=await recoverReservedReceipt(frozen);active();
+  if(!same(before.row,recovered.row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+  const receipt=before.row.receiptEvidence.receipt;
+  const required={protocol:1,id:b.projectId,revision:receipt.revision,display_name:payload.displayName,
+   document:structuredClone(payload.document),asset_paths:structuredClone(payload.assetPaths),updated_at:receipt.updated_at};
+  const wrapped={getProject:async(...input)=>{
+   const value=await client.getProject(...input);active();
+   const snapshot=value&&structuredClone({protocol:value.protocol,id:value.id,revision:value.revision,display_name:value.display_name,document:value.document,asset_paths:value.asset_paths,updated_at:value.updated_at});
+   if(!same(snapshot,required))throw fail('CLOUD_BINDING_RESULT_CHANGED');
+   // Do not share a mutable RPC response or the comparison object with Latest.
+   return structuredClone(snapshot);
+  },readSession:(...input)=>client.readSession(...input),download:(...input)=>client.download(...input)};
+  const candidate=await latest.verifyLatestCloud({enableDevelopment:true,client:wrapped,masterPassword,projectId:b.projectId,candidateId:b.requestId,signal,subtle,maxBytes,maxTotalBytes});active();
+  const after=await bindReserved(frozen);active();
+  if(!same(before.row,after.row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+  if(!same(baseline,await frozen.storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');
+  active();return {state:'verified-reserved-update-result',cacheState:'revalidation-required',row:after.row,
+   observation:{projectId:b.projectId,requestId:b.requestId,observedRevision:receipt.revision,updatedAt:receipt.updated_at,assetCount:candidate.assetCount,totalBytes:candidate.totalBytes}};
+ }
+ return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult};
 });

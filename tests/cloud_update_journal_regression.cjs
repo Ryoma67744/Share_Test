@@ -405,6 +405,40 @@ async function main(){
  const changedSender=await senderFixture(),recordAttempt=changedSender.j.recordSendAttempt;changedSender.j.recordSendAttempt=async args=>{const value=await recordAttempt(args);current.baseline.storageRevision=6;return value;};
  await assert.rejects(Binding.sendReserved(changedSender.args),/CLOUD_BINDING_BASELINE_CHANGED/);assert.equal(changedSender.counts().sends,0);current.baseline.storageRevision=5;
  assert.deepEqual(await f.journal.read(projectId),history);
+ // Saved-result verification downloads actual synthetic bytes through Latest;
+ // receipt history cannot stand in for current content or a newer revision.
+ const savedPayload=proof.binding.reservation.payload;
+ const savedRemote={protocol:1,id:projectId,revision:rsReceipt.revision,display_name:savedPayload.displayName,document:structuredClone(savedPayload.document),asset_paths:structuredClone(savedPayload.assetPaths),updated_at:rsReceipt.updated_at};
+ let resultGets=0,resultDownloads=0;
+ const resultClient={recoverReceipt:async()=>structuredClone(rsReceipt),getProject:async()=>{resultGets++;return structuredClone(savedRemote);},
+  readSession:async(pw,id,revision)=>{assert.equal(id,projectId);assert.equal(revision,2);return {protocol:1,bucket:'cloud-originals-v1',project_id:id,revision,token:'a'.repeat(64),expires_at:new Date(Date.now()+60000).toISOString()};},
+  download:async(id,ticket,path)=>{resultDownloads++;assert.equal(ticket.revision,2);assert.ok(savedPayload.assetPaths.includes(path));return new Blob(['immutable original']);},
+  saveProject:()=>{throw Error('unexpected resend');}};
+ const resultArgs={...sender.args,client:resultClient};
+ const result=await Binding.verifyReservedResult(resultArgs);
+ assert.equal(result.state,'verified-reserved-update-result');assert.equal(result.cacheState,'revalidation-required');assert.equal(result.observation.observedRevision,2);assert.equal(resultDownloads,1);assert.equal(resultGets,2);assert.deepEqual(result.row,sent.row);
+ assert.deepEqual(await Binding.verifyReservedResult(resultArgs),result);
+ assert.ok(!JSON.stringify(result).includes('synthetic-only'));assert.equal(sender.counts().sends,1);
+ const mutableResultProof=structuredClone(proof),resultPromise=Binding.verifyReservedResult({...resultArgs,expectedProvenance:mutableResultProof});mutableResultProof.binding.origin.localId='changed';assert.deepEqual(await resultPromise,result);
+ await assert.rejects(Binding.verifyReservedResult({...resultArgs,enableDevelopment:false}),/DISABLED/);
+ await assert.rejects(Binding.verifyReservedResult({...resultArgs,updateJournal:conflictSender.j}),/RECEIPT_REQUIRED/);
+ await assert.rejects(Binding.verifyReservedResult({...resultArgs,client:{...resultClient,recoverReceipt:async()=>null}}),/RECEIPT_CHANGED/);
+ for(const change of [v=>{v.revision=3;},v=>{v.updated_at='2026-12-10T00:00:00Z';},v=>{v.document.project.displayName='Other';},v=>{v.asset_paths=[];}]){
+  const changed=structuredClone(savedRemote);change(changed);
+  await assert.rejects(Binding.verifyReservedResult({...resultArgs,client:{...resultClient,getProject:async()=>changed}}),/CLOUD_BINDING_RESULT_CHANGED/);
+ }
+ let resultRead=0;
+ await assert.rejects(Binding.verifyReservedResult({...resultArgs,client:{...resultClient,getProject:async()=>({...structuredClone(savedRemote),revision:++resultRead===1?2:3})}}),/CLOUD_BINDING_RESULT_CHANGED/);
+ await assert.rejects(Binding.verifyReservedResult({...resultArgs,client:{...resultClient,download:async()=>new Blob(['IMMUTABLE ORIGINAL'])}}),/CLOUD_ORIGINAL_MISMATCH/);
+ await assert.rejects(Binding.verifyReservedResult({...resultArgs,client:{...resultClient,download:async()=>{throw Error('offline');}}}),/offline/);
+ await assert.rejects(Binding.verifyReservedResult({...resultArgs,maxBytes:1}),/SIZE_LIMIT/);
+ const resultCancel=new AbortController();
+ await assert.rejects(Binding.verifyReservedResult({...resultArgs,signal:resultCancel.signal,client:{...resultClient,download:async()=>{resultCancel.abort();return new Blob(['immutable original']);}}}),/CANCELLED/);
+ await assert.rejects(Binding.verifyReservedResult({...resultArgs,client:{...resultClient,download:async()=>{current.baseline.storageRevision=6;return new Blob(['immutable original']);}}}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;
+ const resultRow=structuredClone(sent.row);
+ await assert.rejects(Binding.verifyReservedResult({...resultArgs,client:{...resultClient,download:async()=>{const row=sender.m.rows.get(proof.binding.requestId);row.receiptEvidence.recordedAt=at;return new Blob(['immutable original']);}}}),/JOURNAL_CHANGED/);
+ sender.m.rows.set(proof.binding.requestId,resultRow);
+ assert.deepEqual(await sender.j.read(proof.binding.requestId),sent.row);assert.deepEqual(await f.journal.read(projectId),history);
  console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

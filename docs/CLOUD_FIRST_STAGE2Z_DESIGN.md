@@ -1,13 +1,13 @@
 # Stage 2Z — 通常クラウド保存とキャッシュ更新の設計案
 
-本書はStage 2Yに続く通常保存の設計案である。2Z-1の独立した最新cloud候補の読み取り・完全性検証を実装した。複数要求journalはclaim/readと受領保持CASのみ部分実装。2Z-3でimmutable snapshotの隔離永続化・fresh再照合・履歴付きbase選択CASを、2Z-4Aで隔離draftと編集履歴CASを追加した。2Z-4Bでdraftの特定世代と保存要求ID・payloadを固定する永続予約、2Z-4C/Dで初回履歴と予約を結ぶ証跡と更新journalへの低レベルclaimを追加する。2Z-4Eで現行authority確認とjournal接続を追加した。cacheとしての採用、通常cloud送信は未実装であり、通常UIも有効化しない。実装済みという記載は、実Supabase検証や本番利用の完了を意味しない。PR #295はDraftを維持し、mainへのマージ、本番SQL・Storage変更、既存研究データの移行を行わない。
+本書はStage 2Yに続く通常保存の設計案である。2Z-1の独立した最新cloud候補の読み取り・完全性検証を実装した。複数要求journalはclaim/readと受領保持CASのみ部分実装。2Z-3でimmutable snapshotの隔離永続化・fresh再照合・履歴付きbase選択CASを、2Z-4Aで隔離draftと編集履歴CASを追加した。2Z-4Bでdraftの特定世代と保存要求ID・payloadを固定する永続予約、2Z-4C/Dで初回履歴と予約を結ぶ証跡と更新journalへの低レベルclaimを追加する。2Z-4Eで現行authority確認とjournal接続を追加した。2Z-5Dで開発専用の一回送信、2Z-5Eで受領済み結果の全原本/science再取得検証を接続した。cacheとしての採用は未実装であり、通常UIも有効化しない。実装済みという記載は、実Supabase検証や本番利用の完了を意味しない。PR #295はDraftを維持し、mainへのマージ、本番SQL・Storage変更、既存研究データの移行を行わない。
 
 ## 現行コードから確認できる前提
 
 - `cloud-pending-journal.js`はcloud UUIDをkeyとする一行の初回要求を保持する。Stage 2Yでresolvedになっても元rowを保持し、同じcloud/local IDの初回要求を拒否する。
 - `cloud-authority.js`と既存marker/fenceは初回revision 1の履歴に結び付く。authorityはcloud identityを選択するが、そのlocal baselineを最新キャッシュとして常時利用する許可にはならない。
 - `cloud-save-preflight.js`の`withPrepared`は借用lease内の原本hash・科学的復元と、exact local baselineの不変性を確認する。通常編集可能なクラウド作業領域のライフサイクルは持たない。
-- `cloud-private-client.js`と`supabase/cloud_private_v1.sql`には任意の期待revisionに対する保存CAS、request IDと完全一致payloadによる受領復旧、request別prefixへのimmutable原本アップロードがある。これらを通常保存の端末側状態遷移へ統合した実装はまだない。
+- `cloud-private-client.js`と`supabase/cloud_private_v1.sql`には任意の期待revisionに対する保存CAS、request IDと完全一致payloadによる受領復旧、request別prefixへのimmutable原本アップロードがある。2Z-5Dで開発専用senderへ接続したが、通常UIの保存と結果採用への統合はまだない。
 - `project-store-safety.js`の`readCloudAuthority`は初回markerのlocal revisionと記録時刻にbaselineを結び付ける。単にprojectを最新cacheへ書き換えると、この検証条件を破る。cacheを更新する前に、初回authority履歴と現行cacheの管理を分ける必要がある。
 - 現在のread sessionは観測したrevisionに対応するが、他端末の更新を止めるlockではない。
 
@@ -145,3 +145,8 @@ verifyReservedBaseで現行bindingと実Base.revalidateを接続し、選択snap
 ### Stage 2Z-5Dの追加境界
 
 sendReservedが内部fresh検証・一方向試行CAS・server revision CAS保存を接続する。予約の既存asset pathsを再利用しsessionだけを取得する。試行後の失敗は元requestの読取復旧へ進み再送しない。受領保持までで、保存結果全原本/scienceの再取得検証、採用、解決/解除は未実装。非原子的なlocal DB/remote間の制約を維持する。通常UI・本番・実データには未接続。詳細はStage 2Z4文書。
+
+
+### Stage 2Z-5Eの追加境界
+
+verifyReservedResultは保持済み試行/receiptと現行bindingを必要とし、同一requestの受領再照会、予約payload/receiptに完全一致するremote文書、全原本SHA/bytes・scientific roundtripを検証する。前後のremote取得とlocal再照合の間に更新があれば拒否する。別端末が後続revisionへ進んだ場合は古いreceiptの結果をcurrentとして採用しない。返す観測はrevalidation-requiredで、永続採用証跡やcache更新、履歴解決/claim/予約解除は未実装。非原子的な確認境界を維持し、通常UI・本番・実データには未接続。次は特定の検証済み結果snapshotと採用証跡の永続化・中断復旧を設計する。

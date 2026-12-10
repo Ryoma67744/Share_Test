@@ -287,3 +287,16 @@ receiptの観測は最新remote文書・原本の照合や結果採用ではな�
 receiptは厳密なjournal CASで保持し、最後にbindingと初回baselineを再照合する。結果はsent-reserved-update-receipt-retained / revalidation-required。これは受領記録までであり、保存後remote原本・科学的内容の再検証やcache採用ではない。各DBとremoteは非原子的で、最後のlocal確認後にも他処理が動き得る。server CASがremote更新競合を拒否し、固定予約と永続試行がローカルの重複送信を抑止する。同一origin任意writerに対する認証境界ではない。
 
 単体試験は一度だけの送信、同時呼出の排他、session不正、server競合、送信応答消失と読取復旧、試行commit後取消、送信前baseline変化を追加。Chromium試験は実Base/project/journalと合成remote adapterでfresh照合・保存・再送拒否・reload後履歴・原本保持を追加。実Supabase検証ではなく、通常UI未接続、本番未反映。次は保存結果のremote全原本/science検証と永続採用証跡へ進む。検証前に解決/claim/予約解除しない。
+
+
+## Stage 2Z-5E：受領済み保存結果の再取得検証
+
+開発専用`CloudUpdateBinding.verifyReservedResult`を追加。期待proofをawait前に固定し、現行binding・初回authority/baseline・初回履歴・実Baseの予約/原本/scienceを確認する。試行と保持済みreceiptを必須とし、同一request/完全一致payloadの読取専用受領RPCでreceiptを再照会する。不存在・不一致は成功扱いしない。
+
+予約payloadとreceiptから期待する7フィールドremote文書（protocol/id/revision/display_name/document/asset_paths/updated_at）を固定する。CloudLatestCandidateの前後getProjectを隔離cloneで包み、両回とも完全一致を要求する。全原本のSHA-256/byte count、scientific roundtrip、元文書との完全一致、単体/合計256 MiBの既定上限はLatestの既存検証を使用する。未取得の原本を存在確認だけで合格にしない。照合後にjournal全row・binding・初回baselineを再照合する。
+
+結果は`verified-reserved-update-result / revalidation-required`。観測したrequest/revision、更新時刻、原本数/総bytesを返すが、candidateや原本を永続化せず、current cacheへ採用しない。remoteが既に後続revisionへ進んでいる場合も`CLOUD_BINDING_RESULT_CHANGED`で拒否する。歴史的receiptを最新結果と読み替えず、元履歴を保持したまま後続設計へ引き継ぐ。
+
+取消、offline、原本破損、同revision内文書変更、照合途中更新、別DB変化でもpending/試行/receipt/active claim/予約/初回原本を保持し、再送や解除を行わない。受領の完全一致再保持は既存時刻を維持する。各DBとremoteの確認は非原子的であり、最後の観測後の更新を止めるlockでも永続的fresh権限でもない。初回baseline原本の再hash保証とは別である。
+
+単体試験に実Latestを用いた全原本検証、完全一致retry、入力固定、receipt必須/不存在、後続revision/同revision内変更、最終get変更、同サイズ原本破損、上限、通信断/取消、baseline変更と履歴保持を追加。Chromiumは実Base/project/journalと合成remoteで二タブ検証・後続revision拒否・reload再検証・初回原本/履歴保持を追加。通常UI、実Supabase、既存研究データへ未接続。実行結果は対象HEADのCIで区別する。次は検証結果を特定snapshotと結ぶ永続採用証跡と中断復旧を設計し、証跡確定まで履歴解決/claim/予約解除を行わない。
