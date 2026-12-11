@@ -619,3 +619,17 @@ remote、project、初回/更新journal、Baseは非原子的である。journal
 合成unitは厳密schema/domain/時刻、入力固定、stale、二タブCAS、quota、hash中取消、hash後guard、commit後取消/remote進行/同サイズ原本破損、別DB baseline/journal変化、receipt不在、終了row再読変化、有効digestの別journal対応拒否、応答消失/network-free復旧を検証する。実ChromiumはBase v1–v6追加upgrade/blocked/旧固定version拒否、実v6 closure/採用/予約からの二タブ終了、quota、応答消失/reload、後続revision/同サイズ原本破損拒否、歴史/原本/初回baseline保持を検証する。既存Local only/公開リンクを含む非browser回帰と既存browser試験も維持する。独立Supabaseステージング未検証、通常UI未接続、本番未反映。
 
 ローカル検証結果：全非browser 127/127、最終Base/journal対象unit、実Chromium Base/journal regression、syntax/diffレビュー合格。レビューで追加した途中rollbackのrequireTerminated guardは対象unitで再検証した。開発中に追加fixtureの挿入位置と変数名重複を修正し、assert削除/緩和・skip・timeout変更は行っていない。新HEADのCI結果はPR説明・引継ぎで別途記録し、親HEADの合格を代用しない。
+
+## Stage 2Z-6A：要求IDによる独立した履歴読取
+
+親941b386のCI48694902066でUbuntu/Windows/PostgreSQL、明示Chromium、Windows packagingの成功を確認した。Base/journal DBv7を維持し、Base.readRequestHistory(projectId, requestId, {signal})を追加した。
+
+従来のproject単位の読取はcurrent selection/旧draft headと結び付いており、将来の編集世代へ進むと過去の保存復旧に使えなくなる。新APIはsaveReservations/resultAdoptions/resultClosures/reservationTerminationsをrequest IDで参照し、直接対応するdraftHistory/selectionHistoryと元・結果snapshotを7 storeの単一readonly transactionで取得する。current headやproject unique indexによる先頭行を使わない。元予約が存在しないのに後段の証跡がある場合、別projectの要求、直接参照する履歴の欠落・不一致を拒否する。要求全体が存在しない場合だけnullを返す。
+
+構造、予約payload/draft/documentのdigest、採用/closure/終了digestと直接参照するselection/draftの完全一致、元・結果双方の原本SHA/bytes・scientific roundtripを検証する。非同期検証後に同じ要求を再読し、全参照rowとsnapshot metadataの一致を要求する。同サイズBlobの差し替えはmetadata比較だけではわからないため、再読した原本も検証する。検証中の履歴追加は成功に混ぜずCLOUD_REQUEST_HISTORY_CHANGEDとして同じrequestの再読へ戻す。
+
+出力はverified-cloud-request-history/revalidation-requiredと、detachedなreservation/adoption/closure/termination（未到達の段階はnull）。ネットワーク、別DBのjournal、現行authority、active状態を検証するAPIではない。current headが欠けていても検証済みの歴史は読めるが、編集/送信/次サイクルを許可しない。保存済みdigestの正しさは任意same-origin writerへの認証でもない。直接参照していない全過去世代の監査はしない。読み取り中の原子性は最初と最後の各DB transaction内に限られ、その後の改変やremote進行を止めるlockではない。
+
+回帰は要求不存在/別project、保存予約のみ、完了履歴、直接参照欠落、呼出後の戻り値変更、hash中の履歴変化、取消、元/結果原本破損、再読時の同サイズBlob差し替え、current head非依存、readonly/no-networkを対象とする。実Chromiumで実Base/project/journalから作成した終了履歴の二タブ読取、reload、head非依存、原本破損拒否と全既存履歴保持を検証する。次はこのrequest別読取に基づくactive pointer/世代管理、unique制約移行と通常UIへの統合である。
+
+ローカル検証結果：全非browser 127/127、対象Base unit、実Chromium journal regression（/tmp/chromium）、syntax/diffレビュー合格。通常UIへの接続・次編集サイクル・本番反映は未実施。新HEADのCIは別途確認する。

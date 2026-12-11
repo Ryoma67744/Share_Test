@@ -90,7 +90,7 @@ async function main(){
  const memory=memoryBase(),make=extra=>Base.create({indexedDB:memory.indexedDB,dbName:'cloud-base-dev-unit',enableDevelopment:true,subtle:webcrypto.subtle,...extra});
  assert.throws(()=>Base.create({indexedDB:memory.indexedDB,dbName:'cloud-base-dev-unit'}),/CLOUD_BASE_DISABLED/);
  for(const dbName of ['desi-projects','cloud-update-dev-unit','fixture-resolution-journal','cloud-base-dev-'])assert.throws(()=>make({dbName}),/CLOUD_BASE_INPUT/);
- const store=make();assert.deepEqual(Object.keys(store).sort(),['adoptReservedResult','beginDraft','capture','captureExpected','read','readActiveSaveReservation','readDraft','readReservationTermination','readResultAdoption','readResultClosure','readSaveReservation','readSelection','recordResultClosure','reserveDraftSave','revalidate','select','terminateSaveReservation','updateDraft'],'no authority adoption, send, next-cycle activation or delete');
+ const store=make();assert.deepEqual(Object.keys(store).sort(),['adoptReservedResult','beginDraft','capture','captureExpected','read','readActiveSaveReservation','readDraft','readRequestHistory','readReservationTermination','readResultAdoption','readResultClosure','readSaveReservation','readSelection','recordResultClosure','reserveDraftSave','revalidate','select','terminateSaveReservation','updateDraft'],'no authority adoption, send, next-cycle activation or delete');
  let f=await fixture(),before=structuredClone(f.c.remote);
  const args={snapshotId,projectId,client:f.client,masterPassword:'fixture-password'};
  const concurrent=await Promise.allSettled([store.capture(args),make().capture(args)]);
@@ -509,6 +509,15 @@ async function main(){
   await b.captureExpected({...net,snapshotId:ids[4],expectedSnapshot:f.c.remote});
   return {m,f,b,selection,draft,reservation,args:{...net,expectedReservation:reservation,expectedSnapshot:structuredClone(f.c.remote),proposalSha256:'a'.repeat(64)}};
  }
+ // A reserved request has verifiable history even before result adoption.
+ const pendingHistory=await setup();
+ const pendingRecord=await pendingHistory.b.readRequestHistory(projectId,ids[4]);
+ assert.deepEqual(pendingRecord,{state:'verified-cloud-request-history',cacheState:'revalidation-required',projectId,requestId:ids[4],reservation:pendingHistory.reservation,adoption:null,closure:null,termination:null});
+ assert.equal(await pendingHistory.b.readRequestHistory(projectId,secondId),null);
+ await assert.rejects(pendingHistory.b.readRequestHistory(secondId,ids[4]),/HISTORY_SCOPE/);
+ await assert.rejects(pendingHistory.b.readRequestHistory(projectId,'bad'),/HISTORY_INPUT/);
+ const stopped=new AbortController();stopped.abort();
+ await assert.rejects(pendingHistory.b.readRequestHistory(projectId,ids[4],{signal:stopped.signal}),/CANCELLED/);
  const x=await setup(),before={drafts:structuredClone([...x.m.draftHistory]),reservations:structuredClone([...x.m.saveReservations]),rows:structuredClone([...x.m.rows])};
  const both=await Promise.all([x.b.adoptReservedResult(x.args),x.b.adoptReservedResult(x.args)]);
  assert.deepEqual(both[0],both[1]);const result=both[0];assert.equal(result.state,'recorded-cloud-result-adoption');assert.equal(x.m.resultAdoptions.size,1);
@@ -579,6 +588,44 @@ async function main(){
    await assert.rejects(b.beginDraft({projectId,ownerId:adopted.adoption.reservation.draft.ownerId,draftId:'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',commandId:'ffffffff-ffff-4fff-8fff-ffffffffffff',expectedSelection:adopted.adoption.selection,client:z.f.client,masterPassword:'fixture-password'}),/CLOUD_DRAFT_BUSY/);
    await assert.rejects(b.terminateSaveReservation({...retry,terminalJournalSha256:'f'.repeat(64)}),/TERMINATION_REPLAY/);
    assert.throws(()=>Base.validateReservationTerminationRecord({...saved.termination,extra:true}),/TERMINATION_CORRUPT/);
+   if(mode==='normal'){
+    const expectedHistory={state:'verified-cloud-request-history',cacheState:'revalidation-required',projectId,requestId:ids[4],reservation:adopted.adoption.reservation,adoption:adopted.adoption,closure,termination:saved.termination};
+    const reads=z.f.c.reads,ops=z.m.operations.length;
+    assert.deepEqual(await b.readRequestHistory(projectId,ids[4]),expectedHistory);
+    assert.ok(z.m.operations.slice(ops).every(o=>o.mode==='readonly'));
+    assert.equal(z.f.c.reads,reads,'historical reading never contacts remote');
+    // Historical reads are independent of current pointers, even if these are
+    // unavailable. This is not permission to edit under corrupt current state.
+    const head=z.m.heads.get(projectId),draftHead=z.m.draftHeads.get(projectId);
+    z.m.heads.delete(projectId);z.m.draftHeads.delete(projectId);
+    assert.deepEqual(await b.readRequestHistory(projectId,ids[4]),expectedHistory);
+    z.m.heads.set(projectId,head);z.m.draftHeads.set(projectId,draftHead);
+    const result=await b.readRequestHistory(projectId,ids[4]);result.reservation.createdAt='changed caller';
+    assert.deepEqual(await b.readRequestHistory(projectId,ids[4]),expectedHistory);
+    for(const [store,key] of [[z.m.saveReservations,ids[4]],[z.m.resultAdoptions,ids[4]],[z.m.resultClosures,ids[4]],[z.m.draftHistory,z.reservation.draft.id],[z.m.history,z.selection.id],[z.m.history,ids[4]],[z.m.rows,snapshotId],[z.m.rows,ids[4]]]){
+     const row=store.get(key);store.delete(key);
+     await assert.rejects(b.readRequestHistory(projectId,ids[4]),/HISTORY_CORRUPT|BASE_MISSING/);
+     store.set(key,row);
+    }
+    for(const id of [snapshotId,ids[4]]){
+     const row=structuredClone(z.m.rows.get(id)),o=z.m.rows.get(id).originals[0];o.blob=new Blob([new Uint8Array(o.blob.size)]);
+     await assert.rejects(b.readRequestHistory(projectId,ids[4]),/ORIGINAL_MISMATCH/);z.m.rows.set(id,row);
+    }
+    // A validly-shaped terminal row changed while hashing must not be returned.
+    let changed=false;
+    const racing=Base.create({indexedDB:z.m.indexedDB,dbName:'cloud-base-dev-history',enableDevelopment:true,subtle:{async digest(a,v){
+     if(!changed){changed=true;z.m.reservationTerminations.get(ids[4]).terminalJournalSha256='f'.repeat(64);}
+     return webcrypto.subtle.digest(a,v);
+    }}});
+    await assert.rejects(racing.readRequestHistory(projectId,ids[4]),/HISTORY_CHANGED/);
+    z.m.reservationTerminations.set(ids[4],structuredClone(saved.termination));
+    // Replacing a Blob with equal metadata at the reread is detected too.
+    let readsOfHistory=0;const targetCopy=structuredClone(z.m.rows.get(ids[4]));
+    z.m.beforeTransaction=names=>{if(!names.includes('selectionHeads')&&names.includes('saveReservations')&&++readsOfHistory===2){const o=z.m.rows.get(ids[4]).originals[0];o.blob=new Blob([new Uint8Array(o.blob.size)]);}};
+    await assert.rejects(b.readRequestHistory(projectId,ids[4]),/ORIGINAL_MISMATCH/);
+    z.m.beforeTransaction=null;z.m.rows.set(ids[4],targetCopy);
+    assert.deepEqual(await b.readRequestHistory(projectId,ids[4]),expectedHistory);
+   }
    const stored=z.m.reservationTerminations.get(ids[4]);stored.terminatedAt='2026-12-12T00:00:00Z';await assert.rejects(b.readReservationTermination(projectId),/TERMINATION_CORRUPT/);await assert.rejects(b.readActiveSaveReservation(projectId),/TERMINATION_CORRUPT/);
   }else{
    await assert.rejects(operation,{quota:/quota/,cancel:/CANCELLED/,advance:/REMOTE_CHANGED/,stale:/TERMINATION_STALE/,corrupt:/ORIGINAL_MISMATCH/,guard:/synthetic termination guard/,'hash-cancel':/CANCELLED/}[mode]);

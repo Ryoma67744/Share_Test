@@ -558,6 +558,27 @@ async function main(){
   await a.reload();await a.waitForFunction(()=>window.ready);assert.deepEqual(await captureResult(a,'reservation-end-history'),reservationRecoveries[0]);
   await replaceResultOriginal(syntheticOriginal.toUpperCase());assert.equal((await captureResult(a,'reservation-end-history')).error,'CLOUD_ORIGINAL_MISMATCH');await replaceResultOriginal(syntheticOriginal);
   assert.deepEqual(await readBaseClosure(a),persistedBaseClosure);assert.deepEqual(await adoptionState(a),closed);assert.deepEqual(await storedResult(),baseOnly);assert.deepEqual(await a.evaluate(x=>snapshot(x),sixth),sixthBefore);assert.deepEqual(await reservationView(a),afterReservationEnd);
+  // Request history is independent of current-head navigation. Real IDB,
+  // two tabs and reload must return the same immutable request and originals.
+  const requestHistory=page=>page.evaluate(({name,projectId,requestId})=>CloudBaseStore.create({dbName:name,enableDevelopment:true}).readRequestHistory(projectId,requestId),{name:sendBaseDb,projectId:sendProof.binding.projectId,requestId:sendProof.binding.requestId});
+  const histories=await Promise.all([requestHistory(a),requestHistory(b)]);
+  assert.deepEqual(histories[0],histories[1]);
+  assert.deepEqual(histories[0],{state:'verified-cloud-request-history',cacheState:'revalidation-required',projectId:sendProof.binding.projectId,requestId:sendProof.binding.requestId,reservation:closed.reservation.reservation,adoption:closed.adoption.adoption,closure:persistedBaseClosure.closure,termination:afterReservationEnd.termination.termination});
+  await a.reload();await a.waitForFunction(()=>window.ready);assert.deepEqual(await requestHistory(a),histories[0]);
+  const pointers=await a.evaluate(async({name,id})=>{
+   const db=await new Promise((resolve,reject)=>{const r=indexedDB.open(name);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+   try{return await new Promise((resolve,reject)=>{const tx=db.transaction(['selectionHeads','draftHeads'],'readwrite'),h=tx.objectStore('selectionHeads').get(id),d=tx.objectStore('draftHeads').get(id);let saved;
+    d.onsuccess=()=>{saved={head:h.result,draft:d.result};tx.objectStore('selectionHeads').delete(id);tx.objectStore('draftHeads').delete(id);};tx.oncomplete=()=>resolve(saved);tx.onabort=()=>reject(tx.error);});}finally{db.close();}
+  },{name:sendBaseDb,id:sendProof.binding.projectId});
+  assert.deepEqual(await requestHistory(b),histories[0],'historical evidence does not depend on active pointers');
+  await a.evaluate(async({name,pointers})=>{
+   const db=await new Promise((resolve,reject)=>{const r=indexedDB.open(name);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+   try{await new Promise((resolve,reject)=>{const tx=db.transaction(['selectionHeads','draftHeads'],'readwrite');tx.objectStore('selectionHeads').put(pointers.head);tx.objectStore('draftHeads').put(pointers.draft);tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});}finally{db.close();}
+  },{name:sendBaseDb,pointers});
+  await replaceResultOriginal(syntheticOriginal.toUpperCase());
+  await assert.rejects(requestHistory(a),/CLOUD_ORIGINAL_MISMATCH/);
+  await replaceResultOriginal(syntheticOriginal);assert.deepEqual(await requestHistory(b),histories[0]);
+  assert.deepEqual(await reservationView(a),afterReservationEnd);
   // Real v6 occupied history upgrades to v7 and races termination in two tabs.
   await a.evaluate(async row=>{const r=indexedDB.open('cloud-update-dev-terminal-race',6);const db=await new Promise((resolve,reject)=>{r.onupgradeneeded=()=>r.result.createObjectStore('requests',{keyPath:'id'});r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});await new Promise((resolve,reject)=>{const tx=db.transaction('requests','readwrite');tx.objectStore('requests').add(row);tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});db.close();},intentRow);
   const endRace=page=>page.evaluate(input=>CloudUpdateJournal.create({dbName:'cloud-update-dev-terminal-race',enableDevelopment:true}).terminateClaim(input),terminationInput);
