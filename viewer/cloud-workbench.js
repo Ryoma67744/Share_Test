@@ -48,7 +48,12 @@
     // The original is deterministic synthetic content. Keep it after failures.
     const t=await common.transaction(['blobs'],'readonly'),found=await new Promise((resolve,reject)=>{const r=t.objectStore('blobs').get(blobId);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
     active();if(!found)await storage.putBlob({id:blobId,filename:'synthetic.png',blob});
-    active();project=await storage.putProject({id:localId,displayName:'SYNTHETIC '+projectId,sections:[{id:'s',images:{HE:{blobId}},meta:{pixelSizeUm:25}}],rois:[],memo:{freeNote:'Synthetic staging workspace'}},{createOnly:true});
+    const msiId=localId+'-msi',rows=['x,y,A,B'];for(let y=0;y<16;y++)for(let x=0;x<32;x++)rows.push([x,y,x+y+1,(x%8)+1].join(','));
+    const msi=new Blob([rows.join('\n')+'\n'],{type:'text/csv'});
+    // Immutable add; an interrupted deterministic setup may already have it.
+    const mt=await common.transaction(['blobs'],'readonly'),prior=await new Promise((resolve,reject)=>{const r=mt.objectStore('blobs').get(msiId);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});if(!prior)await storage.putBlob({id:msiId,filename:'synthetic-msi.csv',blob:msi});
+    const entry={blobId:msiId,filename:'synthetic-msi.csv',mime:'text/csv',kind:'txt',sourceFileId:'synthetic-msi',sourceReference:'synthetic-msi-source',sourceRevision:'1',x:'x',y:'y',sep:',',bakeMode:'full'};
+    active();project=await storage.putProject({id:localId,displayName:'SYNTHETIC '+projectId,sections:[{id:'s',ordinal:1,images:{HE:{blobId}},msiSeries:{MSI_A:{...entry,v:'A',compoundMeta:{base:'Synthetic A'}},MSI_B:{...entry,v:'B',compoundMeta:{base:'Synthetic B'}}},meta:{pixelSizeUm:25,visibleLayers:['MSI_A'],displayTransform:{version:2,baseOrientation:'native-raster'},world_coords:{msi_um_per_px:{x:25,y:25}}}}],rois:[],memo:{freeNote:'Synthetic staging workspace'}},{createOnly:true});
    }
    active();let remote;try{remote=await client.getProject(masterPassword,projectId,{signal});}catch(e){if(e.code!=='P0002')throw e;}
    active();if(!remote)await client.createProject(masterPassword,projectId,project.displayName,{signal});
@@ -84,6 +89,7 @@
    current=w;displayed={draft,reservation,completed};el('editor').hidden=false;el('name').value=draft?.draft.document.project.displayName||last?.payload.displayName||'';el('memo').value=draft?.draft.document.project.memo?.freeNote||last?.payload.document.project.memo?.freeNote||'';
    el('science').textContent=JSON.stringify(draft?.project||last?.payload.document.project||{},null,2);
    el('summary').textContent=reservation?'保存要求を保持しています。編集は停止中です。':draft?'下書き（基準revision '+draft.draft.baseSelection.observedRevision+'）。クラウド保存前の内容です。':'保存履歴が確定しています。次の編集では最新版を再検証します。';
+   const viewer=el('managed-viewer');if(viewer){viewer.hidden=!draft||!!reservation;viewer.href='/viewer/cloud-editor.html?workspace='+encodeURIComponent(w.projectId);}
   }
   async function operation(action){
    if(busy||!el('password').value.trim())return;busy=true;const generation=++epoch;controller=new AbortController();const signal=controller.signal,masterPassword=el('password').value;controls();el('status').textContent='原本・履歴・保存状態を確認しています。';
@@ -119,6 +125,10 @@
   root.addEventListener('pagehide',disconnect);root.addEventListener('offline',()=>controller?.abort());controls();
   return {dispose(){disconnect();for(const s of storeCache.values())s.connection.close();storeCache.clear();}};
  }
- root.CloudWorkbench=Object.freeze({clientFor,mount});
+ async function connectExisting({config,projectId}){
+  const client=clientFor(config),workspace=(await catalog().list()).find(w=>w.projectId===projectId);
+  if(!workspace)throw fail('WORKBENCH_SELECTION');return {workspace,client,...stores(workspace)};
+ }
+ root.CloudWorkbench=Object.freeze({clientFor,mount,connectExisting});
  if(root.document?.getElementById('workspaces'))try{mount({document:root.document,client:clientFor(root.CLOUD_WORKBENCH_CONFIG)});}catch(_){root.document.getElementById('status').textContent='専用の検証環境でのみ利用できます。';}
 })(globalThis);

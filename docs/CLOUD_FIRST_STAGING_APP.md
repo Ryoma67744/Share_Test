@@ -3,8 +3,9 @@
 The ordinary manager, MRM page and viewer can now be served against the reviewed
 staging project `vpxctpsepiiztljgacgo`. This completes the missing application
 schema in that environment and supplies a staging-only launcher. It does **not**
-connect ordinary MSI edits to the managed cloud draft/save protocol, admit a
-second PC to write, or deploy the application to production.
+admit a second PC to write or deploy the application to production. Stage 6K-B
+adds a separate managed ordinary-viewer route described in
+[CLOUD_FIRST_MANAGED_VIEWER.md](CLOUD_FIRST_MANAGED_VIEWER.md).
 
 ## Reconstructing the missing baseline
 
@@ -47,8 +48,8 @@ branch automation failure status is historical; no branch merge/reset was used.
 
 Use a private JSON configuration outside the repository containing `baseUrl`
 and the staging public `anonKey`. Live tests also require `masterPassword`.
-Never supply a service-role key. The launcher serves only the reviewed web
-build resource inventory, verifies vendor checksums, and replaces the served
+Never supply a service-role key. The launcher serves the reviewed web build inventory plus explicit staging-only
+workbench/managed-viewer resources, verifies vendor checksums, and replaces the served
 runtime config in memory. It does not modify the production config file.
 
 ```sh
@@ -128,8 +129,9 @@ Many RPCs intentionally use master-password or share-token checks. Do not
 describe the advisor as clean or change these ACLs indiscriminately: full
 production security/performance review remains required.
 
-Ordinary MSI edits still use the existing local/legacy-publish path. A managed
-storage adapter, independent-PC write enrollment, representative data-size
+The default ordinary route still uses the existing local/legacy-publish path.
+The separate Stage 6K-B managed route connects tested name/memo edits to cloud
+drafts. Full scientific editing coverage, independent-PC write enrollment, representative data-size
 performance tests and reviewed production deployment remain. Neither the
 staging launcher nor a successful historical cloud workflow grants fresh
 editing/sending authority. No production schema/app change, research migration,

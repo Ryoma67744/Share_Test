@@ -2,7 +2,7 @@
 
 The isolated workbench now exposes initial save, managed draft editing, explicit cloud save, receipt-only recovery and next-cycle creation as clickable operations. It uses the real initial-authority/Base/journal/workflow modules and the staging gateway. The first editable fields are project name and memo; all other scientific fields and original bindings are retained and verified by the existing draft protocol.
 
-This is a synthetic-data validation surface, **not completion of the ordinary MSI viewer integration or independent-PC editing**. It deliberately creates a fresh generated one-pixel HE project instead of importing research files. The normal application, Local only, public links, production configuration and initial frozen baselines are not changed.
+This is a synthetic-data validation surface, **not completion of the ordinary MSI viewer integration or independent-PC editing**. It creates fresh generated HE and 32×16 two-channel CSV MSI originals instead of importing research files (the MSI fixture was added in Stage 6K-B). The normal application, Local only, public links, production configuration and initial frozen baselines are not changed.
 
 ## Run and operate
 
@@ -51,3 +51,14 @@ CI runs synthetic transport only on both OS jobs, with actual IndexedDB/runtime 
 ## Remaining release work
 
 The normal MSI viewer's project opening, local autosave, derived caches and legacy automatic publication need a reviewed cloud-working-copy adapter. Merely importing a detached candidate or removing the initial fence is not valid. Independent-PC write admission needs its own explicit enrollment evidence instead of a fabricated initial migration receipt. Full application baseline replay is also pending: current staging has only cloud/master-gate tables, and its original branch replay remains `MIGRATIONS_FAILED` despite healthy cloud API operation. Production gateway rollout and transfer/memory/performance qualification remain separate release gates. This workbench does not resolve those remaining items.
+
+## Stage 6K-B update
+
+The staging application launcher now hosts this workbench at port 8796 alongside
+a managed ordinary-viewer route. Its optional link opens only an existing active
+draft with no save reservation. Standalone port 8795 remains a separate origin.
+The normal application schema baseline was completed in Stage 6J; the historical
+branch replay failure above does not describe current missing schema. The
+managed adapter and ordinary name/memo save integration are implemented; broader
+scientific UI coverage, original ingestion, independent-PC enrollment, performance
+and production release remain. See [managed viewer](CLOUD_FIRST_MANAGED_VIEWER.md).

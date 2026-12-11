@@ -19,7 +19,7 @@ function createWorkbench(config){
  });
  return {server,async listen(port=8795){if(!Number.isInteger(port)||port<0||port>65535)throw Error('Invalid port');await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});return 'http://127.0.0.1:'+server.address().port;}};
 }
-module.exports={createWorkbench};
+module.exports={createWorkbench,names};
 if(require.main===module)try{
  if(process.env.CLOUD_STAGING_CONFIRM!=='vpxctpsepiiztljgacgo')throw Error('Staging confirmation required');
  const config=JSON.parse(fs.readFileSync(process.env.CLOUD_STAGING_CONFIG,'utf8'));

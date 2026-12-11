@@ -288,3 +288,9 @@ Base v9ではbeginNextDraftが実完了履歴・fresh remote snapshot・旧selec
 ## Stage 2Z-6K-A：通常プロジェクト形式から管理draftへの保存adapter
 
 CloudManagedEditorは既存draft/selection/予約不存在と内部fresh Base検証を必須にし、通常viewer形式のdetached projectを固定原本manifest/label bindingでserializeしてBase.updateDraft exact CASへ接続する。元local storageRevisionとdraft世代を混同しない。原本変更・未知field・旧公開情報は削って許可せず拒否。応答消失等は同じcommand/document/期待rowのretryだけを許可し、後続headへ進んだ履歴をcurrentへ戻さない。原本readは実Baseを再検証、原本write/delete/旧publish/送信APIなし。Base9/journal8を維持。通常UIのautosave/ボタンへの接続は次工程であり本段階では未接続。詳細は[CLOUD_FIRST_MANAGED_EDITOR.md](CLOUD_FIRST_MANAGED_EDITOR.md)。
+
+## Stage 2Z-6K-B：通常MSIビューアーの管理下書き接続
+
+独立staging launcherだけに通常viewerから生成するcloud-editor経路を追加。内部fresh照合後に既存draftを開き、通常の名称/メモ編集とautosaveをCloudManagedEditorのexact CASへ接続する。失敗commandを固定して先にretryし、後続入力はその成功後に別commandへ進む。原本readは実Base検証、全ProjectStorage APIを拒否からallowlistへ置換し、旧DB/原本書換え/公開へのfallbackをしない。明示クラウド保存は同一originの既存workbench workflowへ戻って実行する。新規合成fixtureは32×16 MSI二成分とHEで、既存原本を変更しない。
+
+実Chromiumと独立SupabaseでMSI表示→通常編集→下書き保存→再読込→クラウド保存→次cycleを検証。通常Local only/MRMと既存workbenchの回帰も確認する。Base9/journal8・初回fence/baseline・全履歴原本保持。通常buildには追加せず、本番/他PC書込み参加/原本追加・差替え/全科学的UI操作と大容量性能は未完了。未commit入力はメモリ保持で、クラッシュ耐久性を主張しない。詳細は[CLOUD_FIRST_MANAGED_VIEWER.md](CLOUD_FIRST_MANAGED_VIEWER.md)。

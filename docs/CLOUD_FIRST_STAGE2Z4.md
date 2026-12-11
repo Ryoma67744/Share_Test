@@ -752,3 +752,9 @@ CloudUpdateWorkflow.runReservedUpdateは既存予約の厳密proofをawait前固
 6Jは通常manager/MRM/viewer用の不足schemaを独立stagingへ保持検証付きで追加し、合成データを実画面で操作した。[検証環境手順](CLOUD_FIRST_STAGING_APP.md)を参照。
 
 6K-AはCloudManagedEditorを追加。内部fresh Base照合＋既存draft/selection完全一致＋予約不存在でsessionを開き、表示projectと一緒に取得したexpectedDraft全rowを必須としてBase.updateDraftへ接続する。同一session内でも古い表示rowを新しい期待値へ読み替えない。固定manifestと元blob bindingを保持し、原本変更/旧公開field/未知fieldを拒否。応答消失やquota後は同一command/document/期待rowで復旧、履歴や原本は削除しない。実Baseによる原本readのみ公開し、send/publish/deleteはない。通常画面の保存ボタン/autosaveにはまだ接続しておらず、原本追加を含む編集UIや別PC参加の権限を付与しない。Base9/journal8、初回fence/baseline、Local only/公開リンクは不変。[adapter契約と回帰試験](CLOUD_FIRST_MANAGED_EDITOR.md)を参照。
+
+## Stage 2Z-6K-B：通常MSIビューアーの管理下書き接続
+
+独立staging launcherだけに通常viewerから生成するcloud-editor経路を追加。内部fresh照合後に既存draftを開き、通常の名称/メモ編集とautosaveをCloudManagedEditorのexact CASへ接続する。失敗commandを固定して先にretryし、後続入力はその成功後に別commandへ進む。原本readは実Base検証、全ProjectStorage APIを拒否からallowlistへ置換し、旧DB/原本書換え/公開へのfallbackをしない。明示クラウド保存は同一originの既存workbench workflowへ戻って実行する。新規合成fixtureは32×16 MSI二成分とHEで、既存原本を変更しない。
+
+実Chromiumと独立SupabaseでMSI表示→通常編集→下書き保存→再読込→クラウド保存→次cycleを検証。通常Local only/MRMと既存workbenchの回帰も確認する。Base9/journal8・初回fence/baseline・全履歴原本保持。通常buildには追加せず、本番/他PC書込み参加/原本追加・差替え/全科学的UI操作と大容量性能は未完了。未commit入力はメモリ保持で、クラッシュ耐久性を主張しない。詳細は[CLOUD_FIRST_MANAGED_VIEWER.md](CLOUD_FIRST_MANAGED_VIEWER.md)。
