@@ -149,6 +149,8 @@ jobs:
         run: node tests/cloud_latest_candidate_browser_regression.cjs
       - name: Isolated cloud preview controls and verified read-only content
         run: node tests/cloud_preview_browser_regression.cjs
+      - name: Synthetic cloud editing and interrupted save controls
+        run: node tests/cloud_workbench_browser_regression.cjs
       - name: Update request history and active claim isolation
         run: node tests/cloud_update_journal_browser_regression.cjs
       - name: Immutable cloud base snapshots and offline verification

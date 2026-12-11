@@ -276,3 +276,7 @@ Base v9ではbeginNextDraftが実完了履歴・fresh remote snapshot・旧selec
 ## Stage 2Z-6H：UI向けの同一要求ワークフロー
 
 予約作成済みのorigin要求を対象に、明示初回送信と中断復旧をCloudUpdateWorkflowへ集約する。既定recover/試行済みでは再送せず、受領不存在は保持して停止する。fresh照合/serverCAS/各DB exact CASは既存Binding APIを必ず通る。完了出力は歴史であり新規編集/送信権限ではない。通常ViewerのopenProject/queueSave/autoPublishへdetached候補を流す方式は採用しない。既存閲覧UIは閲覧専用のまま。次は管理されたorigin作業コピーと保存/復旧ボタンの接続。他PC書込み参加は別途認証・採用設計が必要。[CLOUD_FIRST_WORKFLOW.md](CLOUD_FIRST_WORKFLOW.md)参照。
+
+## Stage 2Z-6I：初回から次編集までの操作接続
+
+合成データ限定のworkbenchで初回authority作成→draft編集→保存/復旧→次cycleを接続する。表示済みdraft全rowをCAS期待値に使い、他タブの新しいrowを無条件で取得して上書きしない。catalogが保存する初回/request/次cycle IDは再試行の手がかりであり、実Base/journal/authority確認を置換しない。初回journal存在時は再送しない。通常viewerの旧local自動保存/公開とは接続せず、別PC参加の初回履歴を偽造しない。詳細は[CLOUD_FIRST_WORKBENCH.md](CLOUD_FIRST_WORKBENCH.md)。

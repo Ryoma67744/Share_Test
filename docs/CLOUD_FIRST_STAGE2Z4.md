@@ -740,3 +740,7 @@ Stage6Dローカル結果：全非browser/hosted AI MCP 129/129、対象Base/jou
 ## Stage 2Z-6H：保存/復旧の統合操作
 
 CloudUpdateWorkflow.runReservedUpdateは既存予約の厳密proofをawait前固定し、現行journal状態に応じて既存Bindingのfresh送信・受領復旧・検証採用・解決・終了を実行する。既定recoverは未試行要求を送信せず、明示sendだけが初回送信を一度実行する。試行があればsend指定でも同一request受領照会へ進み、不在なら要求/claim/予約を保持して停止する。postcommit失敗・取消をrollback扱いせず、同一proofから再開する。終了済みはrequest別歴史復旧でありfresh/edit権限ではない。DB/SQL/通常UI/閲覧画面を変更しない。詳細・停止状態表は[CLOUD_FIRST_WORKFLOW.md](CLOUD_FIRST_WORKFLOW.md)。
+
+## Stage 2Z-6I：操作可能な合成データ編集画面
+
+独立検証環境のworkbenchへ、合成project初回保存、名称/メモのdraft CAS、明示クラウド保存、応答消失後の同一要求復旧、次世代draft開始をボタンで接続した。catalogはID/再試行メタデータだけで権限ではない。再起動/二タブstale/入力保持と原本履歴を実runtimeで検証する。通常MSI UI・別PC書込み参加・本番へ有効化しない。手順・境界・残作業は[CLOUD_FIRST_WORKBENCH.md](CLOUD_FIRST_WORKBENCH.md)。
