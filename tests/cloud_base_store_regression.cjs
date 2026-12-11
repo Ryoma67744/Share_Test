@@ -698,4 +698,5 @@ async function main(){
  }
  console.log('Cloud base store: PASS (atomic immutable snapshots, concurrent duplicate rejection, scientific/original revalidation, offline restart, quota rollback, separate revisions, cancellation, limits, corruption, credentials, draft generation CAS, immutable edit recovery and frozen save reservation recovery)');
 }
-main().catch(e=>{console.error(e);process.exitCode=1;});
+module.exports={fixture,memoryBase};
+if(require.main===module)main().catch(e=>{console.error(e);process.exitCode=1;});

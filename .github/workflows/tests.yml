@@ -164,6 +164,9 @@ jobs:
         run: node tests/cloud_update_journal_browser_regression.cjs
       - name: Immutable cloud base snapshots and offline verification
         run: node tests/cloud_base_store_browser_regression.cjs
+
+      - name: Managed viewer-format draft edits and immutable originals
+        run: node tests/cloud_managed_editor_browser_regression.cjs
       - name: Archive import ownership and crash recovery
         run: node tests/archive_browser_regression.cjs
       - name: Publish snapshots and local receipts in the real viewer

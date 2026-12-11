@@ -746,3 +746,9 @@ CloudUpdateWorkflow.runReservedUpdateは既存予約の厳密proofをawait前固
 ## Stage 2Z-6I：操作可能な合成データ編集画面
 
 独立検証環境のworkbenchへ、合成project初回保存、名称/メモのdraft CAS、明示クラウド保存、応答消失後の同一要求復旧、次世代draft開始をボタンで接続した。catalogはID/再試行メタデータだけで権限ではない。再起動/二タブstale/入力保持と原本履歴を実runtimeで検証する。通常MSI UI・別PC書込み参加・本番へ有効化しない。手順・境界・残作業は[CLOUD_FIRST_WORKBENCH.md](CLOUD_FIRST_WORKBENCH.md)。
+
+## Stage 2Z-6J / 6K-A：検証環境と通常形式の保存adapter
+
+6Jは通常manager/MRM/viewer用の不足schemaを独立stagingへ保持検証付きで追加し、合成データを実画面で操作した。[検証環境手順](CLOUD_FIRST_STAGING_APP.md)を参照。
+
+6K-AはCloudManagedEditorを追加。内部fresh Base照合＋既存draft/selection完全一致＋予約不存在でsessionを開き、表示projectと一緒に取得したexpectedDraft全rowを必須としてBase.updateDraftへ接続する。同一session内でも古い表示rowを新しい期待値へ読み替えない。固定manifestと元blob bindingを保持し、原本変更/旧公開field/未知fieldを拒否。応答消失やquota後は同一command/document/期待rowで復旧、履歴や原本は削除しない。実Baseによる原本readのみ公開し、send/publish/deleteはない。通常画面の保存ボタン/autosaveにはまだ接続しておらず、原本追加を含む編集UIや別PC参加の権限を付与しない。Base9/journal8、初回fence/baseline、Local only/公開リンクは不変。[adapter契約と回帰試験](CLOUD_FIRST_MANAGED_EDITOR.md)を参照。

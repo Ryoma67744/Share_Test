@@ -376,4 +376,5 @@ async function main(){
   console.log('Cloud base store browser: PASS (atomic two-tab capture, local reload verification, immutable separate snapshots, lost response, original SHA and science preservation, corruption refusal, historical selection CAS and replay, additive version upgrade and blocked refusal, draft ownership and generation CAS, scientific draft retention and exact retries, durable reservation race and response-loss recovery, reservation-edit CAS and quota rollback, isolated DB and no network writes)');
  }finally{if(browser)await browser.close();await new Promise(r=>server.close(r));}
 }
-main().catch(error=>{console.error(error);process.exitCode=1;});
+module.exports={harness,sources};
+if(require.main===module)main().catch(error=>{console.error(error);process.exitCode=1;});

@@ -284,3 +284,7 @@ Base v9ではbeginNextDraftが実完了履歴・fresh remote snapshot・旧selec
 ## Stage 2Z-6J：通常アプリの独立検証環境
 
 同一staging branchへ不足していた通常アプリのbaselineを単一transactionで追加した。16ファイルのSHA固定、cloud-only schema前提、既存credential/cloud/receipt/session/原本metadata/guardの前後不変検査により、resetやcloud SQL再実行を行わない。全27public tableのRLSとservice-only gateway制限を保持。通常manager/MRM/viewerをstagingだけへ接続するloopback launcherを追加し、実画面で認証・合成MRM保存/再読込・Local only作成/再読込を確認。既存cloud workbenchの初回＋2回更新/応答消失復旧も実Supabaseで再検証した。通常MSI cloud編集adapter・他PC書込み参加・大容量・本番は未完了。詳細と再現手順は[CLOUD_FIRST_STAGING_APP.md](CLOUD_FIRST_STAGING_APP.md)。
+
+## Stage 2Z-6K-A：通常プロジェクト形式から管理draftへの保存adapter
+
+CloudManagedEditorは既存draft/selection/予約不存在と内部fresh Base検証を必須にし、通常viewer形式のdetached projectを固定原本manifest/label bindingでserializeしてBase.updateDraft exact CASへ接続する。元local storageRevisionとdraft世代を混同しない。原本変更・未知field・旧公開情報は削って許可せず拒否。応答消失等は同じcommand/document/期待rowのretryだけを許可し、後続headへ進んだ履歴をcurrentへ戻さない。原本readは実Baseを再検証、原本write/delete/旧publish/送信APIなし。Base9/journal8を維持。通常UIのautosave/ボタンへの接続は次工程であり本段階では未接続。詳細は[CLOUD_FIRST_MANAGED_EDITOR.md](CLOUD_FIRST_MANAGED_EDITOR.md)。
