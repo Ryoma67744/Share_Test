@@ -43,8 +43,8 @@ function refsOf(p){
  for(const item of p.meta?.roiMedia?.items||[])refs.push({label:'roiMedia/'+item.id,blobId:item.blobId});return refs;
 }
 function memoryBase(){
- const rows=new Map(),heads=new Map(),history=new Map(),draftHeads=new Map(),draftHistory=new Map(),saveReservations=new Map(),reservationTerminations=new Map(),resultClosures=new Map(),resultAdoptions=new Map(),operations=[],stores={snapshots:rows,selectionHeads:heads,selectionHistory:history,draftHeads,draftHistory,saveReservations,reservationTerminations,resultClosures,resultAdoptions};let tail=Promise.resolve();
- const control={rows,heads,history,draftHeads,draftHistory,saveReservations,reservationTerminations,resultClosures,resultAdoptions,operations,failNextCommit:false,beforeTransaction:null,afterCommit:null};
+ const rows=new Map(),heads=new Map(),history=new Map(),draftHeads=new Map(),draftHistory=new Map(),saveReservations=new Map(),reservationTerminations=new Map(),resultClosures=new Map(),resultAdoptions=new Map(),requestHeads=new Map(),operations=[],stores={snapshots:rows,selectionHeads:heads,selectionHistory:history,draftHeads,draftHistory,saveReservations,reservationTerminations,resultClosures,resultAdoptions,requestHeads};let tail=Promise.resolve();
+ const control={rows,heads,history,draftHeads,draftHistory,saveReservations,reservationTerminations,resultClosures,resultAdoptions,requestHeads,operations,failNextCommit:false,beforeTransaction:null,afterCommit:null};
  const db={close(){},transaction(name,mode){
   const names=Array.isArray(name)?name:[name];for(const n of names)assert.ok(stores[n]);
   let release,done=false,count=0,drafts;
@@ -63,9 +63,9 @@ function memoryBase(){
       else if(op==='byProject')req.result=structuredClone([...draft.values()].filter(r=>r.projectId===value));
       else if(op==='byProjectOne')req.result=structuredClone([...draft.values()].find(r=>r.projectId===value));
       else {
-       assert.equal(mode,'readwrite');const key=['selectionHeads','draftHeads'].includes(store)?value.projectId:value.id;
+       assert.equal(mode,'readwrite');const key=['selectionHeads','draftHeads','requestHeads'].includes(store)?value.projectId:value.id;
        if(op==='add'&&draft.has(key))throw Error('ConstraintError');
-       if(store==='saveReservations'&&[...draft.values()].some(r=>r.id!==value.id&&(r.projectId===value.projectId||r.draftId===value.draftId)))throw Error('ConstraintError');
+       if(store==='saveReservations'&&[...draft.values()].some(r=>r.id!==value.id&&r.draftId===value.draftId))throw Error('ConstraintError');
        draft.set(key,structuredClone(value));
       }
       req.onsuccess?.();
@@ -82,7 +82,7 @@ function memoryBase(){
    return {get:id=>issue('get',id),getAll:()=>issue('getAll'),put:r=>issue('put',r),add:r=>issue('add',r),index:n=>{assert.equal(n,'byProject');return {getAll:id=>issue('byProject',id),get:id=>issue('byProjectOne',id)};}};
   }};return tx;
  }};
- control.indexedDB={open(name,version){assert.match(name,/^cloud-base-dev-/);assert.equal(version,7);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
+ control.indexedDB={open(name,version){assert.match(name,/^cloud-base-dev-/);assert.equal(version,8);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
  return control;
 }
 const snapshotId='44444444-4444-4444-8444-444444444444',secondId='55555555-5555-4555-8555-555555555555';
@@ -421,6 +421,23 @@ async function main(){
  const row=structuredClone(m.saveReservations.get(r.id));reserved.reservation.payload.document.project.memo.freeNote='caller changed return';
  assert.deepEqual((await b.readSaveReservation(projectId)).reservation,row,'returned evidence is detached');
  assert.deepEqual(m.rows.get(snapshotId),snapshot);assert.deepEqual([...m.draftHistory],draftHistory);
+ // The project reference and reservation commit together and remain separate
+ // from immutable history. A missing/altered pointer is never auto-repaired.
+ const savedHead={projectId,requestId:row.id,selectionGeneration:row.draft.baseSelection.generation};
+ assert.deepEqual(m.requestHeads.get(projectId),savedHead);
+ for(const changedHead of [null,{...savedHead,requestId:ids[15]},{...savedHead,selectionGeneration:savedHead.selectionGeneration+1},{...savedHead,projectId:ids[15]},{...savedHead,extra:true}]){
+  if(changedHead)m.requestHeads.set(projectId,changedHead);else m.requestHeads.delete(projectId);
+  await assert.rejects(b.readSaveReservation(projectId),/CLOUD_REQUEST_HEAD_CORRUPT/);
+  await assert.rejects(b.reserveDraftSave({...args,client:offline}),/CLOUD_REQUEST_HEAD_CORRUPT/);
+  assert.deepEqual((await b.readRequestHistory(projectId,row.id)).reservation,row,'history is readable without trusting a current reference');
+  assert.deepEqual(m.requestHeads.get(projectId),changedHead||undefined,'reads do not repair a missing reference');
+ }
+ m.requestHeads.set(projectId,savedHead);
+ const duplicate={...structuredClone(row),id:ids[15],draftId:ids[15]};m.saveReservations.set(duplicate.id,duplicate);
+ await assert.rejects(b.readActiveSaveReservation(projectId),/CLOUD_REQUEST_CATALOG_CORRUPT/);
+ m.saveReservations.delete(duplicate.id);
+ m.saveReservations.delete(row.id);await assert.rejects(b.readDraft(projectId),/CLOUD_REQUEST_HEAD_CORRUPT/);m.saveReservations.set(row.id,structuredClone(row));
+ assert.deepEqual((await b.readSaveReservation(projectId)).reservation,row);
  // Persisted corruption or original substitution must fail read verification.
  for(const mutate of [v=>{v.payload.document.project.memo.freeNote='corrupt payload';},v=>{v.payload.expectedRevision++;},v=>{v.draftSha256='0'.repeat(64);},v=>{v.payloadSha256='0'.repeat(64);},v=>{v.draftId=ids[15];},v=>{v.unreviewed=true;}]){
   const bad=structuredClone(row);mutate(bad);m.saveReservations.set(row.id,bad);
@@ -441,7 +458,7 @@ async function main(){
   if(boundary==='quota')y.m.failNextCommit=true;
   if(boundary==='cancel'){const a=new AbortController();a.abort();input={...input,signal:a.signal};}
   await assert.rejects(y.b.reserveDraftSave(input),/CLOUD_DRAFT_STALE|CLOUD_BASE_REMOTE_CHANGED|CLOUD_ORIGINAL_MISMATCH|unexpected reservation network|quota|CLOUD_BASE_CANCELLED/);
-  assert.equal(y.m.saveReservations.size,0);assert.deepEqual([...y.m.rows],savedRows);assert.deepEqual([...y.m.draftHistory],savedDrafts);
+  assert.equal(y.m.saveReservations.size,0);assert.equal(y.m.requestHeads.size,0);assert.deepEqual([...y.m.rows],savedRows);assert.deepEqual([...y.m.draftHistory],savedDrafts);
  }
  // Caller mutation during asynchronous verification cannot change the frozen save.
  const y=await setup(),expected=structuredClone(y.args.expectedDraft),pending=y.b.reserveDraftSave({...y.args,expectedDraft:expected});
@@ -453,7 +470,7 @@ async function main(){
   const outcomes=await Promise.allSettled([z.b.reserveDraftSave(z.args),other]);
   if(mode==='same-request'){assert.equal(outcomes.filter(o=>o.status==='fulfilled').length,2);assert.deepEqual(outcomes[0].value,outcomes[1].value);}
   else {assert.equal(outcomes.filter(o=>o.status==='fulfilled').length,1);assert.match(outcomes.find(o=>o.status==='rejected').reason.code,/CLOUD_DRAFT_(RESERVED|STALE)/);}
-  if(z.m.saveReservations.size){assert.equal(z.m.saveReservations.size,1);assert.equal(z.m.draftHeads.get(projectId).generation,2);assert.deepEqual([...z.m.saveReservations.values()][0].draft,z.second.draft);}
+  if(z.m.saveReservations.size){assert.equal(z.m.saveReservations.size,1);assert.equal(z.m.requestHeads.size,1);assert.equal(z.m.requestHeads.get(projectId).requestId,[...z.m.saveReservations.values()][0].id);assert.equal(z.m.draftHeads.get(projectId).generation,2);assert.deepEqual([...z.m.saveReservations.values()][0].draft,z.second.draft);}
   else {assert.equal(mode,'edit');assert.equal(z.m.draftHeads.get(projectId).generation,3);}
  }
  // Force an edit after reservation's initial read but before its final CAS.
@@ -484,7 +501,7 @@ async function main(){
  // Lost response is recoverable with the identical request even while offline.
  const lost=await setup(),a=new AbortController();lost.m.afterCommit=()=>a.abort();
  await assert.rejects(lost.b.reserveDraftSave({...lost.args,signal:a.signal}),/CLOUD_BASE_CANCELLED/);lost.m.afterCommit=null;
- assert.equal(lost.m.saveReservations.size,1);const retained=structuredClone([...lost.m.saveReservations.values()][0]);
+ assert.equal(lost.m.saveReservations.size,1);assert.equal(lost.m.requestHeads.size,1);const retained=structuredClone([...lost.m.saveReservations.values()][0]);
  assert.deepEqual((await lost.b.reserveDraftSave({...lost.args,client:offline})).reservation,retained);assert.equal(lost.m.saveReservations.size,1);
  await assert.rejects(lost.b.reserveDraftSave({...lost.args,requestId:ids[9],client:offline}),/CLOUD_DRAFT_RESERVED/);
  // A direct same-size Blob change during CAS is detected after commit. Keep the
@@ -596,10 +613,10 @@ async function main(){
     assert.equal(z.f.c.reads,reads,'historical reading never contacts remote');
     // Historical reads are independent of current pointers, even if these are
     // unavailable. This is not permission to edit under corrupt current state.
-    const head=z.m.heads.get(projectId),draftHead=z.m.draftHeads.get(projectId);
-    z.m.heads.delete(projectId);z.m.draftHeads.delete(projectId);
+    const head=z.m.heads.get(projectId),draftHead=z.m.draftHeads.get(projectId),requestHead=z.m.requestHeads.get(projectId);
+    z.m.heads.delete(projectId);z.m.draftHeads.delete(projectId);z.m.requestHeads.delete(projectId);
     assert.deepEqual(await b.readRequestHistory(projectId,ids[4]),expectedHistory);
-    z.m.heads.set(projectId,head);z.m.draftHeads.set(projectId,draftHead);
+    z.m.heads.set(projectId,head);z.m.draftHeads.set(projectId,draftHead);z.m.requestHeads.set(projectId,requestHead);
     const result=await b.readRequestHistory(projectId,ids[4]);result.reservation.createdAt='changed caller';
     assert.deepEqual(await b.readRequestHistory(projectId,ids[4]),expectedHistory);
     for(const [store,key] of [[z.m.saveReservations,ids[4]],[z.m.resultAdoptions,ids[4]],[z.m.resultClosures,ids[4]],[z.m.draftHistory,z.reservation.draft.id],[z.m.history,z.selection.id],[z.m.history,ids[4]],[z.m.rows,snapshotId],[z.m.rows,ids[4]]]){

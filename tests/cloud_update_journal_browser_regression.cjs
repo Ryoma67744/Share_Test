@@ -470,7 +470,7 @@ async function main(){
   // A real v5 database with adopted work upgrades without losing its old originals/history.
   const upgradedAdoption=await a.evaluate(async({dbName,projectId})=>{
    const open=(name,version,upgrade)=>new Promise((resolve,reject)=>{const r=indexedDB.open(name,version);r.onupgradeneeded=()=>upgrade?.(r.result);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
-   const source=await open(dbName),names=[...source.objectStoreNames].filter(n=>!['resultClosures','reservationTerminations'].includes(n));
+   const source=await open(dbName),names=[...source.objectStoreNames].filter(n=>!['resultClosures','reservationTerminations','requestHeads'].includes(n));
    const stored=await new Promise((resolve,reject)=>{const t=source.transaction(names),requests=Object.fromEntries(names.map(n=>[n,t.objectStore(n).getAll()]));t.oncomplete=()=>resolve(Object.fromEntries(names.map(n=>[n,requests[n].result])));t.onabort=()=>reject(t.error);});source.close();
    const targetName=dbName+'-v5-adopted',old=await open(targetName,5,db=>{
     for(const name of names){const store=db.createObjectStore(name,{keyPath:['selectionHeads','draftHeads'].includes(name)?'projectId':'id'});
@@ -537,7 +537,7 @@ async function main(){
   // Actual v6 closure/adoption/reservation rows upgrade additively before two-tab completion.
   const v6Base=await a.evaluate(async name=>{
    const open=(name,version,upgrade)=>new Promise((resolve,reject)=>{const r=indexedDB.open(name,version);r.onupgradeneeded=()=>upgrade?.(r.result);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
-   const source=await open(name),names=[...source.objectStoreNames].filter(n=>n!=='reservationTerminations');
+   const source=await open(name),names=[...source.objectStoreNames].filter(n=>!['reservationTerminations','requestHeads'].includes(n));
    const saved=await new Promise((resolve,reject)=>{const tx=source.transaction(names),requests=Object.fromEntries(names.map(n=>[n,tx.objectStore(n).getAll()]));tx.oncomplete=()=>resolve(Object.fromEntries(names.map(n=>[n,requests[n].result])));tx.onabort=()=>reject(tx.error);});source.close();
    const target=name+'-v6-closed',db=await open(target,6,db=>{for(const name of names){const store=db.createObjectStore(name,{keyPath:['selectionHeads','draftHeads'].includes(name)?'projectId':'id'});if(['selectionHistory','draftHistory','saveReservations','resultAdoptions','resultClosures'].includes(name))store.createIndex('byProject','projectId',{unique:['saveReservations','resultAdoptions','resultClosures'].includes(name)});if(['selectionHistory','draftHistory'].includes(name))store.createIndex('byProjectGeneration',['projectId','generation'],{unique:true});if(name==='draftHistory')store.createIndex('byDraftGeneration',['draftId','generation'],{unique:true});if(['draftHeads','saveReservations'].includes(name))store.createIndex('byDraft','draftId',{unique:true});}});
    await new Promise((resolve,reject)=>{const tx=db.transaction(names,'readwrite');for(const name of names)for(const row of saved[name])tx.objectStore(name).add(row);tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});db.close();return target;
@@ -565,6 +565,51 @@ async function main(){
   assert.deepEqual(histories[0],histories[1]);
   assert.deepEqual(histories[0],{state:'verified-cloud-request-history',cacheState:'revalidation-required',projectId:sendProof.binding.projectId,requestId:sendProof.binding.requestId,reservation:closed.reservation.reservation,adoption:closed.adoption.adoption,closure:persistedBaseClosure.closure,termination:afterReservationEnd.termination.termination});
   await a.reload();await a.waitForFunction(()=>window.ready);assert.deepEqual(await requestHistory(a),histories[0]);
+  // Real v7 terminal history migrates atomically to request-addressed indexes.
+  // Rejected/blocked upgrades must retain the old schema and every byte.
+  for(const mode of ['normal','blocked','corrupt','orphan','duplicate','quota']){
+   const migration=await a.evaluate(async({sourceName,projectId,requestId,mode})=>{
+    const open=(name,version,upgrade)=>new Promise((resolve,reject)=>{const r=indexedDB.open(name,version);r.onupgradeneeded=()=>upgrade?.(r.result);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+    const source=await open(sourceName),names=[...source.objectStoreNames].filter(n=>n!=='requestHeads');
+    const read=db=>new Promise((resolve,reject)=>{const tx=db.transaction(names),requests=Object.fromEntries(names.map(n=>[n,tx.objectStore(n).getAll()]));tx.oncomplete=()=>resolve(Object.fromEntries(names.map(n=>[n,requests[n].result])));tx.onabort=()=>reject(tx.error);});
+    const saved=await read(source);source.close();
+    if(mode==='corrupt')saved.reservationTerminations[0].unexpected=true;
+    if(mode==='orphan')saved.saveReservations=[];
+    if(mode==='duplicate'){const row=structuredClone(saved.saveReservations[0]);row.id='fefefefe-fefe-4efe-8efe-fefefefefefe';row.draftId=row.id;saved.saveReservations.push(row);}
+    const target=sourceName+'-v7-catalog-'+mode;
+    let old=await open(target,7,db=>{for(const name of names){
+     const store=db.createObjectStore(name,{keyPath:['selectionHeads','draftHeads'].includes(name)?'projectId':'id'});
+     if(['selectionHistory','draftHistory','saveReservations','resultAdoptions','resultClosures','reservationTerminations'].includes(name))store.createIndex('byProject','projectId',{unique:['saveReservations','resultAdoptions','resultClosures','reservationTerminations'].includes(name)&&mode!=='duplicate'});
+     if(['selectionHistory','draftHistory'].includes(name))store.createIndex('byProjectGeneration',['projectId','generation'],{unique:true});
+     if(name==='draftHistory')store.createIndex('byDraftGeneration',['draftId','generation'],{unique:true});
+     if(['draftHeads','saveReservations'].includes(name))store.createIndex('byDraft','draftId',{unique:true});
+    }});
+    await new Promise((resolve,reject)=>{const tx=old.transaction(names,'readwrite');for(const name of names)for(const row of saved[name])tx.objectStore(name).add(row);tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});
+    if(mode!=='blocked'){old.close();old=null;}
+    const base=CloudBaseStore.create({dbName:target,enableDevelopment:true}),add=IDBObjectStore.prototype.add;
+    if(mode==='quota')IDBObjectStore.prototype.add=function(row,...rest){if(this.name==='requestHeads')throw new DOMException('synthetic migration quota','QuotaExceededError');return add.call(this,row,...rest);};
+    let error=null,history,active;
+    try{history=await base.readRequestHistory(projectId,requestId);}catch(e){error=typeof e.code==='string'?e.code:e.name;}finally{IDBObjectStore.prototype.add=add;old?.close();}
+    if(mode==='blocked')history=await base.readRequestHistory(projectId,requestId);
+    if(mode==='normal'||mode==='blocked')active=await base.readActiveSaveReservation(projectId);
+    const db=await open(target),version=db.version,hasHead=db.objectStoreNames.contains('requestHeads'),after=await read(db);
+    let head=null;
+    if(hasHead)head=await new Promise((resolve,reject)=>{const tx=db.transaction('requestHeads'),r=tx.objectStore('requestHeads').get(projectId);tx.oncomplete=()=>resolve(r.result);tx.onabort=()=>reject(tx.error);});
+    db.close();
+    const originalBytes=async rows=>Promise.all(rows.snapshots.flatMap(row=>row.originals.map(async o=>await o.blob.text())));
+    const sameRows=JSON.stringify(saved)===JSON.stringify(after),sameOriginals=JSON.stringify(await originalBytes(saved))===JSON.stringify(await originalBytes(after));
+    let oldVersionError=null;if(version===8)try{const stale=await open(target,7);stale.close();}catch(e){oldVersionError=e.name;}
+    return {error,history,active,version,hasHead,head,sameRows,sameOriginals,oldVersionError};
+   },{sourceName:sendBaseDb,projectId:sendProof.binding.projectId,requestId:sendProof.binding.requestId,mode});
+   assert.equal(migration.sameRows,true,mode);assert.equal(migration.sameOriginals,true,mode);
+   if(mode==='normal'||mode==='blocked'){
+    assert.equal(migration.version,8);assert.equal(migration.hasHead,true);assert.equal(migration.oldVersionError,'VersionError');assert.equal(migration.error,mode==='blocked'?'CLOUD_BASE_BLOCKED':null);assert.equal(migration.active,null);assert.deepEqual(migration.history,histories[0]);
+    assert.deepEqual(migration.head,{projectId:sendProof.binding.projectId,requestId:sendProof.binding.requestId,selectionGeneration:histories[0].reservation.draft.baseSelection.generation});
+   }else{
+    assert.equal(migration.version,7);assert.equal(migration.hasHead,false);assert.equal(migration.error,{corrupt:'CLOUD_RESERVATION_TERMINATION_CORRUPT',orphan:'CLOUD_ADOPTION_CORRUPT',duplicate:'CLOUD_REQUEST_CATALOG_CORRUPT',quota:'QuotaExceededError'}[mode]);
+   }
+  }
+
   const pointers=await a.evaluate(async({name,id})=>{
    const db=await new Promise((resolve,reject)=>{const r=indexedDB.open(name);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
    try{return await new Promise((resolve,reject)=>{const tx=db.transaction(['selectionHeads','draftHeads'],'readwrite'),h=tx.objectStore('selectionHeads').get(id),d=tx.objectStore('draftHeads').get(id);let saved;
