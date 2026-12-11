@@ -16,7 +16,10 @@ function headers() {
   };
 }
 
+const AI_RPCS = new Set(['ai_connector_projects_ro', 'ai_connector_project_ro',
+  'ai_connector_find_compound_ro', 'list_mrm_library_ro']);
 async function rpc(name, args) {
+  if (config.aiReadOnly && !AI_RPCS.has(name)) throw new Error('RPC is not permitted in AI read-only mode');
   const res = await fetch(config.supabaseUrl + '/rest/v1/rpc/' + name, {
     method: 'POST',
     headers: headers(),
@@ -32,6 +35,7 @@ async function rpc(name, args) {
 // Anon can read a catalog of all projects (id, slug, is_public, display_name,
 // updated_at) — but nothing else without a token.
 export async function listProjectCatalog() {
+  if (config.aiReadOnly) return rpc('ai_connector_projects_ro', { _read_pw: config.aiReadPw });
   const url = config.supabaseUrl +
     '/rest/v1/projects?select=id,slug,is_public,display_name,updated_at&order=updated_at.desc';
   const res = await fetch(url, { headers: headers() });
@@ -42,6 +46,7 @@ export async function listProjectCatalog() {
 // Obtain a READ token for a project. Public → no password. Private → password
 // from the local env (never sent to the AI). Returns { token, role } or null.
 export async function getReadToken(slug, isPublic) {
+  if (config.aiReadOnly) throw new Error('AI read-only mode must not mint project tokens');
   if (isPublic) {
     const rows = await rpc('unlock_public_project', { _slug: slug });
     const row = Array.isArray(rows) ? rows[0] : rows;
@@ -55,6 +60,10 @@ export async function getReadToken(slug, isPublic) {
   return null;
 }
 
+export async function getAiProjectDoc(slug) {
+  if (!config.aiReadOnly) throw new Error('AI-only project reader');
+  return rpc('ai_connector_project_ro', { _read_pw: config.aiReadPw, _slug: slug });
+}
 export async function getProjectDoc(token) {
   return rpc('get_project_doc', { p_token: token });
 }
@@ -98,6 +107,9 @@ export async function getExpTemplate() {
 // SECURITY DEFINER RPC. Returns [{ slug, display_name, is_public, compounds[] }].
 // Exposes ONLY those non-sensitive fields — never CE/CV, raw data, or images.
 export async function searchProjectsByCompound(query, includePrivate = true) {
+  if (config.aiReadOnly) return rpc('ai_connector_find_compound_ro', {
+    _read_pw: config.aiReadPw, _query: String(query == null ? '' : query),
+  });
   assertMrmReadPw();
   return rpc('search_projects_by_compound', {
     _read_pw: config.mrmReadPw,

@@ -91,13 +91,18 @@ const lift=name=>{
     return toolSource.slice(start,toolSource.indexOf('\n}',start)+2);
 };
 const match=(query,value)=>query==null||query===''||String(value).toLowerCase().includes(String(query).toLowerCase());
-const context=vm.createContext({console,createMsiSourceGeometry,extractRoiValues,roiContainsSourcePoint,
+const config={aiReadOnly:false};
+const context=vm.createContext({console,config,createMsiSourceGeometry,extractRoiValues,roiContainsSourcePoint,
     stats,msiSourceReference,resolveRoiGeometryForSource,ROI_STATS_MAX_PAIRS:25,matchStr:match,
     normName:value=>String(value||'').toLowerCase().replace(/[^a-z0-9]+/g,''),newRowCache:()=>({}),
     listProjectCatalog:async()=>[{slug:'fixture',is_public:true}],getReadToken:async()=>({token:'fixture-token'}),
     getProjectDoc:async()=>({meta:{},sections:[{id:serverSection.id,display_name:'Section',
         meta:clone(serverSection.meta),storage_paths:{msiSeries:clone(section.msiSeries)}}]}),
     listRois:async()=>[{name:'Tissue',color_key:'Red',poly_msi:{version:'msi-roi-polygon-v1',vertices:polygon,geometry:roi}}],
+    getAiProjectDoc:async()=>({is_public:true,publish_revision:42,meta:{},sections:[{
+      id:serverSection.id,display_name:'Section',meta:clone(serverSection.meta),
+      storage_paths:{msiSeries:clone(section.msiSeries)},ai_rois:[{name:'Tissue',color_key:'Red',
+        poly_msi:{version:'msi-roi-polygon-v1',vertices:polygon,geometry:roi}}]}]}),
     loadRowsForDef:async def=>def.sourceFileId==='pos'?aRows:bRows});
 vm.runInContext(['msiMaxIntensity','compoundInfo','findCatalogEntry','decodeConnectorRoiPolygon','loadProject',
     'narrowCompoundCandidates','getRoiStats','getMatrix'].map(lift).join('\n'),context);
@@ -107,4 +112,19 @@ assert.deepEqual(clone(toolStats.results.map(row=>[row.compound_key,row.stats.me
 const matrix=await context.getMatrix('fixture',{compound:'MSI_B',roi:'Tissue'});
 assert.equal(matrix.total_rows,3);
 assert.equal(matrix.csv,'x,y,value\n1,0,1000\n0,0,100\n0,0,300\n');
-console.log('MSI shared-coordinate Connector regression: PASS');
+// The same real tools must give identical values without minting a viewer token.
+config.aiReadOnly=true;
+context.getReadToken=async()=>{throw Error('must not mint a token');};
+context.getProjectDoc=async()=>{throw Error('must not call legacy RPC');};
+context.listRois=async()=>{throw Error('must not call legacy RPC');};
+const aiStats=await context.getRoiStats('fixture');
+assert.deepEqual(clone(aiStats.results),clone(toolStats.results));
+const aiMatrix=await context.getMatrix('fixture',{compound:'MSI_B',roi:'Tissue',to_file:true});
+assert.equal(aiMatrix.csv,matrix.csv);
+assert.equal(aiMatrix.revision,42);
+assert.equal(aiMatrix.file_path,undefined);
+context.getAiProjectDoc=async()=>({is_public:true,sections:[{id:'bad'}]});
+await assert.rejects(context.getRoiStats('fixture'),/ROI snapshot missing/);
+context.getAiProjectDoc=async()=>({is_public:false,sections:[]});
+await assert.rejects(context.getRoiStats('fixture'),/project not available/);
+console.log('MSI shared-coordinate Connector regression: PASS (legacy and AI read-only)');

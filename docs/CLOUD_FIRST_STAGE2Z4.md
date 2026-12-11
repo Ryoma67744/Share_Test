@@ -641,3 +641,5 @@ HEAD 85e240d4のCI48708107121 attempt1はPostgreSQL成功、Ubuntu/Windowsは128
 supabase/migrations/20261204_ai_connector_readonly.sqlのai_connector_projects_ro関数で、開始/終了のdollar quoteが単一$になっていた。実main由来のSQL・試験を隔離領域へ取得し、PGliteのsyntax error at or near "$"（42601、position 1607）を再現。修正は該当2か所を$$へ戻すだけで、認証、公開範囲、SQL本体、assert、timeoutは変更しない。このPRの開発ブランチへ同ファイルの修正版を保持し、mainへの直接変更やSQLの本番適用は行わない。修正後に元のDB回帰（認証・scope・失効・再適用時の既存row不変）が合格した。同一CI不具合の修正コミットは今回が1回目（以前の5E browser fixture不具合とは別）。
 
 修正後検証：合成commit 581102b8の全478 blobとローカル隔離checkoutを照合し、差分が上記SQL2か所のみであることを確認。CIと同じmain統合状態の全非browser/hosted AI MCP試験129/129合格。Stage 6A自体の実Chromium journal試験・Web buildも合格済み。修正コミットの全CIは別途確認する。
+
+修正SQLがbranch/main双方で新規追加扱いとなりGitHubがadd/add競合を検出したため、main 3358b440をこの開発ブランチへ取り込む。内容は上記検証済み合成treeにSQL2か所の修正と本記録だけを加えたものとする。mainへのpush/PR mergeは行わず、先行コミットの履歴を保つ2-parent merge commitをexpected HEADで追加する。以後ローカルとCIの全非browser inventoryは129件で一致する。

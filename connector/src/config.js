@@ -28,6 +28,9 @@ export const config = {
   supabaseUrl: (process.env.SUPABASE_URL || '').replace(/\/+$/, ''),
   anonKey: process.env.SUPABASE_ANON_KEY || '',
   ownerAdminPassword: process.env.OWNER_ADMIN_PASSWORD || '',
+  // Only the separate hosted AI process enables this; legacy transports stay unchanged.
+  aiReadOnly: process.env.AI_CONNECTOR_READ_ONLY === 'true',
+  aiReadPw: process.env.AI_CONNECTOR_READ_PW || '',
   // Read-ONLY password for the MRM library (SEPARATE from the master password;
   // the connector must never hold the write-capable master pw). Gates the
   // list_mrm_library_ro / get_exp_template_ro RPCs. Empty → /mrm and /exp are
@@ -47,7 +50,7 @@ export const config = {
 // else the shared owner/admin password. Returns '' ("public only") when
 // PUBLIC_ONLY is on, or when nothing is configured for the slug.
 export function projectPassword(slug) {
-  if (config.publicOnly) return '';
+  if (config.publicOnly || config.aiReadOnly) return '';
   return process.env['PROJECT_PW__' + slug] || config.ownerAdminPassword || '';
 }
 
