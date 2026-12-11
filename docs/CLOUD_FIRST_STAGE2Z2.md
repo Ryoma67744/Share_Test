@@ -113,3 +113,34 @@ The integrated Binding path freshly verifies adoption before first resolution an
 Journal schema v6 preserves v1-v5 requests and adds an optional strict closureIntent only to resolved reserved requests. recordClosureIntent clones the expected resolved row before awaits, verifies original pending/proposal/adoption correspondence, hashes the whole resolved history, runs an optional post-hash guard, and adds the intent using exact CAS. Exact retries preserve the original marker/time. Read verifies its schema, request/cloud/origin-local/adoption identity and both digest domains. Resolution/proposal reconstruction excludes this later field; no original request, receipt, snapshot association or resolution is replaced.
 
 Both active claims stay occupied, reservations and all original bytes/history remain, and legacy/reserved conflicting claims are still refused. The low-level API cannot establish another DB's actual state or remote freshness. Binding.recordResolvedClosure supplies internal fresh validation for first recording and actual local evidence checks around commit; recorded-intent recovery is historical and network-free. Postcommit failure retains the intent. Base-side closure correspondence, claim/reservation termination and another editing cycle remain future work. Detailed schema/interruption matrix: CLOUD_FIRST_STAGE2Z4.md.
+
+## Stage 2Z-5H-G：証跡付きclaim終了CASと履歴の分離
+
+更新journalをDB v7へ進める。`requests` storeを保持した追加upgradeで、v1–v6の既存rowは書き換えない。固定version 6以下の旧clientは再接続を拒否し、blocked upgradeはfail closedとする。Base DBはv6のままである。
+
+`terminateClaim({expectedRow, closure, signal, beforeCommit})`は元intent付きresolved全rowと厳密Base終了rowをawait前に固定する。元要求/provenance、受領、結果snapshot、採用resolution、closure intentの検証後、Stage 5H-Fと同じ終了対応を再構成する。保存する証跡は次の厳密形式である。
+
+```js
+claimTermination: {
+  termination: { // cloud-update-claim-termination-v1でhash
+    protocol: 1, kind: 'cloud-update-claim-termination-development', requestId,
+    originalClaims: { activeProjectId, activeLocalId },
+    baseClosure, // 厳密10field全row
+    expectedJournalSha256, // cloud-update-occupied-history-v1の元resolved全row
+    cacheState: 'revalidation-required'
+  },
+  terminationSha256,
+  terminatedAt, // 初回CASの時刻。retryで更新しない
+  recordSha256 // 上の3fieldをcloud-update-claim-termination-record-v1でhash
+}
+```
+
+全hash計算後に`beforeCommit`を呼び、単一readwrite transactionで元row全体のexact CASを行う。元rowへ`claimTermination`を追加し、トップレベル`activeProjectId`/`activeLocalId`だけを除去して同じkeyへputする。stateはresolvedのまま、元request ID、provenance、createdAt、試行、receipt、結果対応、resolution、intentはそのまま保持する。rowを削除したり新しい要求へ再利用したりしない。
+
+read時には厳密schema、終了対応、元occupied rowのdigest、terminationおよび時刻を含むrecord digestを検証する。元active fieldは`originalClaims`から復元し、既存pending/resolved/intent/proposalの全domainを元の形で再検証する。外側active fieldと終了証跡の併存、欠落、不正field、別対応、有効時刻への改変も拒否する。同じ元row・Base closureへのexact retryは保存済み証跡と初回時刻を返す。別対応、stale、取消、quota abortでは元rowを置換しない。commit後取消・検証失敗・応答消失では終了履歴を保持し、activeを復活させない。
+
+catalogはrequest IDの一意性を全履歴で確認し、active占有の一意性は未終了rowだけで確認する。`claimReserved`の同一request/同一proofは終了済みでも履歴の読取だけを許す。`resolveResultAdoption`/`recordClosureIntent`の旧元rowによるexact retryも、履歴投影を使って終了済みrowをそのまま返す。試行/receipt/結果snapshotの新規追記はresolvedとして拒否する。
+
+**この段階では終了履歴と同じcloudまたはorigin-localの別requestを`CLOUD_UPDATE_NEXT_CYCLE_REQUIRED`で拒否する。** active fieldを除いたことだけで別のclaimを許可しない。次サイクルの検証済みselection/draft世代とBase予約終了を結ぶ条件が未実装なため、historical identityの制約を別に維持する。終了Base rowや準備digest単独は新規claim権限ではない。
+
+低レベルCASが保証するのはjournal内部の整合性であり、実Base/authority/remoteの証明ではない。通常利用は[Stage 2Z4](CLOUD_FIRST_STAGE2Z4.md)の内部fresh照合を伴う`Binding.terminateReservedClaim`に限定する。既存project DB、初回journal、原本Blob、fence、baseline、通常Local only/公開リンクは変更しない。

@@ -90,7 +90,7 @@ window.journalUpgradeFixture=async({rows,provenance,blocked,oldVersion})=>{
  if(blocked){try{await upgraded.read(rows[0].id);blockedError='unexpected';}catch(e){blockedError=e.code||e.message;}finally{old.close();}}
  const retained=await Promise.all(rows.map(row=>upgraded.read(row.id)));
  const reserved=await upgraded.claimReserved({provenance});
- const db=await open(name,6),version=db.version,stores=[...db.objectStoreNames];db.close();
+ const db=await open(name,7),version=db.version,stores=[...db.objectStoreNames];db.close();
  let oldError;try{const stale=await open(name,oldVersion);stale.close();oldError='unexpected';}catch(e){oldError=e.name;}
  return {blockedError,changes,version,stores,oldError,retained,reserved};
 };
@@ -219,11 +219,11 @@ async function main(){
   assert.equal(recovered.activeLocalId,fourth.localId);assert.equal(recovered.state,'pending');
   assert.deepEqual(await a.evaluate(x=>snapshot(x),fourth),fourthBefore);
 
-  for(const oldVersion of [1,2,3,4,5])for(const blocked of [false,true]){
+  for(const oldVersion of [1,2,3,4,5,6])for(const blocked of [false,true]){
    const previousRows=structuredClone(oldVersion>=2?[retained[0],afterLoss,reservedRetained[0]]:[retained[0],afterLoss]);
    if(oldVersion===3)previousRows[2].sendAttempt={protocol:1,attemptId:'12121212-1212-4212-8212-121212121212',requestId:proof.binding.requestId,bindingSha256:proof.bindingSha256,startedAt:receipt.updated_at};
    const upgraded=await a.evaluate(value=>journalUpgradeFixture(value),{rows:previousRows,provenance:proof,blocked,oldVersion});
-   assert.equal(upgraded.version,6);assert.deepEqual(upgraded.stores,['requests']);
+   assert.equal(upgraded.version,7);assert.deepEqual(upgraded.stores,['requests']);
    assert.equal(upgraded.changes,1);assert.equal(upgraded.oldError,'VersionError');
    assert.equal(upgraded.blockedError,blocked?'CLOUD_UPDATE_BLOCKED':null);
    assert.deepEqual(upgraded.retained,previousRows,'v1/v2/v3 upgrade retains legacy/reserved rows and receipts');
@@ -342,12 +342,13 @@ async function main(){
    const client={recoverReceipt:async()=>receipt,getProject:async()=>({protocol:1,id:payload.projectId,revision,display_name:payload.displayName,document:structuredClone(payload.document),asset_paths:structuredClone(payload.assetPaths),updated_at:receipt.updated_at}),
     readSession:async(pw,id,rev)=>({protocol:1,bucket:'cloud-originals-v1',project_id:id,revision:rev,token:'a'.repeat(64),expires_at:new Date(Date.now()+60000).toISOString()}),
     download:async()=>{if(mode==='offline')throw Error('offline');return new Blob([(mode==='corrupt'||mode==='closure-corrupt'||mode==='intent-corrupt'||mode==='base-closure-corrupt'||mode==='record-base-closure-corrupt'||mode==='verify-base-closure-corrupt')?original.toUpperCase():original]);},saveProject:()=>{saves++;throw Error('unexpected resend');}};
-   for(const key of ['recoverReceipt','getProject','readSession','download']){const original=client[key];client[key]=async(...args)=>{network++;if(mode==='resolve-history'||mode==='intent-history')throw Error('recovery network forbidden');return original(...args);};}
+   for(const key of ['recoverReceipt','getProject','readSession','download']){const original=client[key];client[key]=async(...args)=>{network++;if(mode==='resolve-history'||mode==='intent-history'||mode==='terminate-history')throw Error('recovery network forbidden');return original(...args);};}
    const record=updates.recordResultSnapshot,put=IDBObjectStore.prototype.put,add=IDBObjectStore.prototype.add;
    if(mode==='record-base-closure-quota')IDBObjectStore.prototype.add=function(value,...rest){if(this.name==='resultClosures')throw new DOMException('synthetic quota','QuotaExceededError');return add.call(this,value,...rest);};
    if(mode==='record-base-closure-lost'){const record=baseStore.recordResultClosure;baseStore.recordResultClosure=async input=>{await record(input);throw Error('base closure response lost');};}
    if(mode==='adopt-quota')IDBObjectStore.prototype.add=function(value,...rest){if(this.name==='resultAdoptions')throw new DOMException('synthetic quota','QuotaExceededError');return add.call(this,value,...rest);};
    if(mode==='adopt-lost'){const adopt=baseStore.adoptReservedResult;baseStore.adoptReservedResult=async input=>{await adopt(input);throw Error('adoption response lost');};}
+   if(mode==='terminate-quota')IDBObjectStore.prototype.put=function(value,...rest){if(this.name==='requests'&&value.claimTermination)throw new DOMException('synthetic quota','QuotaExceededError');return put.call(this,value,...rest);};
    if(mode==='intent-quota')IDBObjectStore.prototype.put=function(value,...rest){if(this.name==='requests'&&value.closureIntent)throw new DOMException('synthetic quota','QuotaExceededError');return put.call(this,value,...rest);};
    if(mode==='resolve-quota')IDBObjectStore.prototype.put=function(value,...rest){if(this.name==='requests'&&value.state==='resolved')throw new DOMException('synthetic quota','QuotaExceededError');return put.call(this,value,...rest);};
    if(mode==='quota')IDBObjectStore.prototype.put=function(value,...rest){if(this.name==='requests'&&value.resultSnapshot)throw new DOMException('synthetic quota','QuotaExceededError');return put.call(this,value,...rest);};
@@ -359,8 +360,9 @@ async function main(){
     return row;
    }};
    if(mode==='resolve-lost')wrapped.resolveResultAdoption=async input=>{await updates.resolveResultAdoption(input);throw Error('resolution response lost');};
+   if(mode==='terminate-lost')wrapped.terminateClaim=async input=>{await updates.terminateClaim(input);throw Error('termination response lost');};
    if(mode==='intent-lost')wrapped.recordClosureIntent=async input=>{await updates.recordClosureIntent(input);throw Error('intent response lost');};
-   try{return {result:await CloudUpdateBinding[mode.startsWith('terminate-prepare')?'prepareClaimTermination':mode.startsWith('verify-base-closure')?'verifyBaseClosure':mode.startsWith('record-base-closure')?'recordBaseClosure':mode.startsWith('base-closure')?'prepareBaseClosure':mode.startsWith('intent')?'recordResolvedClosure':mode.startsWith('closure')?'verifyResolvedResultForClosure':mode.startsWith('resolve')?'resolveReservedResult':mode.startsWith('verify-adoption')?'verifyResultAdoption':mode.startsWith('adopt')?'adoptReservedResult':mode==='prepare'?'prepareResultAdoption':'captureReservedResult']({enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal:wrapped,client,masterPassword:'synthetic-result',signal:controller.signal}),saves,...((mode.startsWith('resolve')||mode.startsWith('intent'))?{network}:{})};}
+   try{return {result:await CloudUpdateBinding[mode.startsWith('terminate-prepare')?'prepareClaimTermination':mode.startsWith('terminate')?'terminateReservedClaim':mode.startsWith('verify-base-closure')?'verifyBaseClosure':mode.startsWith('record-base-closure')?'recordBaseClosure':mode.startsWith('base-closure')?'prepareBaseClosure':mode.startsWith('intent')?'recordResolvedClosure':mode.startsWith('closure')?'verifyResolvedResultForClosure':mode.startsWith('resolve')?'resolveReservedResult':mode.startsWith('verify-adoption')?'verifyResultAdoption':mode.startsWith('adopt')?'adoptReservedResult':mode==='prepare'?'prepareResultAdoption':'captureReservedResult']({enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal:wrapped,client,masterPassword:'synthetic-result',signal:controller.signal}),saves,...((mode.startsWith('resolve')||mode.startsWith('intent')||mode.startsWith('terminate'))?{network}:{})};}
    catch(e){return {error:typeof e.code==='string'?e.code:e.name,message:e.message,saves};}
    finally{IDBObjectStore.prototype.put=put;IDBObjectStore.prototype.add=add;}
   },{proof:sendProof,dbName:sendBaseDb,receipt:sentResult.result.row.receiptEvidence.receipt,original:syntheticOriginal,mode});
@@ -506,11 +508,39 @@ async function main(){
   await replaceResultOriginal(syntheticOriginal.toUpperCase());assert.equal((await captureResult(a,'record-base-closure')).error,'CLOUD_ORIGINAL_MISMATCH');await replaceResultOriginal(syntheticOriginal);assert.deepEqual(await readBaseClosure(a),persistedBaseClosure);
   assert.deepEqual(await a.evaluate(id=>updates.read(id),sendProof.binding.requestId),intentRow);assert.deepEqual(await adoptionState(a),closed);assert.deepEqual(await storedResult(),baseOnly);assert.deepEqual(await a.evaluate(x=>snapshot(x),sixth),sixthBefore);
 
+
+  // Termination is the first release of journal active fields, not new-cycle permission.
+  assert.equal((await captureResult(a,'terminate-later')).error,'CLOUD_BASE_REMOTE_CHANGED');
+  await replaceResultOriginal(syntheticOriginal.toUpperCase());assert.equal((await captureResult(a,'terminate')).error,'CLOUD_ORIGINAL_MISMATCH');await replaceResultOriginal(syntheticOriginal);
+  assert.equal((await captureResult(a,'terminate-quota')).error,'QuotaExceededError');assert.deepEqual(await a.evaluate(id=>updates.read(id),intentRow.id),intentRow);
+  assert.match((await captureResult(a,'terminate-lost')).message,/termination response lost/);
+  const terminalRow=await a.evaluate(id=>updates.read(id),intentRow.id);
+  assert.equal(Object.hasOwn(terminalRow,'activeProjectId'),false);assert.equal(Object.hasOwn(terminalRow,'activeLocalId'),false);
+  const occupied=structuredClone(terminalRow);Object.assign(occupied,occupied.claimTermination.termination.originalClaims);delete occupied.claimTermination;assert.deepEqual(occupied,intentRow);
+  const recoveredTerminations=await Promise.all([a,b].map(page=>captureResult(page,'terminate-history')));
+  for(const value of recoveredTerminations){assert.equal(value.error,undefined,JSON.stringify(value));assert.equal(value.result.state,'terminated-reserved-update-history');assert.equal(value.result.alreadyTerminated,true);assert.deepEqual(value.result.row,terminalRow);assert.equal(value.network,0);assert.equal(value.saves,0);}
+  assert.deepEqual(recoveredTerminations[0],recoveredTerminations[1]);
+  await a.reload();await a.waitForFunction(()=>window.ready);assert.deepEqual(await captureResult(a,'terminate-history'),recoveredTerminations[0]);
+  await replaceResultOriginal(syntheticOriginal.toUpperCase());assert.equal((await captureResult(a,'terminate-history')).error,'CLOUD_ORIGINAL_MISMATCH');await replaceResultOriginal(syntheticOriginal);
+  assert.deepEqual(await a.evaluate(p=>updates.claimReserved({provenance:p}),sendProof),terminalRow);
+  const nextClaim=await a.evaluate(async p=>{const next=structuredClone(p),id=crypto.randomUUID();next.binding.requestId=id;next.binding.reservation.id=id;next.binding.reservation.payload.requestId=id;next.binding.reservation.payload.document.originalManifest.requestId=id;
+   const canonical=v=>v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(canonical).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}';
+   const hash=async(v,d)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(d+'\n'+canonical(v)))),x=>x.toString(16).padStart(2,'0')).join('');
+   next.binding.reservation.payloadSha256=await hash(next.binding.reservation.payload,'cloud-save-reservation-payload-v1');next.bindingSha256=await hash(next.binding,'cloud-update-provenance-v1');
+   try{await updates.claimReserved({provenance:next});return 'unexpected';}catch(e){return e.code;}
+  },sendProof);assert.equal(nextClaim,'CLOUD_UPDATE_NEXT_CYCLE_REQUIRED');
+  assert.deepEqual(await readBaseClosure(a),persistedBaseClosure);assert.deepEqual(await adoptionState(a),closed);assert.deepEqual(await storedResult(),baseOnly);assert.deepEqual(await a.evaluate(x=>snapshot(x),sixth),sixthBefore);
+  // Real v6 occupied history upgrades to v7 and races termination in two tabs.
+  await a.evaluate(async row=>{const r=indexedDB.open('cloud-update-dev-terminal-race',6);const db=await new Promise((resolve,reject)=>{r.onupgradeneeded=()=>r.result.createObjectStore('requests',{keyPath:'id'});r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});await new Promise((resolve,reject)=>{const tx=db.transaction('requests','readwrite');tx.objectStore('requests').add(row);tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});db.close();},intentRow);
+  const endRace=page=>page.evaluate(input=>CloudUpdateJournal.create({dbName:'cloud-update-dev-terminal-race',enableDevelopment:true}).terminateClaim(input),terminationInput);
+  const endRaces=await Promise.all([endRace(a),endRace(b)]);assert.deepEqual(endRaces[0],endRaces[1]);assert.deepEqual(await endRace(a),endRaces[0]);
+  assert.equal(await a.evaluate(async()=>{const r=indexedDB.open('cloud-update-dev-terminal-race',6);return new Promise(resolve=>{r.onsuccess=()=>{r.result.close();resolve('unexpected');};r.onerror=()=>resolve(r.error.name);});}),'VersionError');
+
   // v5 resolved history survives upgrade; two tabs persist the same first intent.
   await a.evaluate(async row=>{const r=indexedDB.open('cloud-update-dev-intent-race',5);const db=await new Promise((resolve,reject)=>{r.onupgradeneeded=()=>r.result.createObjectStore('requests',{keyPath:'id'});r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});await new Promise((resolve,reject)=>{const tx=db.transaction('requests','readwrite');tx.objectStore('requests').add(row);tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});db.close();},resolvedRow);
   const intentRace=page=>page.evaluate(async row=>CloudUpdateJournal.create({dbName:'cloud-update-dev-intent-race',enableDevelopment:true}).recordClosureIntent({expectedRow:row}),resolvedRow);
   const intentRaces=await Promise.all([intentRace(a),intentRace(b)]);assert.deepEqual(intentRaces[0],intentRaces[1]);assert.deepEqual(await intentRace(a),intentRaces[0]);
-  // A separate v4 database with the exact result association upgrades to v6;
+  // A separate v4 database with the exact result association upgrades to v7;
   // two real tabs race first resolution and keep the same first timestamp.
   await a.evaluate(async row=>{const r=indexedDB.open('cloud-update-dev-resolution-race',4);const db=await new Promise((resolve,reject)=>{r.onupgradeneeded=()=>r.result.createObjectStore('requests',{keyPath:'id'});r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});await new Promise((resolve,reject)=>{const tx=db.transaction('requests','readwrite');tx.objectStore('requests').add(row);tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});db.close();},linkedRow);
   const resolveRace=page=>page.evaluate(async input=>{const j=CloudUpdateJournal.create({dbName:'cloud-update-dev-resolution-race',enableDevelopment:true});return j.resolveResultAdoption(input);},{expectedRow:linkedRow,adoption:closed.adoption.adoption});

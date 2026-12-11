@@ -93,7 +93,7 @@ function memoryUpdate(){
    return {get:id=>issue('get',id),getAll:()=>issue('getAll'),put:r=>issue('put',r),add:r=>issue('add',r)};
   }};return tx;
  }};
- control.indexedDB={open(name,version){assert.equal(version,6);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
+ control.indexedDB={open(name,version){assert.equal(version,7);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
  return control;
 }
 const Update=require('../viewer/cloud-update-journal.js');
@@ -183,7 +183,7 @@ async function main(){
  assert.equal(different.filter(r=>r.status==='fulfilled').length,1);assert.equal(different.find(r=>r.status==='rejected').reason.code,'CLOUD_UPDATE_STALE');
  const malformed=structuredClone(retained);malformed.receiptEvidence.receipt.token='synthetic';memory.rows.set(saved.id,malformed);
  await assert.rejects(journal.read(saved.id),/CLOUD_UPDATE_RECEIPT/);
- assert.deepEqual(Object.keys(q).sort(),['claim','claimReserved','prepareClaimTermination','read','recordClosureIntent','recordResultSnapshot','recordSendAttempt','resolveResultAdoption','retainReceipt'],'resolution retains claims and grants no release or network-send API; attempt recording grants no release or network-send API');
+ assert.deepEqual(Object.keys(q).sort(),['claim','claimReserved','prepareClaimTermination','read','recordClosureIntent','recordResultSnapshot','recordSendAttempt','resolveResultAdoption','retainReceipt','terminateClaim'],'only the evidence-bound termination API ends a claim; no network-send or next-cycle API');
  // Reserved draft provenance is retained in a separate row variant; the
  // initial local identity and frozen revision never become a draft generation.
  const proof=await reservedProof(history),proofCopy=structuredClone(proof),boundMemory=memoryUpdate();
@@ -728,6 +728,52 @@ async function main(){
  assert.deepEqual(await integrationIntent.j.read(linked.id),intentDone.row);await assert.rejects(integrationIntent.j.claimReserved({provenance:other}),/BUSY/);
  assert.deepEqual(await Binding.prepareClaimTermination(verifyClosureArgs),termination);
  await assert.rejects(Binding.prepareClaimTermination({...verifyClosureArgs,updateJournal:{...integrationIntent.j,prepareClaimTermination:async input=>{const result=await integrationIntent.j.prepareClaimTermination(input);current.baseline.storageRevision=6;return result;}}}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;
+
+
+ // Stage 5H-G: active fields end atomically; the occupied history remains exact.
+ function terminalFixture(subtle=webcrypto.subtle){const m=memoryUpdate();m.rows.set(linked.id,structuredClone(intentDone.row));const j=Update.create({indexedDB:m.indexedDB,dbName:'cloud-update-dev-terminal',enableDevelopment:true,subtle});return {m,j};}
+ const ended=terminalFixture(),endCaller=structuredClone(terminationArgs),endPromise=ended.j.terminateClaim(endCaller);
+ endCaller.expectedRow.createdAt='changed';endCaller.closure.recordedAt='changed';
+ const terminalRow=await endPromise;
+ function restoreOccupied(row){const original=structuredClone(row),claims=original.claimTermination.termination.originalClaims;delete original.claimTermination;return Object.assign(original,claims);}
+ assert.equal(Object.hasOwn(terminalRow,'activeProjectId'),false);assert.equal(Object.hasOwn(terminalRow,'activeLocalId'),false);
+ assert.deepEqual(restoreOccupied(terminalRow),intentDone.row);assert.deepEqual(terminalRow.claimTermination.termination,termination.termination);
+ assert.equal(terminalRow.claimTermination.terminationSha256,termination.terminationSha256);
+ const unsignedEnd=structuredClone(terminalRow.claimTermination);delete unsignedEnd.recordSha256;assert.equal(terminalRow.claimTermination.recordSha256,await hash(unsignedEnd,'cloud-update-claim-termination-record-v1'));
+ assert.deepEqual(await ended.j.terminateClaim(terminationArgs),terminalRow);assert.deepEqual(await ended.j.read(linked.id),terminalRow);
+ assert.deepEqual(await ended.j.claimReserved({provenance:proof}),terminalRow);
+ assert.deepEqual(await ended.j.resolveResultAdoption(resolutionArgs),terminalRow);
+ assert.deepEqual(await ended.j.recordClosureIntent({expectedRow:savedResolution}),terminalRow);
+ await assert.rejects(ended.j.claimReserved({provenance:other}),/NEXT_CYCLE_REQUIRED/);
+ await assert.rejects(ended.j.claim({input:next,initialHistory:history}),/NEXT_CYCLE_REQUIRED/);
+ await assert.rejects(ended.j.terminateClaim({...terminationArgs,expectedRow:terminalRow}),/CLOSURE_REQUIRED/);
+ for(const method of ['recordSendAttempt','retainReceipt','recordResultSnapshot'])await assert.rejects(ended.j[method]({expectedRow:terminalRow,attemptId:'12121212-1212-4212-8212-121212121212',receipt:savedResolution.receiptEvidence.receipt,snapshot:snapshot}),/RESOLVED/);
+ await assert.rejects(ended.j.terminateClaim({...terminationArgs,closure:different.closure}),/BASE_CLOSURE/);
+ const raceEnd=terminalFixture(),endRaces=await Promise.all([raceEnd.j.terminateClaim(terminationArgs),raceEnd.j.terminateClaim(terminationArgs)]);assert.deepEqual(endRaces[0],endRaces[1]);
+ const quotaEnd=terminalFixture();quotaEnd.m.failNextCommit=true;await assert.rejects(quotaEnd.j.terminateClaim(terminationArgs),/quota/);assert.deepEqual(await quotaEnd.j.read(linked.id),intentDone.row);
+ const staleEnd=terminalFixture();await assert.rejects(staleEnd.j.terminateClaim({...terminationArgs,beforeCommit:async()=>{staleEnd.m.rows.get(linked.id).createdAt='2026-01-01T00:00:00Z';}}),/STALE/);
+ const cancelEnd=terminalFixture(),cancelEndSignal=new AbortController();cancelEnd.m.afterCommit=()=>cancelEndSignal.abort();await assert.rejects(cancelEnd.j.terminateClaim({...terminationArgs,signal:cancelEndSignal.signal}),/CANCELLED/);assert.ok((await cancelEnd.j.read(linked.id)).claimTermination);
+ const hashEndSignal=new AbortController(),hashEnd=terminalFixture({digest:async(a,b)=>{if(new TextDecoder().decode(b).startsWith('cloud-update-claim-termination-v1'))hashEndSignal.abort();return webcrypto.subtle.digest(a,b);}});
+ await assert.rejects(hashEnd.j.terminateClaim({...terminationArgs,signal:hashEndSignal.signal}),/CANCELLED/);assert.deepEqual(hashEnd.m.rows.get(linked.id),intentDone.row);
+ for(const mutate of [r=>r.claimTermination.extra=true,r=>r.claimTermination.terminatedAt='invalid',r=>r.claimTermination.terminatedAt='2026-01-01T00:00:00Z',r=>r.claimTermination.recordSha256='f'.repeat(64),r=>r.activeProjectId=projectId,r=>r.claimTermination.termination.extra=true,r=>r.claimTermination.termination.originalClaims.activeLocalId='wrong',r=>r.claimTermination.termination.expectedJournalSha256='f'.repeat(64),r=>r.claimTermination.terminationSha256='f'.repeat(64),r=>r.claimTermination.termination.baseClosure.proposalSha256='f'.repeat(64),r=>r.claimTermination.termination.baseClosure.closureSha256='f'.repeat(64),r=>r.createdAt='2026-01-01T00:00:00Z']){
+  const bad=structuredClone(terminalRow);mutate(bad);ended.m.rows.set(linked.id,bad);await assert.rejects(ended.j.read(linked.id),/TERMINATION|CORRUPT|BASE_CLOSURE|RESOLUTION_DIGEST/);
+ }ended.m.rows.set(linked.id,structuredClone(terminalRow));
+ const liveEnd=terminalFixture(),liveProof=structuredClone(proof),livePromise=Binding.terminateReservedClaim({...verifyClosureArgs,updateJournal:liveEnd.j,expectedProvenance:liveProof});liveProof.binding.origin.localId='changed';
+ const liveDone=await livePromise;assert.equal(liveDone.state,'terminated-reserved-update-claim');assert.equal(liveDone.alreadyTerminated,false);assert.deepEqual(restoreOccupied(liveDone.row),intentDone.row);
+ const liveRecovered=await Binding.terminateReservedClaim({...verifyClosureArgs,updateJournal:liveEnd.j,client:noNetwork});assert.equal(liveRecovered.state,'terminated-reserved-update-history');assert.equal(liveRecovered.alreadyTerminated,true);assert.deepEqual(liveRecovered.row,liveDone.row);
+ await assert.rejects(Binding.verifyBaseClosure({...verifyClosureArgs,updateJournal:liveEnd.j}),/CLAIM_TERMINATED/);
+ await assert.rejects(Binding.terminateReservedClaim({...verifyClosureArgs,updateJournal:liveEnd.j,client:noNetwork,baseStore:{...verifyClosureArgs.baseStore,readResultClosure:async()=>null}}),/CLOSURE_CHANGED/);
+ await assert.rejects(Binding.terminateReservedClaim({...verifyClosureArgs,updateJournal:liveEnd.j,client:noNetwork,baseStore:{...verifyClosureArgs.baseStore,readResultAdoption:async()=>null}}),/ADOPTION_CHANGED/);
+ const absentEnd=terminalFixture();await assert.rejects(Binding.terminateReservedClaim({...verifyClosureArgs,updateJournal:absentEnd.j,client:{...resultClient,recoverReceipt:async()=>null}}),/RECEIPT_CHANGED/);assert.deepEqual(await absentEnd.j.read(linked.id),intentDone.row);
+ const hashGuardEnd=terminalFixture({digest:async(a,b)=>{if(new TextDecoder().decode(b).startsWith('cloud-update-claim-termination-v1'))current.baseline.storageRevision=6;return webcrypto.subtle.digest(a,b);}});
+ await assert.rejects(Binding.terminateReservedClaim({...verifyClosureArgs,updateJournal:hashGuardEnd.j}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;assert.deepEqual(hashGuardEnd.m.rows.get(linked.id),intentDone.row);
+ const changedBaseEnd=terminalFixture();let closureGone=false;await assert.rejects(Binding.terminateReservedClaim({...verifyClosureArgs,baseStore:{...verifyClosureArgs.baseStore,readResultClosure:async()=>closureGone?null:structuredClone(checkedMarker)},updateJournal:{...changedBaseEnd.j,terminateClaim:input=>changedBaseEnd.j.terminateClaim({...input,beforeCommit:async()=>{closureGone=true;await input.beforeCommit();}})}}),/CLOSURE_CHANGED/);assert.deepEqual(await changedBaseEnd.j.read(linked.id),intentDone.row);
+ assert.equal(liveDone.cacheState,'revalidation-required');assert.equal(liveRecovered.cacheState,'revalidation-required');
+ const lossEnd=terminalFixture();await assert.rejects(Binding.terminateReservedClaim({...verifyClosureArgs,updateJournal:{...lossEnd.j,terminateClaim:async input=>{await lossEnd.j.terminateClaim(input);throw Error('termination response lost');}}}),/response lost/);
+ assert.equal((await Binding.terminateReservedClaim({...verifyClosureArgs,updateJournal:lossEnd.j,client:noNetwork})).alreadyTerminated,true);
+ const postEnd=terminalFixture();await assert.rejects(Binding.terminateReservedClaim({...verifyClosureArgs,updateJournal:{...postEnd.j,terminateClaim:async input=>{const row=await postEnd.j.terminateClaim(input);current.baseline.storageRevision=6;return row;}}}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;assert.ok((await postEnd.j.read(linked.id)).claimTermination);
+ const postEndCancel=terminalFixture(),postEndController=new AbortController();await assert.rejects(Binding.terminateReservedClaim({...verifyClosureArgs,signal:postEndController.signal,updateJournal:{...postEndCancel.j,terminateClaim:async input=>{const row=await postEndCancel.j.terminateClaim(input);postEndController.abort();return row;}}}),/CANCELLED/);assert.ok((await postEndCancel.j.read(linked.id)).claimTermination);
+ assert.deepEqual(await integrationIntent.j.read(linked.id),intentDone.row);
 
 
  }

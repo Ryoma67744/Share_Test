@@ -1,5 +1,5 @@
-/* Isolated development prototype: an immutable request row also owns its
- * cloud/local active claims. Receipt retention does not resolve or release them. */
+/* Isolated development prototype: request history owns cloud/local active
+ * claims until evidence-bound termination. History and originals are retained. */
 (function(root,factory){
  const node=typeof module==='object'&&module.exports;
  const api=factory(node?require('./cloud-document.js'):root.CloudDocument,node?require('./cloud-pending-journal.js'):root.CloudPendingJournal,node?require('./cloud-save-preflight.js'):root.CloudSavePreflight,node?require('./cloud-update-provenance.js'):root.CloudUpdateProvenance,node?require('./cloud-base-store.js'):root.CloudBaseStore);
@@ -33,10 +33,24 @@
  }
  const isReserved=row=>row?.kind==='cloud-reserved-update-development';
  const remoteInput=row=>isReserved(row)?row.provenance.binding.reservation.payload:row.input;
+ const sha=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+ function occupiedHistory(row){
+  const original=structuredClone(row);
+  if(Object.hasOwn(original||{},'claimTermination')){
+   const e=original.claimTermination,t=e?.termination,c=t?.originalClaims;
+   if(!exact(e,['termination','terminationSha256','terminatedAt','recordSha256'])||!sha(e.recordSha256)||!sha(e.terminationSha256)||typeof e.terminatedAt!=='string'||!Number.isFinite(Date.parse(e.terminatedAt))||
+      !exact(t,['protocol','kind','requestId','originalClaims','baseClosure','expectedJournalSha256','cacheState'])||t.protocol!==1||t.kind!=='cloud-update-claim-termination-development'||t.requestId!==original.id||!sha(t.expectedJournalSha256)||t.cacheState!=='revalidation-required'||
+      !exact(c,['activeProjectId','activeLocalId'])||!uuid(c.activeProjectId)||typeof c.activeLocalId!=='string'||!c.activeLocalId.trim()||original.state!=='resolved'||!isReserved(original)||!original.closureIntent||Object.hasOwn(original,'activeProjectId')||Object.hasOwn(original,'activeLocalId'))throw fail('CLOUD_UPDATE_TERMINATION');
+   base.validateClosureRecord(t.baseClosure);
+   delete original.claimTermination;Object.assign(original,c);
+  }
+  return original;
+ }
  function pendingHistory(row){
-  const original=structuredClone(row);delete original.resolution;delete original.closureIntent;original.state='pending';return original;
+  const original=occupiedHistory(row);delete original.resolution;delete original.closureIntent;original.state='pending';return original;
  }
  function validRow(row){
+  if(Object.hasOwn(row||{},'claimTermination')){validRow(occupiedHistory(row));return row;}
   if(row?.state==='resolved'){
    if(!isReserved(row)||!Object.hasOwn(row,'resolution'))throw fail('CLOUD_UPDATE_CORRUPT');
    const original=pendingHistory(row);validRow(original);
@@ -79,7 +93,7 @@
   const adoption=base.validateAdoptionRecord(value.adoption),target=row.resultSnapshot.snapshot;
   if(!same(adoption.reservation,row.provenance.binding.reservation)||adoption.id!==row.id||adoption.projectId!==row.activeProjectId||adoption.selection.snapshotId!==target.snapshotId||adoption.selection.snapshotSha256!==target.snapshotSha256||adoption.selection.observedRevision!==target.observedRevision)throw fail('CLOUD_UPDATE_RESOLUTION');
  }
- function resolvedHistory(row){const value=structuredClone(row);delete value.closureIntent;return value;}
+ function resolvedHistory(row){const value=occupiedHistory(row);delete value.closureIntent;return value;}
  function closureValue(value,row){
   const keys=['protocol','kind','requestId','projectId','localId','adoptionSha256','resolvedSha256','recordedAt','cacheState','closureSha256'];
   if(row.state!=='resolved'||!isReserved(row)||!exact(value,keys)||value.protocol!==1||value.kind!=='cloud-update-closure-intent-development'||value.requestId!==row.id||value.projectId!==row.activeProjectId||value.localId!==row.activeLocalId||value.adoptionSha256!==row.resolution.adoption.adoptionSha256||value.cacheState!=='revalidation-required'||typeof value.recordedAt!=='string'||!Number.isFinite(Date.parse(value.recordedAt))||!['resolvedSha256','closureSha256'].every(k=>typeof value[k]==='string'&&/^[a-f0-9]{64}$/.test(value[k])))throw fail('CLOUD_UPDATE_CLOSURE');
@@ -92,7 +106,14 @@
  }
  function catalog(rows){
   const ids=new Set(),cloud=new Set(),local=new Set();
-  for(const row of rows){validRow(row);if(ids.has(row.id)||cloud.has(row.activeProjectId)||local.has(row.activeLocalId))throw fail('CLOUD_UPDATE_CORRUPT');ids.add(row.id);cloud.add(row.activeProjectId);local.add(row.activeLocalId);}
+  for(const row of rows){
+   validRow(row);if(ids.has(row.id))throw fail('CLOUD_UPDATE_CORRUPT');ids.add(row.id);
+   if(row.claimTermination)continue;
+   if(cloud.has(row.activeProjectId)||local.has(row.activeLocalId))throw fail('CLOUD_UPDATE_CORRUPT');cloud.add(row.activeProjectId);local.add(row.activeLocalId);
+  }
+ }
+ function nextCycleBlocked(rows,projectId,localId){
+  return rows.some(r=>r.claimTermination&&(r.claimTermination.termination.originalClaims.activeProjectId===projectId||r.claimTermination.termination.originalClaims.activeLocalId===localId));
  }
  function create({indexedDB=globalThis.indexedDB,dbName,enableDevelopment=false,subtle=globalThis.crypto?.subtle}={}){
   // Explicit namespace is required: never open the project's or initial
@@ -102,11 +123,18 @@
   const active=signal=>{if(signal?.aborted)throw fail('CLOUD_UPDATE_CANCELLED');};
   async function verify(row,signal){
    validRow(row);active(signal);
+   const occupied=occupiedHistory(row);
    if(isReserved(row))await provenanceApi.verifyPrepared(row.provenance,{subtle,signal});
    else if(await preflight.pendingDigest(row.input,{subtle,signal})!==row.payloadSha256||await preflight.pendingDigest(row.initialHistory.input,{subtle,signal})!==row.initialHistory.resolution.authority.payloadSha256)throw fail('CLOUD_UPDATE_DIGEST');
-   if(row.resultSnapshot)await verifySnapshot(row.resultSnapshot.snapshot,row,signal);
+   if(row.resultSnapshot)await verifySnapshot(row.resultSnapshot.snapshot,occupied,signal);
    if(row.state==='resolved')await verifyResolution(row.resolution,pendingHistory(row),signal);
-   if(row.closureIntent)await verifyClosure(row.closureIntent,row,signal);
+   if(row.closureIntent)await verifyClosure(row.closureIntent,occupied,signal);
+   if(row.claimTermination){
+    const expected=await terminationEvidence(occupied,row.claimTermination.termination.baseClosure,signal);
+    if(!same(expected.termination,row.claimTermination.termination)||expected.terminationSha256!==row.claimTermination.terminationSha256)throw fail('CLOUD_UPDATE_TERMINATION_DIGEST');
+    const unsigned=structuredClone(row.claimTermination);delete unsigned.recordSha256;
+    if(await digest(unsigned,'cloud-update-claim-termination-record-v1',signal)!==row.claimTermination.recordSha256)throw fail('CLOUD_UPDATE_TERMINATION_DIGEST');
+   }
    active(signal);return row;
   }
   async function verifySnapshot(snapshot,row,signal){
@@ -146,19 +174,23 @@
   async function prepareClaimTermination({expectedRow,closure,signal}={}){
    const expected=structuredClone(expectedRow),value=base.validateClosureRecord(closure);
    await verify(expected,signal);
-   if(expected.state!=='resolved'||!expected.closureIntent)throw fail('CLOUD_UPDATE_CLOSURE_REQUIRED');
+   const prepared=await terminationEvidence(expected,value,signal);
+   const current=await read(expected.id,{signal});active(signal);
+   if(!same(current,expected))throw fail('CLOUD_UPDATE_STALE');
+   return prepared;
+  }
+  async function terminationEvidence(expected,value,signal){
+   if(expected.state!=='resolved'||!expected.closureIntent||expected.claimTermination)throw fail('CLOUD_UPDATE_CLOSURE_REQUIRED');
    const b=expected.provenance.binding;
    const proposal={protocol:1,kind:'cloud-base-closure-proposal-development',requestId:b.requestId,projectId:b.projectId,origin:structuredClone(b.origin),expectedJournal:expected,expectedAdoption:expected.resolution.adoption};
    const unsigned=structuredClone(value);delete unsigned.closureSha256;
    if(value.id!==expected.id||value.projectId!==expected.activeProjectId||value.adoptionSha256!==expected.resolution.adoption.adoptionSha256||value.closureIntentSha256!==expected.closureIntent.closureSha256||await digest(proposal,'cloud-base-closure-proposal-v1',signal)!==value.proposalSha256||await digest(unsigned,'cloud-base-result-closure-v1',signal)!==value.closureSha256)throw fail('CLOUD_UPDATE_BASE_CLOSURE');
    const termination={protocol:1,kind:'cloud-update-claim-termination-development',requestId:expected.id,originalClaims:{activeProjectId:expected.activeProjectId,activeLocalId:expected.activeLocalId},baseClosure:value,expectedJournalSha256:await digest(expected,'cloud-update-occupied-history-v1',signal),cacheState:'revalidation-required'};
    const terminationSha256=await digest(termination,'cloud-update-claim-termination-v1',signal);
-   const current=await read(expected.id,{signal});active(signal);
-   if(!same(current,expected))throw fail('CLOUD_UPDATE_STALE');
    return {state:'prepared-update-claim-termination',cacheState:'revalidation-required',termination,terminationSha256};
   }
   function open(){return new Promise((resolve,reject)=>{
-   const r=indexedDB.open(dbName,6);let blocked=false;
+   const r=indexedDB.open(dbName,7);let blocked=false;
    r.onblocked=()=>{blocked=true;reject(fail('CLOUD_UPDATE_BLOCKED'));};
    r.onupgradeneeded=event=>{if(blocked){r.transaction.abort();return;}if(event.oldVersion<1)r.result.createObjectStore('requests',{keyPath:'id'});};
    r.onerror=()=>reject(r.error||fail('CLOUD_UPDATE_OPEN'));
@@ -178,6 +210,7 @@
    await verify(row,signal);
    return operation('readwrite',(rows,store)=>{
     if(rows.some(r=>r.id===row.id||r.activeProjectId===row.activeProjectId||r.activeLocalId===row.activeLocalId))throw fail('CLOUD_UPDATE_BUSY');
+    if(nextCycleBlocked(rows,row.activeProjectId,row.activeLocalId))throw fail('CLOUD_UPDATE_NEXT_CYCLE_REQUIRED');
     store.add(row);return row;
    },signal);
   }
@@ -197,6 +230,7 @@
      return current;
     }
     if(rows.some(r=>r.activeProjectId===row.activeProjectId||r.activeLocalId===row.activeLocalId))throw fail('CLOUD_UPDATE_BUSY');
+    if(nextCycleBlocked(rows,row.activeProjectId,row.activeLocalId))throw fail('CLOUD_UPDATE_NEXT_CYCLE_REQUIRED');
     store.add(row);return row;
    },signal);
    // Verify the returned durable evidence even on an exact historical retry.
@@ -310,7 +344,30 @@
    },signal);
    return verify(recorded,signal);
   }
-  return {claim,claimReserved,read,retainReceipt,recordSendAttempt,recordResultSnapshot,resolveResultAdoption,recordClosureIntent,prepareClaimTermination};
+  // The CAS proves only journal coherence. The integrated orchestrator supplies
+  // fresh Base/authority checks and a post-hash guard. No next cycle is granted.
+  async function terminateClaim({expectedRow,closure,signal,beforeCommit}={}){
+   const expected=structuredClone(expectedRow),value=base.validateClosureRecord(closure);
+   await verify(expected,signal);
+   const prepared=await terminationEvidence(expected,value,signal);
+   const claimTermination={termination:prepared.termination,terminationSha256:prepared.terminationSha256,terminatedAt:new Date().toISOString()};
+   claimTermination.recordSha256=await digest(claimTermination,'cloud-update-claim-termination-record-v1',signal);
+   if(beforeCommit!==undefined){if(typeof beforeCommit!=='function')throw fail('CLOUD_UPDATE_INPUT');await beforeCommit();active(signal);}
+   const recorded=await operation('readwrite',(rows,store)=>{
+    const current=rows.find(r=>r.id===expected.id);
+    if(!current||!same(occupiedHistory(current),expected))throw fail('CLOUD_UPDATE_STALE');
+    if(current.claimTermination){
+     if(!same(current.claimTermination.termination,prepared.termination)||current.claimTermination.terminationSha256!==prepared.terminationSha256)throw fail('CLOUD_UPDATE_STALE');
+     return current;
+    }
+    const next={...current,claimTermination};delete next.activeProjectId;delete next.activeLocalId;
+    validRow(next);store.put(next);return next;
+   },signal);
+   // Ambiguous postcommit failure preserves the terminal history and never
+   // reopens the old claim or deletes originals in another database.
+   return verify(recorded,signal);
+  }
+  return {claim,claimReserved,read,retainReceipt,recordSendAttempt,recordResultSnapshot,resolveResultAdoption,recordClosureIntent,prepareClaimTermination,terminateClaim};
  }
  return {create};
 });

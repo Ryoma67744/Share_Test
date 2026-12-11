@@ -1,4 +1,5 @@
-/* Development-only cross-database update orchestration. Historical adoption/resolution; no claim release. */
+/* Development-only cross-database update orchestration. Evidence-bound claim
+ * termination preserves history and does not enable another editing cycle. */
 (function(root,factory){
  const node=typeof module==='object'&&module.exports;
  const api=factory(node?require('./cloud-update-provenance.js'):root.CloudUpdateProvenance,
@@ -370,6 +371,7 @@
   const active=()=>{if(signal?.aborted)throw fail('CLOUD_BINDING_CANCELLED');};
   active();const row=structuredClone(await updateJournal.read(b.requestId,{signal}));active();
   if(row?.state!=='resolved'||!same(row.provenance,expected))throw fail('CLOUD_BINDING_RESOLUTION_REQUIRED');
+  if(row.claimTermination)throw fail('CLOUD_BINDING_CLAIM_TERMINATED');
   const baseline=structuredClone(await storage.readCloudAuthority(b.origin.localId));active();
   const before=await resolveReservedResult({...frozen,requireResolved:true});active();
   if(before.state!=='resolved-reserved-update-history'||!same(before.row,row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
@@ -500,5 +502,45 @@
   if(!same(baseline,await storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');active();
   return prepared;
  }
- return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult,prepareResultAdoption,adoptReservedResult,verifyResultAdoption,resolveReservedResult,verifyResolvedResultForClosure,recordResolvedClosure,prepareBaseClosure,recordBaseClosure,verifyBaseClosure,prepareClaimTermination};
+ async function terminateReservedClaim(args={}){
+  if(args.enableDevelopment!==true)throw fail('CLOUD_BINDING_DISABLED');
+  const expected=provenance.validatePrepared(args.expectedProvenance),frozen={...args,expectedProvenance:expected},b=expected.binding;
+  const {updateJournal,baseStore,storage,signal}=frozen;
+  if(typeof updateJournal?.read!=='function'||typeof updateJournal?.terminateClaim!=='function'||typeof baseStore?.readResultClosure!=='function'||typeof storage?.readCloudAuthority!=='function')throw fail('CLOUD_BINDING_INPUT');
+  const active=()=>{if(signal?.aborted)throw fail('CLOUD_BINDING_CANCELLED');};
+  active();const start=structuredClone(await updateJournal.read(b.requestId,{signal}));active();
+  if(start?.state!=='resolved'||!start.closureIntent||!same(start.provenance,expected))throw fail('CLOUD_BINDING_CLOSURE_REQUIRED');
+  const baseline=structuredClone(await storage.readCloudAuthority(b.origin.localId));active();
+  const alreadyTerminated=Object.hasOwn(start,'claimTermination');
+  let closure;
+  if(alreadyTerminated)closure=base.validateClosureRecord(start.claimTermination.termination.baseClosure);
+  else{
+   const fresh=await verifyBaseClosure(frozen);active();
+   if(!same(fresh.row,start))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+   closure=fresh.closure;
+  }
+  async function guard(row){
+   const stored=structuredClone(await baseStore.readResultClosure(b.projectId,{signal}));active();
+   if(!same(stored,{state:'recorded-cloud-base-result-closure',cacheState:'revalidation-required',closure}))throw fail('CLOUD_BINDING_CLOSURE_CHANGED');
+   const history=await resolveReservedResult({...frozen,requireResolved:true});active();
+   if(!same(history.row,row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+   if(!same(baseline,await storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');active();
+  }
+  let row=start;
+  if(!alreadyTerminated){
+   row=structuredClone(await updateJournal.terminateClaim({expectedRow:start,closure,signal,beforeCommit:()=>guard(start)}));active();
+   const e=row?.claimTermination,original=structuredClone(row);delete original.claimTermination;
+   if(!e||Object.hasOwn(row,'activeProjectId')||Object.hasOwn(row,'activeLocalId')||!same(e.termination.originalClaims,{activeProjectId:start.activeProjectId,activeLocalId:start.activeLocalId})||!same(e.termination.baseClosure,closure))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+   Object.assign(original,e.termination.originalClaims);
+   if(!same(original,start))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+  }
+  // History recovery is network-free, but still verifies actual Base originals,
+  // adoption/closed draft, authority, initial history and complete journal.
+  await guard(row);
+  const final=structuredClone(await updateJournal.read(b.requestId,{signal}));active();
+  if(!same(final,row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+  if(!same(baseline,await storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');active();
+  return {state:alreadyTerminated?'terminated-reserved-update-history':'terminated-reserved-update-claim',cacheState:'revalidation-required',alreadyTerminated,row:final};
+ }
+ return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult,prepareResultAdoption,adoptReservedResult,verifyResultAdoption,resolveReservedResult,verifyResolvedResultForClosure,recordResolvedClosure,prepareBaseClosure,recordBaseClosure,verifyBaseClosure,prepareClaimTermination,terminateReservedClaim};
 });

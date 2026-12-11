@@ -573,3 +573,25 @@ Bindingは内部verifyBaseClosureを毎回実行して現在remote/受領/実Bas
 後続CASでは元intent付きresolved全rowをexpectedとし、終了証跡を保持してactive fieldを除去する場合もoriginalClaimsから元occupied rowを厳密再構成する。pending/resolved/intent/proposal digestはその元rowへ固定する。catalog/read/claimReservedの歴史とactive排他の分離、終了後同一request復旧、他のrequestの新規claim条件を同時に実装・検証するまで解除APIを公開しない。今回は準備だけで全履歴・原本・占有を保持し、新編集/通常UI/本番有効化なし、独立ステージング未検証。
 
 合成unitで全domainとoriginalClaims、入力固定、schema/別proposal/異なるclosure/不存在intent/stale journal/取消、占有保持、統合後baseline変化を検証する。実Chromiumで実DBの二タブ一致/reload/元row保持と、内部fresh統合・後続remote revision拒否を検証する。
+
+## Stage 2Z-5H-G：journal claim終了と同一requestの中断復旧
+
+親4fd2e3c9のCI48686322043 attempt1でUbuntu/Windows/PostgreSQL・全明示Chromium・Windows packaging成功を確認して実装する。journal v7、Base v6。`Journal.terminateClaim`は元占有IDと全履歴を復元可能な終了証跡へ保持し、単一transactionのexact CASでactive fieldを除く。厳密schema・domainとcatalog/歴史retryの扱いは[Stage 2Z2](CLOUD_FIRST_STAGE2Z2.md)を参照。
+
+`Binding.terminateReservedClaim`は期待proofをawait前固定し、同一proofのintent付きresolved rowを要求する。未終了の場合は内部`verifyBaseClosure`で同じrequestのreceipt、現在remote結果、実Baseの両原本/science、採用selection/終了draft、初回authority/履歴と全journalを毎回検証する。過去のgate/preparationを入力にして省略できない。journalの全hash計算後のbeforeCommit guardで実Base終了row、歴史復旧による実Base/全journal、初回baselineを再照合してからCASする。返却rowから元occupied rowが完全復元されること、元占有IDとBase終了rowの一致を確認し、commit後にも実Base/全journal/baselineを再読する。
+
+最初から終了済みならネットワークを使わず、journal readの全履歴・終了digest検証、実Base終了row/両原本/science/採用selection/終了draft、現行authority・初回履歴・元予約、全journal/baselineを検証する。返り値は初回`terminated-reserved-update-claim`、復旧`terminated-reserved-update-history`、`alreadyTerminated`、rowであり、いずれも`revalidation-required`。復旧は後続remoteを照会せず、旧保存結果を現在のremoteとして扱わない。終了済みrowをfresh closure準備へ渡す経路は`CLOUD_BINDING_CLAIM_TERMINATED`で拒否する。
+
+| 中断状態 | 保持と復旧 |
+|---|---|
+| Base終了済み、journal未終了 | 元占有/全履歴を保持し、同一requestをfresh再検証して終了CAS。 |
+| hash後guard失敗、CAS stale、quota abort | journalのactive fieldと元rowを保持。Base証跡を削除しない。 |
+| journal終了commit後の取消・応答消失・baseline変化 | 終了証跡を保持し、activeを復活させない。同じrequestの歴史復旧へ。 |
+| 終了済みでlocal原本・採用・終了対応が不整合 | 復旧を拒否し、全履歴を保持。新claim/edit/sendは許可しない。 |
+| 終了後にremoteが進行 | 歴史復旧に鮮度の意味を与えない。次編集/保存には独立したfresh base検証が必要。 |
+
+remote、Base、project、初回/更新journalは非原子的である。guard直後の別DB/remote変更を防ぐ分散lockはなく、postcommit確認失敗は終了取消ではない。Baseの予約・旧draft head・project unique採用/closureはこの工程で解除しない。別requestの新claimも次サイクル未実装として拒否し続ける。終了履歴をfresh base/edit/send権限とせず、原本・全履歴・初回fence/baselineを保持する。
+
+合成unitでは全domain/元row復元、厳密schemaと時刻改変、入力固定、二タブCAS、stale、quota、hash中取消、hash後baseline guard、commit後取消/baseline変化、応答消失とnetwork-free復旧、終了後追記拒否と次claim拒否を検証する。実Chromiumではv1–v6 upgrade/blocked/旧版拒否、実v6 intent付きresolvedの二タブ終了CAS、実Base/project/journalを使ったquota/応答消失/reload/二タブ歴史復旧、後続revisionと同サイズ原本破損拒否、原本/初回履歴/予約の完全保持を検証する。
+
+残工程はBase予約の終了対応と世代を持つ次サイクルであり、通常UIは未接続。独立ステージング未検証、本番未反映。今回の合成試験を実研究データの複数PC通常編集の完成とは扱わない。
