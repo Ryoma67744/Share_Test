@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>クラウド閲覧 — 検証環境</title><link rel="stylesheet" href="cloud-preview.css">
+<script defer src="/cloud-preview-config.js"></script>
+<script defer src="project-archive.js"></script><script defer src="msi-ratio-model.js"></script><script defer src="cloud-migration-preview.js"></script><script defer src="cloud-integrity.js"></script><script defer src="cloud-document.js"></script><script defer src="cloud-scientific-restore.js"></script><script defer src="cloud-latest-candidate.js"></script><script defer src="cloud-private-client.js"></script><script defer src="cloud-preview.js"></script>
+</head><body><main>
+<p class="badge">検証環境 · 閲覧専用</p><h1>クラウドのプロジェクトを開く</h1>
+<p>合成データ専用の画面です。選んだプロジェクトの最新版と全原本を検証して、内容を表示します。</p>
+<form id="connect"><label for="password">検証環境のパスワード</label><input id="password" type="password" autocomplete="off" maxlength="4096" required><button id="list" type="submit" disabled>一覧を取得</button></form>
+<div class="actions"><button id="cancel" type="button" disabled>取得を中止</button><button id="disconnect" type="button">表示とパスワードを消去</button></div>
+<p id="status" role="status" aria-live="polite">接続設定を確認しています。</p>
+<section aria-label="プロジェクト一覧"><ul id="projects"></ul></section>
+<section id="result" hidden aria-label="検証済み内容"><h2 id="project-name"></h2><p id="observation"></p><dl id="summary"></dl><details><summary>検証済みの設定・注釈を表示</summary><pre id="document"></pre></details></section>
+<p class="note">表示は取得時点の内容です。再確認にはプロジェクトをもう一度開いてください。この画面には編集・保存・ローカルへの取り込み機能はありません。</p>
+</main></body></html>

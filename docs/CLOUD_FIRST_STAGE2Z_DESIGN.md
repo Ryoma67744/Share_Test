@@ -268,3 +268,7 @@ Base v9ではbeginNextDraftが実完了履歴・fresh remote snapshot・旧selec
 明示承認後、本番の新規cloud project/receipt/originalは件数読取で全0を確認。本番書込みなし。検証branchにcloud_storage_gateway_v1.sqlとJWT検証ありEdge cloud-originals-v1を適用し、clientはPOST gatewayのみ使用。service-only RPCがcapability/期限/project/current revision/manifestまたは未commit request prefixを転送前後に確認する。anon/authenticatedの直接Storage read/insertはrestrictive policyで拒否し、原本上書き/削除APIは追加しない。共有anon JWTだけでキャッシュ原本へ到達する旧経路を閉じる。既存cacheはSQLだけでは消えないため、検証bucketのみCDN purge後、旧URL拒否と正規原本読取・履歴保持を確認した。
 
 非browser130/130、対象gateway/client unit、実Supabase SQL権限・scope・expiry検証、実Chromium初回＋2回更新/応答消失復旧/元baseline保持、warm後の無権限拒否と独立process期限切れ拒否を検証。原本/各DB/streamは非原子的で、送出済みbytesの回収や転送中の即時失効は保証しない。全手順・advisor・live試験と制限は[CLOUD_FIRST_STAGING.md](CLOUD_FIRST_STAGING.md)。本番への適用、通常UI、他PC書込み参加、大容量性能は未完了。新HEAD CIを別途確認する。
+
+## Stage 2Z-6G：独立した閲覧画面
+
+検証環境だけを許可するloopback previewへ一覧・最新版取得・原本/科学的内容検証・設定/注釈表示を接続した。元PCのDB/初回authority/journalなしに動作する。既存LatestCandidateの全検証と最終remote照合の成功後だけ表示し、キャンセル/通信断/パスワード変更/別選択で古い応答を無効化する。パスワード/候補を永続化せず、編集/保存/ローカル採用は接続しない。read sessionのserver側記録は発生する。通常UI/build inventoryは未変更、他PCの書込み権限を与えない。独立2 browser contextと実Supabase合成データでクリック操作を検証。起動手順・境界・CIは[CLOUD_FIRST_PREVIEW.md](CLOUD_FIRST_PREVIEW.md)参照。

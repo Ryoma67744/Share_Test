@@ -732,3 +732,7 @@ Stage6Dローカル結果：全非browser/hosted AI MCP 129/129、対象Base/jou
 明示承認後、本番の新規cloud project/receipt/originalは件数読取で全0を確認。本番書込みなし。検証branchにcloud_storage_gateway_v1.sqlとJWT検証ありEdge cloud-originals-v1を適用し、clientはPOST gatewayのみ使用。service-only RPCがcapability/期限/project/current revision/manifestまたは未commit request prefixを転送前後に確認する。anon/authenticatedの直接Storage read/insertはrestrictive policyで拒否し、原本上書き/削除APIは追加しない。共有anon JWTだけでキャッシュ原本へ到達する旧経路を閉じる。既存cacheはSQLだけでは消えないため、検証bucketのみCDN purge後、旧URL拒否と正規原本読取・履歴保持を確認した。
 
 非browser130/130、対象gateway/client unit、実Supabase SQL権限・scope・expiry検証、実Chromium初回＋2回更新/応答消失復旧/元baseline保持、warm後の無権限拒否と独立process期限切れ拒否を検証。原本/各DB/streamは非原子的で、送出済みbytesの回収や転送中の即時失効は保証しない。全手順・advisor・live試験と制限は[CLOUD_FIRST_STAGING.md](CLOUD_FIRST_STAGING.md)。本番への適用、通常UI、他PC書込み参加、大容量性能は未完了。新HEAD CIを別途確認する。
+
+## Stage 2Z-6G：閲覧操作の隔離接続
+
+最新6F CI全ジョブ/明示browser/packaging成功後、一覧→選択→最新文書と全原本の検証→設定/注釈の表示を検証用画面へ接続した。通常manager/viewerの書込み経路やDBには接続しない。別PC相当の新しいbrowser contextでも初回履歴なしに閲覧できるが、現在の鮮度・編集・保存の許可は付与しない。全履歴/初回fence/baselineは不変。実stagingの既存合成projectを2 contextからクリック操作して一致を確認。本番への反映なし。詳細は[CLOUD_FIRST_PREVIEW.md](CLOUD_FIRST_PREVIEW.md)。
