@@ -60,11 +60,11 @@ window.expectedCapture=async snapshotId=>{
  return bases.captureExpected({...args,snapshotId,expectedSnapshot});
 };
 window.rawChange=async(id,change)=>{
- const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',8);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+ const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',9);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
  try{await new Promise((resolve,reject)=>{const t=db.transaction('snapshots','readwrite'),s=t.objectStore('snapshots'),r=s.get(id);t.oncomplete=resolve;t.onabort=()=>reject(t.error);r.onsuccess=()=>{const row=r.result;if(change==='blob')row.originals[0].blob=new Blob(['x'.repeat(row.originals[0].blob.size)]);else row.unexpected='synthetic';s.put(row);};});}finally{db.close();}
 };
 window.selectionRows=async()=>{
- const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',8);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+ const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',9);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
  try{return await new Promise((resolve,reject)=>{const t=db.transaction(['selectionHeads','selectionHistory'],'readonly'),h=t.objectStore('selectionHeads').getAll(),r=t.objectStore('selectionHistory').getAll();t.oncomplete=()=>resolve({heads:h.result,history:r.result});t.onabort=()=>reject(t.error);});}finally{db.close();}
 };
 window.historicalReplay=async input=>{
@@ -73,7 +73,7 @@ window.historicalReplay=async input=>{
  return {result,calls};
 };
 window.draftRows=async()=>{
- const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',8);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+ const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',9);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
  try{return await new Promise((resolve,reject)=>{const t=db.transaction(['draftHeads','draftHistory'],'readonly'),h=t.objectStore('draftHeads').getAll(),r=t.objectStore('draftHistory').getAll();t.oncomplete=()=>resolve({heads:h.result,history:r.result});t.onabort=()=>reject(t.error);});}finally{db.close();}
 };
 window.draftBeginReplay=async input=>{
@@ -83,25 +83,26 @@ window.draftBeginReplay=async input=>{
 };
 window.versionUpgradeFixture=async(snapshotId,blocked,oldVersion)=>{
  const open=(name,version,onUpgrade)=>new Promise((resolve,reject)=>{const r=indexedDB.open(name,version);r.onupgradeneeded=()=>onUpgrade?.(r.result);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
- const source=await open('cloud-base-dev-browser',8);let saved;
+ const source=await open('cloud-base-dev-browser',9);let saved;
  try{saved=await new Promise((resolve,reject)=>{const t=source.transaction(['snapshots','selectionHeads','selectionHistory','draftHeads','draftHistory','saveReservations'],'readonly'),snapshots=t.objectStore('snapshots').getAll(),heads=t.objectStore('selectionHeads').getAll(),history=t.objectStore('selectionHistory').getAll(),draftHeads=t.objectStore('draftHeads').getAll(),draftHistory=t.objectStore('draftHistory').getAll(),reservations=t.objectStore('saveReservations').getAll();t.oncomplete=()=>resolve({snapshots:snapshots.result,heads:heads.result,history:history.result,draftHeads:draftHeads.result,draftHistory:draftHistory.result,reservations:reservations.result});t.onabort=()=>reject(t.error);});}finally{source.close();}
  const name='cloud-base-dev-upgrade-v'+oldVersion+(blocked?'-blocked':'-closed')+(saved.reservations.length?'-reserved':'');
  const old=await open(name,oldVersion,db=>{
   db.createObjectStore('snapshots',{keyPath:'id'});
+  if(oldVersion>=8)db.createObjectStore('requestHeads',{keyPath:'projectId'});
   if(oldVersion>=2){db.createObjectStore('selectionHeads',{keyPath:'projectId'});const h=db.createObjectStore('selectionHistory',{keyPath:'id'});h.createIndex('byProject','projectId');h.createIndex('byProjectGeneration',['projectId','generation'],{unique:true});}
-  if(oldVersion>=7){const t=db.createObjectStore('reservationTerminations',{keyPath:'id'});t.createIndex('byProject','projectId',{unique:true});}
-  if(oldVersion>=6){const c=db.createObjectStore('resultClosures',{keyPath:'id'});c.createIndex('byProject','projectId',{unique:true});}
-  if(oldVersion>=5){const a=db.createObjectStore('resultAdoptions',{keyPath:'id'});a.createIndex('byProject','projectId',{unique:true});}
-  if(oldVersion>=4){const r=db.createObjectStore('saveReservations',{keyPath:'id'});r.createIndex('byProject','projectId',{unique:true});r.createIndex('byDraft','draftId',{unique:true});}
+  if(oldVersion>=7){const t=db.createObjectStore('reservationTerminations',{keyPath:'id'});t.createIndex('byProject','projectId',{unique:oldVersion<8});}
+  if(oldVersion>=6){const c=db.createObjectStore('resultClosures',{keyPath:'id'});c.createIndex('byProject','projectId',{unique:oldVersion<8});}
+  if(oldVersion>=5){const a=db.createObjectStore('resultAdoptions',{keyPath:'id'});a.createIndex('byProject','projectId',{unique:oldVersion<8});}
+  if(oldVersion>=4){const r=db.createObjectStore('saveReservations',{keyPath:'id'});r.createIndex('byProject','projectId',{unique:oldVersion<8});r.createIndex('byDraft','draftId',{unique:true});}
   if(oldVersion>=3){const d=db.createObjectStore('draftHeads',{keyPath:'projectId'});d.createIndex('byDraft','draftId',{unique:true});const h=db.createObjectStore('draftHistory',{keyPath:'id'});h.createIndex('byProject','projectId');h.createIndex('byDraftGeneration',['draftId','generation'],{unique:true});h.createIndex('byProjectGeneration',['projectId','generation'],{unique:true});}
  });
- await new Promise((resolve,reject)=>{const names=oldVersion>=4?['snapshots','selectionHeads','selectionHistory','draftHeads','draftHistory','saveReservations']:oldVersion>=3?['snapshots','selectionHeads','selectionHistory','draftHeads','draftHistory']:oldVersion>=2?['snapshots','selectionHeads','selectionHistory']:['snapshots'],t=old.transaction(names,'readwrite');for(const row of saved.snapshots)t.objectStore('snapshots').add(row);if(oldVersion>=2){for(const row of saved.heads)t.objectStore('selectionHeads').add(row);for(const row of saved.history)t.objectStore('selectionHistory').add(row);}if(oldVersion>=3){for(const row of saved.draftHeads)t.objectStore('draftHeads').add(row);for(const row of saved.draftHistory)t.objectStore('draftHistory').add(row);}if(oldVersion>=4){for(const row of saved.reservations)t.objectStore('saveReservations').add(row);}t.oncomplete=resolve;t.onabort=()=>reject(t.error);});
+ await new Promise((resolve,reject)=>{const names=oldVersion>=4?['snapshots','selectionHeads','selectionHistory','draftHeads','draftHistory','saveReservations']:oldVersion>=3?['snapshots','selectionHeads','selectionHistory','draftHeads','draftHistory']:oldVersion>=2?['snapshots','selectionHeads','selectionHistory']:['snapshots'],t=old.transaction(oldVersion>=8?[...names,'requestHeads']:names,'readwrite');if(oldVersion>=8)for(const r of saved.reservations)t.objectStore('requestHeads').add({projectId:r.projectId,requestId:r.id,selectionGeneration:r.draft.baseSelection.generation});for(const row of saved.snapshots)t.objectStore('snapshots').add(row);if(oldVersion>=2){for(const row of saved.heads)t.objectStore('selectionHeads').add(row);for(const row of saved.history)t.objectStore('selectionHistory').add(row);}if(oldVersion>=3){for(const row of saved.draftHeads)t.objectStore('draftHeads').add(row);for(const row of saved.draftHistory)t.objectStore('draftHistory').add(row);}if(oldVersion>=4){for(const row of saved.reservations)t.objectStore('saveReservations').add(row);}t.oncomplete=resolve;t.onabort=()=>reject(t.error);});
  let changes=0;old.onversionchange=()=>{changes++;if(!blocked)old.close();};
  const upgraded=CloudBaseStore.create({dbName:name,enableDevelopment:true});let blockedError=null;
  if(blocked){try{await upgraded.read(snapshotId);blockedError='unexpected';}catch(e){blockedError=e.code||e.message;}finally{old.close();}}
  const observed=await upgraded.read(snapshotId),projectId=saved.heads[0].projectId;
  const selection=oldVersion>=2?await upgraded.readSelection(projectId):null,draft=await upgraded.readDraft(projectId),reservation=await upgraded.readSaveReservation(projectId);
- const db=await open(name,8);const version=db.version,stores=[...db.objectStoreNames].sort();db.close();
+ const db=await open(name,9);const version=db.version,stores=[...db.objectStoreNames].sort();db.close();
  let oldError;try{const stale=await open(name,oldVersion);stale.close();oldError='unexpected';}catch(e){oldError=e.name;}
  return {blockedError,changes,version,stores,oldError,selection,draft,reservation,snapshotId:observed.snapshotId,project:observed.project,originals:await Promise.all(observed.originals.map(async o=>await o.blob.text()))};
 };
@@ -111,7 +112,7 @@ window.reservationReplay=async input=>{
  return {result,calls};
 };
 window.reservationRows=async()=>{
- const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',8);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+ const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',9);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
  try{return await new Promise((resolve,reject)=>{const t=db.transaction('saveReservations','readonly'),r=t.objectStore('saveReservations').getAll();t.oncomplete=()=>resolve(r.result);t.onabort=()=>reject(t.error);});}finally{db.close();}
 };
 window.ready=true;
@@ -213,9 +214,9 @@ async function main(){
   for(const secret of ['synthetic-master-secret','synthetic-remote-secret','synthetic-session-metadata','a'.repeat(64)])assert.ok(!JSON.stringify(retained).includes(secret));
   assert.deepEqual(await a.evaluate(id=>describe(id),id),before,'selection history preserves earlier originals and science');
   assert.deepEqual(await a.evaluate(id=>describe(id),second),recovered);
-  for(const oldVersion of [1,2,4,5,6,7])for(const blocked of [false,true]){
+  for(const oldVersion of [1,2,4,5,6,7,8])for(const blocked of [false,true]){
    const upgrade=await a.evaluate(({id,blocked,oldVersion})=>versionUpgradeFixture(id,blocked,oldVersion),{id,blocked,oldVersion});
-   assert.equal(upgrade.version,8);assert.deepEqual(upgrade.stores,['draftHeads','draftHistory','requestHeads','reservationTerminations','resultAdoptions','resultClosures','saveReservations','selectionHeads','selectionHistory','snapshots']);assert.ok(upgrade.changes>=1);assert.equal(upgrade.oldError,'VersionError');assert.equal(upgrade.blockedError,blocked?'CLOUD_BASE_BLOCKED':null);
+   assert.equal(upgrade.version,9);assert.deepEqual(upgrade.stores,['draftHeads','draftHistory','requestHeads','reservationTerminations','resultAdoptions','resultClosures','saveReservations','selectionHeads','selectionHistory','snapshots']);assert.ok(upgrade.changes>=1);assert.equal(upgrade.oldError,'VersionError');assert.equal(upgrade.blockedError,blocked?'CLOUD_BASE_BLOCKED':null);
    assert.equal(upgrade.snapshotId,id);assert.deepEqual(upgrade.project,before.project);assert.deepEqual(upgrade.originals.sort(),['he','msi','photo']);assert.equal(upgrade.draft,null);assert.equal(upgrade.reservation,null);
    assert.deepEqual(upgrade.selection,oldVersion>=2?next:null,'selection history survives v8 upgrade');
   }
@@ -280,7 +281,7 @@ async function main(){
   // Additive v3 upgrade preserves existing working drafts as well as original snapshots.
   for(const blocked of [false,true]){
    const upgrade=await a.evaluate(({id,blocked})=>versionUpgradeFixture(id,blocked,3),{id,blocked});
-   assert.equal(upgrade.version,8);assert.deepEqual(upgrade.stores,['draftHeads','draftHistory','requestHeads','reservationTerminations','resultAdoptions','resultClosures','saveReservations','selectionHeads','selectionHistory','snapshots']);assert.ok(upgrade.changes>=1);assert.equal(upgrade.oldError,'VersionError');assert.equal(upgrade.blockedError,blocked?'CLOUD_BASE_BLOCKED':null);
+   assert.equal(upgrade.version,9);assert.deepEqual(upgrade.stores,['draftHeads','draftHistory','requestHeads','reservationTerminations','resultAdoptions','resultClosures','saveReservations','selectionHeads','selectionHistory','snapshots']);assert.ok(upgrade.changes>=1);assert.equal(upgrade.oldError,'VersionError');assert.equal(upgrade.blockedError,blocked?'CLOUD_BASE_BLOCKED':null);
    assert.deepEqual(upgrade.selection,next);assert.deepEqual(upgrade.draft,third);assert.equal(upgrade.reservation,null);assert.deepEqual(upgrade.project,before.project);assert.deepEqual(upgrade.originals.sort(),['he','msi','photo']);
   }
   const saveIds=['abababab-abab-4aba-8aba-abababababab','bcbcbcbc-bcbc-4bcb-8bcb-bcbcbcbcbcbc','cdcdcdcd-cdcd-4cdc-8cdc-cdcdcdcdcdcd'];
@@ -345,12 +346,12 @@ async function main(){
   for(const secret of ['synthetic-master-secret','synthetic-remote-secret','synthetic-session-metadata','a'.repeat(64)])assert.ok(!JSON.stringify(reservation).includes(secret));
   assert.equal(await b.evaluate(()=>control.writes),0);
 
-  for(const oldVersion of [4,7])for(const blocked of [false,true]){
+  for(const oldVersion of [4,7,8])for(const blocked of [false,true]){
    const upgrade=await a.evaluate(({id,blocked,oldVersion})=>versionUpgradeFixture(id,blocked,oldVersion),{id,blocked,oldVersion});
-   assert.equal(upgrade.version,8);assert.equal(upgrade.oldError,'VersionError');assert.equal(upgrade.blockedError,blocked?'CLOUD_BASE_BLOCKED':null);assert.deepEqual(upgrade.reservation,savedReservation);assert.equal(upgrade.reservation.reservation.draftId,upgrade.draft.draft.draftId);
+   assert.equal(upgrade.version,9);assert.equal(upgrade.oldError,'VersionError');assert.equal(upgrade.blockedError,blocked?'CLOUD_BASE_BLOCKED':null);assert.deepEqual(upgrade.reservation,savedReservation);assert.equal(upgrade.reservation.reservation.draftId,upgrade.draft.draft.draftId);
   }
   const catalog=await a.evaluate(async projectId=>{
-   const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',8);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+   const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cloud-base-dev-browser',9);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
    try{
     const names=['saveReservations','resultAdoptions','resultClosures','reservationTerminations'];
     const read=()=>new Promise((resolve,reject)=>{const t=db.transaction(['requestHeads',...names]),r=t.objectStore('requestHeads').get(projectId),unique=Object.fromEntries(names.map(n=>[n,t.objectStore(n).index('byProject').unique]));const byDraft=t.objectStore('saveReservations').index('byDraft').unique;t.oncomplete=()=>resolve({head:r.result,unique,byDraft});t.onabort=()=>reject(t.error);});

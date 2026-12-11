@@ -111,6 +111,11 @@
    if(row.claimTermination)continue;
    if(cloud.has(row.activeProjectId)||local.has(row.activeLocalId))throw fail('CLOUD_UPDATE_CORRUPT');cloud.add(row.activeProjectId);local.add(row.activeLocalId);
   }
+  for(const row of rows)if(row.provenance?.binding.reservation.draft.cycleStart)cyclePredecessor(row,rows.find(r=>r.id===row.provenance.binding.reservation.draft.cycleStart.previousRequestId));
+ }
+ function cyclePredecessor(row,previous){
+  const b=row.provenance?.binding,c=b?.reservation.draft.cycleStart,p=previous?.provenance?.binding;
+  if(!c||!previous?.claimTermination||previous.id!==c.previousRequestId||!p||b.projectId!==p.projectId||!same(b.origin,p.origin)||!same(b.initialHistory,p.initialHistory)||c.previousDraftId!==p.reservation.draftId||c.previousCommandId!==p.reservation.draft.id||c.previousDraftSha256!==p.reservation.draftSha256||c.firstGeneration!==p.reservation.draft.generation+1||b.reservation.draft.baseSelection.previousSelectionId!==previous.resolution.adoption.selection.id||b.reservation.draft.baseSelection.generation!==previous.resolution.adoption.selection.generation+1||b.reservation.payload.expectedRevision<previous.resolution.adoption.selection.observedRevision)throw fail('CLOUD_UPDATE_NEXT_CYCLE_REQUIRED');
  }
  function nextCycleBlocked(rows,projectId,localId){
   return rows.some(r=>r.claimTermination&&(r.claimTermination.termination.originalClaims.activeProjectId===projectId||r.claimTermination.termination.originalClaims.activeLocalId===localId));
@@ -134,6 +139,12 @@
     if(!same(expected.termination,row.claimTermination.termination)||expected.terminationSha256!==row.claimTermination.terminationSha256)throw fail('CLOUD_UPDATE_TERMINATION_DIGEST');
     const unsigned=structuredClone(row.claimTermination);delete unsigned.recordSha256;
     if(await digest(unsigned,'cloud-update-claim-termination-record-v1',signal)!==row.claimTermination.recordSha256)throw fail('CLOUD_UPDATE_TERMINATION_DIGEST');
+   }
+   const cycle=row.provenance?.binding.reservation.draft.cycleStart;
+   if(cycle){
+    const previous=await operation('readonly',rows=>rows.find(r=>r.id===cycle.previousRequestId)||null,signal);
+    cyclePredecessor(row,previous);await verify(previous,signal);
+    if(await digest(previous,'cloud-base-terminal-journal-v1',signal)!==cycle.terminalJournalSha256)throw fail('CLOUD_UPDATE_NEXT_CYCLE_REQUIRED');
    }
    active(signal);return row;
   }
@@ -190,7 +201,7 @@
    return {state:'prepared-update-claim-termination',cacheState:'revalidation-required',termination,terminationSha256};
   }
   function open(){return new Promise((resolve,reject)=>{
-   const r=indexedDB.open(dbName,7);let blocked=false;
+   const r=indexedDB.open(dbName,8);let blocked=false;
    r.onblocked=()=>{blocked=true;reject(fail('CLOUD_UPDATE_BLOCKED'));};
    r.onupgradeneeded=event=>{if(blocked){r.transaction.abort();return;}if(event.oldVersion<1)r.result.createObjectStore('requests',{keyPath:'id'});};
    r.onerror=()=>reject(r.error||fail('CLOUD_UPDATE_OPEN'));
@@ -217,12 +228,17 @@
   // Historical provenance only. This durable claim grants no fresh authority,
   // current-base validity or permission to send. Other databases are not in
   // this transaction, and a lost response never releases the original claim.
-  async function claimReserved({provenance,signal}={}){
+  async function claimReserved({provenance,signal,beforeCommit}={}){
+   if(beforeCommit!==undefined&&typeof beforeCommit!=='function')throw fail('CLOUD_UPDATE_INPUT');
    const frozen=provenanceApi.validatePrepared(provenance);active(signal);
    await provenanceApi.verifyPrepared(frozen,{subtle,signal});active(signal);
    const b=frozen.binding;
    const row={id:b.requestId,protocol:1,kind:'cloud-reserved-update-development',state:'pending',createdAt:new Date().toISOString(),provenance:frozen,activeProjectId:b.projectId,activeLocalId:b.origin.localId};
    validRow(row);
+   const cycle=b.reservation.draft.cycleStart;
+   let previous=null;
+   if(cycle){previous=await read(cycle.previousRequestId,{signal});cyclePredecessor(row,previous);if(await digest(previous,'cloud-base-terminal-journal-v1',signal)!==cycle.terminalJournalSha256)throw fail('CLOUD_UPDATE_NEXT_CYCLE_REQUIRED');}
+   if(beforeCommit)await beforeCommit();active(signal);
    const recorded=await operation('readwrite',(rows,store)=>{
     const current=rows.find(r=>r.id===row.id);
     if(current){
@@ -230,7 +246,10 @@
      return current;
     }
     if(rows.some(r=>r.activeProjectId===row.activeProjectId||r.activeLocalId===row.activeLocalId))throw fail('CLOUD_UPDATE_BUSY');
-    if(nextCycleBlocked(rows,row.activeProjectId,row.activeLocalId))throw fail('CLOUD_UPDATE_NEXT_CYCLE_REQUIRED');
+    if(cycle){
+     const related=rows.filter(r=>r.claimTermination&&(r.claimTermination.termination.originalClaims.activeProjectId===row.activeProjectId||r.claimTermination.termination.originalClaims.activeLocalId===row.activeLocalId)).sort((a,b)=>a.provenance.binding.reservation.draft.generation-b.provenance.binding.reservation.draft.generation);
+     if(!same(related.at(-1),previous)||!same(rows.find(r=>r.id===previous.id),previous))throw fail('CLOUD_UPDATE_NEXT_CYCLE_REQUIRED');
+    }else if(nextCycleBlocked(rows,row.activeProjectId,row.activeLocalId))throw fail('CLOUD_UPDATE_NEXT_CYCLE_REQUIRED');
     store.add(row);return row;
    },signal);
    // Verify the returned durable evidence even on an exact historical retry.

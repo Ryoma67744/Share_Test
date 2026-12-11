@@ -82,7 +82,7 @@ function memoryBase(){
    return {get:id=>issue('get',id),getAll:()=>issue('getAll'),put:r=>issue('put',r),add:r=>issue('add',r),index:n=>{assert.equal(n,'byProject');return {getAll:id=>issue('byProject',id),get:id=>issue('byProjectOne',id)};}};
   }};return tx;
  }};
- control.indexedDB={open(name,version){assert.match(name,/^cloud-base-dev-/);assert.equal(version,8);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
+ control.indexedDB={open(name,version){assert.match(name,/^cloud-base-dev-/);assert.equal(version,9);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
  return control;
 }
 const snapshotId='44444444-4444-4444-8444-444444444444',secondId='55555555-5555-4555-8555-555555555555';
@@ -90,7 +90,7 @@ async function main(){
  const memory=memoryBase(),make=extra=>Base.create({indexedDB:memory.indexedDB,dbName:'cloud-base-dev-unit',enableDevelopment:true,subtle:webcrypto.subtle,...extra});
  assert.throws(()=>Base.create({indexedDB:memory.indexedDB,dbName:'cloud-base-dev-unit'}),/CLOUD_BASE_DISABLED/);
  for(const dbName of ['desi-projects','cloud-update-dev-unit','fixture-resolution-journal','cloud-base-dev-'])assert.throws(()=>make({dbName}),/CLOUD_BASE_INPUT/);
- const store=make();assert.deepEqual(Object.keys(store).sort(),['adoptReservedResult','beginDraft','capture','captureExpected','read','readActiveSaveReservation','readDraft','readRequestHistory','readReservationTermination','readResultAdoption','readResultClosure','readSaveReservation','readSelection','recordResultClosure','reserveDraftSave','revalidate','select','terminateSaveReservation','updateDraft'],'no authority adoption, send, next-cycle activation or delete');
+ const store=make();assert.deepEqual(Object.keys(store).sort(),['adoptReservedResult','beginDraft','beginNextDraft','capture','captureExpected','read','readActiveSaveReservation','readDraft','readRequestHistory','readReservationTermination','readResultAdoption','readResultClosure','readSaveReservation','readSelection','recordResultClosure','reserveDraftSave','revalidate','select','terminateSaveReservation','updateDraft'],'no authority adoption, send or delete');
  let f=await fixture(),before=structuredClone(f.c.remote);
  const args={snapshotId,projectId,client:f.client,masterPassword:'fixture-password'};
  const concurrent=await Promise.allSettled([store.capture(args),make().capture(args)]);
@@ -651,6 +651,48 @@ async function main(){
   }
   assert.deepEqual({drafts:[...z.m.draftHistory],reservations:[...z.m.saveReservations],adoptions:[...z.m.resultAdoptions],heads:[...z.m.heads],closures:[...z.m.resultClosures]},prior);
  }
+ // Repeated generations retain all request histories and originals.
+ const cycleFixture=await setup(),cb=cycleFixture.b,cm=cycleFixture.m,cf=cycleFixture.f,net={client:cf.client,masterPassword:'fixture-password'};
+ async function completeBase(reservation){
+  const adopted=await cb.adoptReservedResult({...net,expectedReservation:reservation,expectedSnapshot:structuredClone(cf.c.remote),proposalSha256:'a'.repeat(64)});
+  const closure=await cb.recordResultClosure({...net,expectedAdoption:adopted.adoption,closureIntentSha256:'b'.repeat(64),proposalSha256:'c'.repeat(64)});
+  await cb.terminateSaveReservation({...net,expectedAdoption:adopted.adoption,expectedClosure:closure.closure,terminalJournalSha256:'d'.repeat(64)});
+  return cb.readRequestHistory(projectId,reservation.id);
+ }
+ let completed=await completeBase(cycleFixture.reservation);const completedRows=[structuredClone(completed)],firstSnapshots=structuredClone([...cm.rows]);
+ const cycleId=n=>'bbbbbbbb-bbbb-4bbb-8bbb-'+String(n).padStart(12,'0');
+ for(let cycle=1;cycle<=3;cycle++){
+  const baseId=cycleId(cycle*10),input={...net,projectId,snapshotId:baseId,selectionId:cycleId(cycle*10+1),draftId:cycleId(cycle*10+2),ownerId:cycleId(cycle*10+3),commandId:cycleId(cycle*10+4),expectedHistory:completed};
+  await cb.capture({...net,projectId,snapshotId:baseId});
+  const before={heads:structuredClone([...cm.heads]),drafts:structuredClone([...cm.draftHeads]),history:structuredClone([...cm.history]),commands:structuredClone([...cm.draftHistory])};
+  if(cycle===1){
+   cm.failNextCommit=true;await assert.rejects(cb.beginNextDraft(input),/quota/);
+   assert.deepEqual({heads:[...cm.heads],drafts:[...cm.draftHeads],history:[...cm.history],commands:[...cm.draftHistory]},before);
+   await assert.rejects(cb.beginNextDraft({...input,client:{...cf.client,getProject:async()=>{throw Error('offline');}}}),/offline/);
+   await assert.rejects(cb.beginNextDraft({...input,beforeCommit:async()=>{throw Error('guard changed');}}),/guard changed/);
+   const stale=structuredClone(completed);stale.termination.terminatedAt='2026-12-12T00:00:00Z';await assert.rejects(cb.beginNextDraft({...input,expectedHistory:stale}),/CYCLE_STALE/);
+   const abort=new AbortController();cm.afterCommit=()=>abort.abort();await assert.rejects(cb.beginNextDraft({...input,signal:abort.signal}),/CANCELLED/);cm.afterCommit=null;
+  }
+  const frozen=structuredClone(input.expectedHistory),startedPromise=cb.beginNextDraft({...input,expectedHistory:frozen});frozen.termination.terminatedAt='changed caller';
+  const started=await startedPromise;
+  assert.equal(started.draft.generation,completed.reservation.draft.generation+1);assert.equal(started.draft.baseSelection.generation,completed.adoption.selection.generation+1);
+  const noNetwork={getProject(){throw Error('unexpected retry network');},readSession(){throw Error('unexpected retry network');},download(){throw Error('unexpected retry network');}};
+  assert.deepEqual(await cb.beginNextDraft({...input,client:noNetwork}),started);
+  assert.deepEqual(await cb.readDraft(projectId),started);
+  await assert.rejects(cb.beginNextDraft({...input,commandId:cycleId(cycle*10+9),draftId:cycleId(cycle*10+8)}),/CYCLE_STALE/);
+  const document=structuredClone(started.draft.document);document.project.displayName='Cycle '+cycle;
+  const edited=await cb.updateDraft({projectId,ownerId:input.ownerId,commandId:cycleId(cycle*10+5),expectedDraft:started.draft,document});
+  assert.deepEqual(await cb.beginNextDraft({...input,client:noNetwork}),started,'historical retry never rewinds a later edit');assert.deepEqual(await cb.readDraft(projectId),edited);
+  const reserved=await cb.reserveDraftSave({...net,projectId,ownerId:input.ownerId,requestId:cycleId(cycle*10+6),expectedDraft:edited.draft});
+  assert.equal(cm.requestHeads.get(projectId).requestId,reserved.reservation.id);
+  await assert.rejects(cb.updateDraft({projectId,ownerId:input.ownerId,commandId:cycleId(cycle*10+7),expectedDraft:edited.draft,document}),/DRAFT_RESERVED/);
+  cf.c.remote={...cf.c.remote,revision:cf.c.remote.revision+1,display_name:reserved.reservation.payload.displayName,document:structuredClone(reserved.reservation.payload.document),asset_paths:reserved.reservation.payload.assetPaths};cf.c.session.revision=cf.c.remote.revision;
+  completed=await completeBase(reserved.reservation);completedRows.push(structuredClone(completed));
+  for(const h of completedRows)assert.deepEqual(await cb.readRequestHistory(projectId,h.requestId),h);
+  assert.equal(await cb.readDraft(projectId),null);assert.equal(await cb.readActiveSaveReservation(projectId),null);
+ }
+ assert.equal(cm.saveReservations.size,4);assert.equal(cm.resultAdoptions.size,4);assert.equal(cm.reservationTerminations.size,4);
+ for(const [id,row] of firstSnapshots)assert.deepEqual(cm.rows.get(id),row);
  const y=await setup(),expected=structuredClone(y.args.expectedReservation),pending=y.b.adoptReservedResult({...y.args,expectedReservation:expected});expected.createdAt='wrong';await pending;
  y.m.resultAdoptions.get(ids[4]).proposalSha256='b'.repeat(64);await assert.rejects(y.b.readResultAdoption(projectId),/CLOUD_ADOPTION_DIGEST/);
  }

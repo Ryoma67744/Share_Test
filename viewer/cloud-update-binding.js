@@ -46,12 +46,18 @@
    // Trusted Base instance rereads original bytes and scientific round-trips.
    const prepared=await provenance.prepare({enableDevelopment:true,baseStore,projectId:b.projectId,initialHistory:row,subtle,signal});active();
    if(!same(prepared,expected))throw fail('CLOUD_BINDING_RESERVATION_CHANGED');
+   if(b.reservation.draft.cycleStart){
+    const c=b.reservation.draft.cycleStart,previous=await updateJournal.read(c.previousRequestId,{signal});active();
+    if(!previous?.provenance)throw fail('CLOUD_BINDING_COMPLETED_HISTORY_REQUIRED');
+    const completed=await recoverCompletedRequest({enableDevelopment:true,expectedProvenance:previous.provenance,initialJournal,storage,baseStore,updateJournal,subtle,signal});active();
+    if(completed.history.termination.terminationSha256!==c.previousTerminationSha256||completed.history.termination.terminalJournalSha256!==c.terminalJournalSha256||completed.history.reservation.draftSha256!==c.previousDraftSha256)throw fail('CLOUD_BINDING_COMPLETED_HISTORY_CHANGED');
+   }
    await history();await authority();
   }
   await sources();active();
   // Separate databases cannot commit atomically. An ambiguous result keeps both
   // reservation and journal claim; retry only the same expected proof/request.
-  const recorded=structuredClone(await updateJournal.claimReserved({provenance:expected,signal}));active();
+  const recorded=structuredClone(await updateJournal.claimReserved({provenance:expected,signal,...(b.reservation.draft.cycleStart?{beforeCommit:sources}:{})}));active();
   if(!recorded||recorded.kind!=='cloud-reserved-update-development'||!same(recorded.provenance,expected))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
   await sources();
   const after=structuredClone(await updateJournal.read(b.requestId,{signal}));active();
@@ -580,6 +586,29 @@
   await origin();
   return {state:'recovered-completed-update-history',cacheState:'revalidation-required',row,history};
  }
+ // Start a new generation only from actual completed history. Capturing the
+ // latest candidate may commit before the atomic draft transition; retry keeps
+ // that snapshot and the same command IDs, without releasing old evidence.
+ async function beginNextWorkingCopy(args={}){
+  if(args.enableDevelopment!==true)throw fail('CLOUD_BINDING_DISABLED');
+  const expected=provenance.validatePrepared(args.expectedProvenance),frozen={...args,expectedProvenance:expected},b=expected.binding;
+  const {baseStore,storage,signal,snapshotId,selectionId,draftId,ownerId,commandId,client,masterPassword}=frozen;
+  if(typeof baseStore?.beginNextDraft!=='function'||typeof baseStore?.read!=='function'||typeof baseStore?.capture!=='function'||typeof storage?.readCloudAuthority!=='function')throw fail('CLOUD_BINDING_INPUT');
+  const active=()=>{if(signal?.aborted)throw fail('CLOUD_BINDING_CANCELLED');};
+  const completed=await recoverCompletedRequest(frozen);active();
+  const baseline=structuredClone(await storage.readCloudAuthority(b.origin.localId));active();
+  async function guard(){
+   const value=await recoverCompletedRequest(frozen);active();
+   if(!same(value,completed))throw fail('CLOUD_BINDING_COMPLETED_HISTORY_CHANGED');
+   if(!same(await storage.readCloudAuthority(b.origin.localId),baseline))throw fail('CLOUD_BINDING_BASELINE_CHANGED');active();
+  }
+  const existing=await baseStore.read(snapshotId,{signal});active();
+  if(!existing){try{await baseStore.capture({snapshotId,projectId:b.projectId,client,masterPassword,signal});}catch(e){if(e.code!=='CLOUD_BASE_EXISTS')throw e;}active();}
+  await guard();
+  const result=await baseStore.beginNextDraft({projectId:b.projectId,draftId,ownerId,commandId,selectionId,snapshotId,expectedHistory:completed.history,client,masterPassword,signal,beforeCommit:guard});active();
+  await guard();
+  return {state:'started-next-cloud-working-copy',cacheState:'revalidation-required',result};
+ }
  // Complete the Base reservation only after a durable, evidence-bound journal
  // termination. Recovery verifies historical bytes and never contacts remote.
  async function terminateReservedReservation(args={}){
@@ -637,5 +666,5 @@
   await guard();
   return {state:alreadyTerminated?'terminated-reserved-reservation-history':'terminated-reserved-reservation',cacheState:'revalidation-required',alreadyTerminated,termination,row:start};
  }
- return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult,prepareResultAdoption,adoptReservedResult,verifyResultAdoption,resolveReservedResult,verifyResolvedResultForClosure,recordResolvedClosure,prepareBaseClosure,recordBaseClosure,verifyBaseClosure,prepareClaimTermination,terminateReservedClaim,terminateReservedReservation,recoverCompletedRequest};
+ return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult,prepareResultAdoption,adoptReservedResult,verifyResultAdoption,resolveReservedResult,verifyResolvedResultForClosure,recordResolvedClosure,prepareBaseClosure,recordBaseClosure,verifyBaseClosure,prepareClaimTermination,terminateReservedClaim,terminateReservedReservation,recoverCompletedRequest,beginNextWorkingCopy};
 });

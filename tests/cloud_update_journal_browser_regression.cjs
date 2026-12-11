@@ -1,6 +1,6 @@
 'use strict';
 // Isolated real IndexedDB databases and synthetic originals only. No Supabase.
-const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),path=require('node:path'),{createHash}=require('node:crypto');
+const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),path=require('node:path'),{createHash,randomUUID}=require('node:crypto');
 const {chromium}=require('playwright');
 const root=path.resolve(__dirname,'..');
 const scripts=['project-store-safety.js',...['project-archive.js','msi-ratio-model.js','cloud-migration-preview.js','cloud-integrity.js','cloud-document.js','cloud-scientific-restore.js','cloud-save-preflight.js','cloud-pending-journal.js','cloud-pending-recovery.js','cloud-authority.js','cloud-pending-resolution.js','cloud-latest-candidate.js','cloud-base-store.js','cloud-update-provenance.js','cloud-update-journal.js','cloud-update-binding.js'].map(n=>'viewer/'+n)];
@@ -90,7 +90,7 @@ window.journalUpgradeFixture=async({rows,provenance,blocked,oldVersion})=>{
  if(blocked){try{await upgraded.read(rows[0].id);blockedError='unexpected';}catch(e){blockedError=e.code||e.message;}finally{old.close();}}
  const retained=await Promise.all(rows.map(row=>upgraded.read(row.id)));
  const reserved=await upgraded.claimReserved({provenance});
- const db=await open(name,7),version=db.version,stores=[...db.objectStoreNames];db.close();
+ const db=await open(name,8),version=db.version,stores=[...db.objectStoreNames];db.close();
  let oldError;try{const stale=await open(name,oldVersion);stale.close();oldError='unexpected';}catch(e){oldError=e.name;}
  return {blockedError,changes,version,stores,oldError,retained,reserved};
 };
@@ -219,11 +219,11 @@ async function main(){
   assert.equal(recovered.activeLocalId,fourth.localId);assert.equal(recovered.state,'pending');
   assert.deepEqual(await a.evaluate(x=>snapshot(x),fourth),fourthBefore);
 
-  for(const oldVersion of [1,2,3,4,5,6])for(const blocked of [false,true]){
+  for(const oldVersion of [1,2,3,4,5,6,7])for(const blocked of [false,true]){
    const previousRows=structuredClone(oldVersion>=2?[retained[0],afterLoss,reservedRetained[0]]:[retained[0],afterLoss]);
    if(oldVersion===3)previousRows[2].sendAttempt={protocol:1,attemptId:'12121212-1212-4212-8212-121212121212',requestId:proof.binding.requestId,bindingSha256:proof.bindingSha256,startedAt:receipt.updated_at};
    const upgraded=await a.evaluate(value=>journalUpgradeFixture(value),{rows:previousRows,provenance:proof,blocked,oldVersion});
-   assert.equal(upgraded.version,7);assert.deepEqual(upgraded.stores,['requests']);
+   assert.equal(upgraded.version,8);assert.deepEqual(upgraded.stores,['requests']);
    assert.equal(upgraded.changes,1);assert.equal(upgraded.oldError,'VersionError');
    assert.equal(upgraded.blockedError,blocked?'CLOUD_UPDATE_BLOCKED':null);
    assert.deepEqual(upgraded.retained,previousRows,'v1/v2/v3 upgrade retains legacy/reserved rows and receipts');
@@ -598,12 +598,12 @@ async function main(){
     db.close();
     const originalBytes=async rows=>Promise.all(rows.snapshots.flatMap(row=>row.originals.map(async o=>await o.blob.text())));
     const sameRows=JSON.stringify(saved)===JSON.stringify(after),sameOriginals=JSON.stringify(await originalBytes(saved))===JSON.stringify(await originalBytes(after));
-    let oldVersionError=null;if(version===8)try{const stale=await open(target,7);stale.close();}catch(e){oldVersionError=e.name;}
+    let oldVersionError=null;if(version===9)try{const stale=await open(target,7);stale.close();}catch(e){oldVersionError=e.name;}
     return {error,history,active,version,hasHead,head,sameRows,sameOriginals,oldVersionError};
    },{sourceName:sendBaseDb,projectId:sendProof.binding.projectId,requestId:sendProof.binding.requestId,mode});
    assert.equal(migration.sameRows,true,mode);assert.equal(migration.sameOriginals,true,mode);
    if(mode==='normal'||mode==='blocked'){
-    assert.equal(migration.version,8);assert.equal(migration.hasHead,true);assert.equal(migration.oldVersionError,'VersionError');assert.equal(migration.error,mode==='blocked'?'CLOUD_BASE_BLOCKED':null);assert.equal(migration.active,null);assert.deepEqual(migration.history,histories[0]);
+    assert.equal(migration.version,9);assert.equal(migration.hasHead,true);assert.equal(migration.oldVersionError,'VersionError');assert.equal(migration.error,mode==='blocked'?'CLOUD_BASE_BLOCKED':null);assert.equal(migration.active,null);assert.deepEqual(migration.history,histories[0]);
     assert.deepEqual(migration.head,{projectId:sendProof.binding.projectId,requestId:sendProof.binding.requestId,selectionGeneration:histories[0].reservation.draft.baseSelection.generation});
    }else{
     assert.equal(migration.version,7);assert.equal(migration.hasHead,false);assert.equal(migration.error,{corrupt:'CLOUD_RESERVATION_TERMINATION_CORRUPT',orphan:'CLOUD_ADOPTION_CORRUPT',duplicate:'CLOUD_REQUEST_CATALOG_CORRUPT',quota:'QuotaExceededError'}[mode]);
@@ -659,6 +659,73 @@ async function main(){
   const resolveRace=page=>page.evaluate(async input=>{const j=CloudUpdateJournal.create({dbName:'cloud-update-dev-resolution-race',enableDevelopment:true});return j.resolveResultAdoption(input);},{expectedRow:linkedRow,adoption:closed.adoption.adoption});
   const races=await Promise.all([resolveRace(a),resolveRace(b)]);assert.deepEqual(races[0],races[1]);assert.equal(races[0].state,'resolved');
   assert.deepEqual(await resolveRace(a),races[0]);
+  // End-to-end next cycles use real Base/project/initial/update databases and
+  // synthetic remote revision CAS. Old completed proofs stay recoverable.
+  const cycleStep=(page,phase,previousProof,ids,remote,receipt)=>page.evaluate(async({phase,proof,ids,remote,receipt,name,original})=>{
+   const baseStore=CloudBaseStore.create({dbName:name,enableDevelopment:true});let saves=0;
+   const client={getProject:async()=>structuredClone(remote),readSession:async(pw,id,revision)=>({protocol:1,bucket:'cloud-originals-v1',project_id:id,revision,token:'a'.repeat(64),expires_at:new Date(Date.now()+60000).toISOString()}),download:async()=>new Blob([original]),recoverReceipt:async()=>structuredClone(receipt),
+    uploadSession:async(pw,id,requestId)=>({protocol:1,bucket:'cloud-originals-v1',object_prefix:id+'/'+requestId+'/',token:'a'.repeat(64),expires_at:new Date(Date.now()+60000).toISOString()}),
+    saveProject:async(pw,input)=>{if(input.expectedRevision!==remote.revision)throw Error('synthetic revision conflict');saves++;receipt={protocol:1,id:input.projectId,request_id:input.requestId,revision:remote.revision+1,updated_at:new Date().toISOString()};remote={protocol:1,id:input.projectId,revision:receipt.revision,updated_at:receipt.updated_at,display_name:input.displayName,document:structuredClone(input.document),asset_paths:structuredClone(input.assetPaths)};if(phase==='send-lost')throw Error('synthetic next save response lost');return structuredClone(receipt);}};
+   const input={enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal:updates,client,masterPassword:'synthetic-next-cycle',...ids};
+   const add=IDBObjectStore.prototype.add;
+   if(phase==='quota')IDBObjectStore.prototype.add=function(v,...a){if(this.name==='draftHistory')throw new DOMException('synthetic next draft quota','QuotaExceededError');return add.call(this,v,...a);};
+   if(phase==='lost'){const start=baseStore.beginNextDraft;baseStore.beginNextDraft=async a=>{await start(a);throw Error('next draft response lost');};}
+   try{
+    if(['begin','quota','lost'].includes(phase))return {result:await CloudUpdateBinding.beginNextWorkingCopy(input)};
+    if(phase==='prepare'){
+     const current=await baseStore.readDraft(proof.binding.projectId),document=structuredClone(current.draft.document);document.project.displayName='Repeated synthetic '+remote.revision;
+     const edited=await baseStore.updateDraft({projectId:proof.binding.projectId,ownerId:ids.ownerId,commandId:ids.editCommandId,expectedDraft:current.draft,document});
+     const reservation=await baseStore.reserveDraftSave({projectId:proof.binding.projectId,ownerId:ids.ownerId,requestId:ids.requestId,expectedDraft:edited.draft,client,masterPassword:input.masterPassword});
+     const prepared=await CloudUpdateProvenance.prepare({enableDevelopment:true,baseStore,projectId:proof.binding.projectId,initialHistory:await journal.read(proof.binding.projectId)});
+     return {proof:prepared,reservation};
+    }
+    if(phase==='send'||phase==='send-lost')return {result:await CloudUpdateBinding.sendReserved({...input,attemptId:crypto.randomUUID()}),remote,receipt,saves};
+    if(phase==='recover-receipt')return {result:await CloudUpdateBinding.recoverReservedReceipt(input),remote,receipt,saves};
+    if(phase==='finish'){
+     for(const method of ['adoptReservedResult','resolveReservedResult','recordResolvedClosure','recordBaseClosure','terminateReservedClaim','terminateReservedReservation'])await CloudUpdateBinding[method](input);
+     return {result:await CloudUpdateBinding.recoverCompletedRequest(input),remote,receipt,saves};
+    }
+    if(phase==='recover')return {result:await CloudUpdateBinding.recoverCompletedRequest({...input,client:{getProject(){throw Error('historical network');}}})};
+    throw Error('unknown phase');
+   }catch(e){return {error:typeof e.code==='string'?e.code:e.name,message:e.message,saves,remote,receipt};}
+   finally{IDBObjectStore.prototype.add=add;}
+  },{phase,proof:previousProof,ids,remote,receipt,name:sendBaseDb,original:syntheticOriginal});
+  let cycleProof=sendProof,cycleReceipt=sentResult.result.row.receiptEvidence.receipt;
+  let cycleRemote={protocol:1,id:sendProof.binding.projectId,revision:cycleReceipt.revision,updated_at:cycleReceipt.updated_at,display_name:sendProof.binding.reservation.payload.displayName,document:structuredClone(sendProof.binding.reservation.payload.document),asset_paths:structuredClone(sendProof.binding.reservation.payload.assetPaths)};
+  const allProofs=[sendProof],allCompleted=[completedResults[0].result];
+  for(let cycle=0;cycle<2;cycle++){
+   // Another device may have advanced the remote before starting new work.
+   cycleRemote={...cycleRemote,revision:cycleRemote.revision+1,updated_at:new Date().toISOString()};
+   let ids=Object.fromEntries(['draftId','ownerId','commandId','selectionId','snapshotId','editCommandId','requestId'].map(k=>[k,randomUUID()]));
+   const oldSelection=await a.evaluate(id=>CloudBaseStore.create({dbName:id.name,enableDevelopment:true}).readSelection(id.projectId),{name:sendBaseDb,projectId:sendProof.binding.projectId});
+   if(cycle===0){
+    const quota=await cycleStep(a,'quota',cycleProof,ids,cycleRemote,cycleReceipt);assert.equal(quota.error,'QuotaExceededError');
+    assert.deepEqual(await a.evaluate(id=>CloudBaseStore.create({dbName:id.name,enableDevelopment:true}).readSelection(id.projectId),{name:sendBaseDb,projectId:sendProof.binding.projectId}),oldSelection);
+    const lost=await cycleStep(a,'lost',cycleProof,ids,cycleRemote,cycleReceipt);assert.match(lost.message,/next draft response lost/);
+   }
+   if(cycle===1){
+    const alternatives=[ids,{...ids,draftId:randomUUID(),commandId:randomUUID(),selectionId:randomUUID()}];
+    const race=await Promise.all([a,b].map((page,i)=>cycleStep(page,'begin',cycleProof,alternatives[i],cycleRemote,cycleReceipt)));
+    assert.equal(race.filter(x=>x.result).length,1,JSON.stringify(race));assert.equal(race.find(x=>x.error).error,'CLOUD_DRAFT_CYCLE_STALE');ids=alternatives[race.findIndex(x=>x.result)];
+   }
+   const starts=await Promise.all([a,b].map(page=>cycleStep(page,'begin',cycleProof,ids,cycleRemote,cycleReceipt)));
+   assert.equal(starts[0].error,undefined,JSON.stringify(starts[0]));assert.deepEqual(starts[0],starts[1]);assert.equal(starts[0].result.result.draft.baseSelection.observedRevision,cycleRemote.revision);
+   await a.reload();await a.waitForFunction(()=>window.ready);assert.deepEqual(await cycleStep(a,'begin',cycleProof,ids,cycleRemote,cycleReceipt),starts[0]);
+   const prepared=await cycleStep(a,'prepare',cycleProof,ids,cycleRemote,cycleReceipt);assert.equal(prepared.error,undefined,JSON.stringify(prepared));cycleProof=prepared.proof;
+   if(cycle===0){
+    const lost=await cycleStep(a,'send-lost',cycleProof,ids,cycleRemote,cycleReceipt);assert.match(lost.message,/next save response lost/);assert.equal(lost.saves,1);cycleRemote=lost.remote;cycleReceipt=lost.receipt;
+    const retry=await cycleStep(b,'send',cycleProof,ids,cycleRemote,cycleReceipt);assert.equal(retry.error,'CLOUD_BINDING_ATTEMPT_REQUIRES_RECOVERY');assert.equal(retry.saves,0);
+    await a.reload();await a.waitForFunction(()=>window.ready);const recovered=await cycleStep(a,'recover-receipt',cycleProof,ids,cycleRemote,cycleReceipt);assert.equal(recovered.error,undefined,JSON.stringify(recovered));assert.equal(recovered.saves,0);
+   }else{
+    const sends=await Promise.all([a,b].map(page=>cycleStep(page,'send',cycleProof,ids,cycleRemote,cycleReceipt)));
+    const sent=sends.find(x=>x.result);assert.ok(sent,JSON.stringify(sends));assert.equal(sends.filter(x=>x.result).length,1);assert.equal(sends.reduce((n,x)=>n+(x.saves||0),0),1);assert.ok(['CLOUD_UPDATE_RECOVERY_REQUIRED','CLOUD_BINDING_ATTEMPT_REQUIRES_RECOVERY','CLOUD_BINDING_JOURNAL_CHANGED'].includes(sends.find(x=>x.error).error),JSON.stringify(sends));cycleRemote=sent.remote;cycleReceipt=sent.receipt;
+   }
+
+   const finished=await cycleStep(a,'finish',cycleProof,ids,cycleRemote,cycleReceipt);assert.equal(finished.error,undefined,JSON.stringify(finished));allProofs.push(cycleProof);allCompleted.push(finished.result);
+   await b.reload();await b.waitForFunction(()=>window.ready);
+   for(let i=0;i<allProofs.length;i++)assert.deepEqual((await cycleStep(b,'recover',allProofs[i],{},cycleRemote,cycleReceipt)).result,allCompleted[i]);
+  }
+  assert.deepEqual(await a.evaluate(x=>snapshot(x),sixth),sixthBefore,'initial authority and original project remain frozen across cycles');
   assert.deepEqual(errors,[]);
   console.log('Cloud update journal browser: PASS (legacy/reserved two-tab exclusion, exact retry, restart, lost response, quota rollback, one-way send attempts, v1/v2/v3/v4 upgrade, adoption-bound resolution/recovery and immutable original history/bytes)');
  }finally{if(browser)await browser.close();await new Promise(r=>server.close(r));}

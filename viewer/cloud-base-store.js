@@ -34,10 +34,15 @@
   }
   const draftKeys=['id','draftId','ownerId','projectId','protocol','kind','generation','previousCommandId','previousDraftSha256','baseSelection','document','documentSha256','createdAt','updatedAt','cacheState'];
   function validateDraft(row){
-   if(!exact(row,draftKeys)||!uuid(row.id)||!uuid(row.draftId)||!uuid(row.ownerId)||!uuid(row.projectId)||row.protocol!==1||row.kind!=='cloud-working-draft-development'||!positive(row.generation)||!hash(row.documentSha256)||!stamp(row.createdAt)||!stamp(row.updatedAt)||row.cacheState!=='revalidation-required')throw fail('CLOUD_DRAFT_CORRUPT');
+   if(!exact(row,[...draftKeys,...(Object.hasOwn(row||{},'cycleStart')?['cycleStart']:[])])||!uuid(row.id)||!uuid(row.draftId)||!uuid(row.ownerId)||!uuid(row.projectId)||row.protocol!==1||row.kind!=='cloud-working-draft-development'||!positive(row.generation)||!hash(row.documentSha256)||!stamp(row.createdAt)||!stamp(row.updatedAt)||row.cacheState!=='revalidation-required')throw fail('CLOUD_DRAFT_CORRUPT');
    validateSelection(row.baseSelection);
    if(row.baseSelection.projectId!==row.projectId)throw fail('CLOUD_DRAFT_CORRUPT');
    if(row.generation===1?(row.previousCommandId!==null||row.previousDraftSha256!==null||row.createdAt!==row.updatedAt):(!uuid(row.previousCommandId)||row.previousCommandId===row.id||!hash(row.previousDraftSha256)))throw fail('CLOUD_DRAFT_CORRUPT');
+   if(Object.hasOwn(row,'cycleStart')){
+    const c=row.cycleStart;
+    if(!exact(c,['protocol','previousRequestId','previousTerminationSha256','terminalJournalSha256','previousDraftId','previousCommandId','previousDraftSha256','firstCommandId','firstGeneration'])||c.protocol!==1||![c.previousRequestId,c.previousDraftId,c.previousCommandId,c.firstCommandId].every(uuid)||![c.previousTerminationSha256,c.terminalJournalSha256,c.previousDraftSha256].every(hash)||!positive(c.firstGeneration)||c.firstGeneration<2||row.generation<c.firstGeneration||row.draftId===c.previousDraftId)throw fail('CLOUD_DRAFT_CYCLE_CORRUPT');
+    if(row.generation===c.firstGeneration&&(row.id!==c.firstCommandId||row.previousCommandId!==c.previousCommandId||row.previousDraftSha256!==c.previousDraftSha256||row.createdAt!==row.updatedAt))throw fail('CLOUD_DRAFT_CYCLE_CORRUPT');
+   }
    doc.validateDocument({document:row.document,projectId:row.projectId,assetPaths:row.document?.originalManifest?.assets?.map(a=>a.path)});
   }
   const reservationKeys=['id','protocol','kind','state','createdAt','projectId','draftId','draft','draftSha256','payload','payloadSha256','cacheState'];
@@ -102,24 +107,31 @@
   function requestHead(reservation){
    return {projectId:reservation.projectId,requestId:reservation.id,selectionGeneration:reservation.draft.baseSelection.generation};
   }
-  // v8 separates the project reference from immutable request-addressed rows.
-  // Until next-cycle activation exists, more than one request remains invalid:
-  // removing a physical unique index must not silently loosen the protocol.
+  // History stays request-addressed; only the newest reservation is current.
+  // Every predecessor must have durable termination and a linked next draft.
   function catalogRows(rows,projectId){
-   if(requestStores.some(n=>rows[n].length>1))throw fail('CLOUD_REQUEST_CATALOG_CORRUPT');
-   const [reservation,adoption,closure,termination]=requestStores.map(n=>rows[n][0]||null);
-   for(const row of [reservation,adoption,closure,termination])if(row&&row.projectId!==projectId)throw fail('CLOUD_REQUEST_CATALOG_CORRUPT');
-   if(reservation)validateReservation(reservation);
-   if(adoption){validateAdoption(adoption);if(!reservation||canonical(adoption.reservation)!==canonical(reservation))throw fail('CLOUD_ADOPTION_CORRUPT');}
-   if(closure){validateClosure(closure);if(!adoption||closure.id!==adoption.id||closure.adoptionSha256!==adoption.adoptionSha256)throw fail('CLOUD_CLOSURE_CORRUPT');}
-   if(termination){validateReservationTermination(termination);if(!closure||canonical(termination.closure)!==canonical(closure))throw fail('CLOUD_RESERVATION_TERMINATION_CORRUPT');}
-   return {reservation,adoption,closure,termination};
+   const reservations=rows.saveReservations.slice().sort((a,b)=>a.draft.baseSelection.generation-b.draft.baseSelection.generation),ids=new Set(),groups=[];
+   if(reservations.slice(1).some(r=>!r.draft?.cycleStart))throw fail('CLOUD_REQUEST_CATALOG_CORRUPT');
+   for(const r of reservations){
+    validateReservation(r);if(r.projectId!==projectId||ids.has(r.id))throw fail('CLOUD_REQUEST_CATALOG_CORRUPT');ids.add(r.id);
+    const find=name=>{const matches=rows[name].filter(v=>v.id===r.id);if(matches.length>1)throw fail('CLOUD_REQUEST_CATALOG_CORRUPT');return matches[0]||null;};
+    const a=find('resultAdoptions'),c=find('resultClosures'),t=find('reservationTerminations');
+    if(a){validateAdoption(a);if(canonical(a.reservation)!==canonical(r))throw fail('CLOUD_ADOPTION_CORRUPT');}
+    if(c){validateClosure(c);if(!a||c.projectId!==projectId||c.adoptionSha256!==a.adoptionSha256)throw fail('CLOUD_CLOSURE_CORRUPT');}
+    if(t){validateReservationTermination(t);if(!c||canonical(t.closure)!==canonical(c))throw fail('CLOUD_RESERVATION_TERMINATION_CORRUPT');}
+    const previous=groups.at(-1);
+    if(previous){const start=r.draft.cycleStart;if(!previous.termination||!start||start.previousRequestId!==previous.reservation.id||start.previousTerminationSha256!==previous.termination.terminationSha256||start.terminalJournalSha256!==previous.termination.terminalJournalSha256||r.draft.baseSelection.generation!==previous.adoption.selection.generation+1)throw fail('CLOUD_REQUEST_CATALOG_CORRUPT');}
+    else if(r.draft.cycleStart)throw fail('CLOUD_REQUEST_CATALOG_CORRUPT');
+    groups.push({reservation:r,adoption:a,closure:c,termination:t});
+   }
+   for(const name of requestStores.slice(1))if(rows[name].some(r=>!ids.has(r.id)))throw fail({resultAdoptions:'CLOUD_ADOPTION_CORRUPT',resultClosures:'CLOUD_CLOSURE_CORRUPT',reservationTerminations:'CLOUD_RESERVATION_TERMINATION_CORRUPT'}[name]);
+   return {...(groups.at(-1)||{reservation:null,adoption:null,closure:null,termination:null}),requestCatalog:groups};
   }
   function checkRequestHead(head,reservation){
    if(reservation?canonical(head)!==canonical(requestHead(reservation)):head!==null)throw fail('CLOUD_REQUEST_HEAD_CORRUPT');
   }
   function open(){return new Promise((resolve,reject)=>{
-   const r=indexedDB.open(dbName,8);let blocked=false,upgradeError;
+   const r=indexedDB.open(dbName,9);let blocked=false,upgradeError;
    r.onblocked=()=>{blocked=true;reject(fail('CLOUD_BASE_BLOCKED'));};
    r.onupgradeneeded=event=>{
     const db=r.result,tx=r.transaction;
@@ -265,7 +277,7 @@
             const catalog={};let remaining=requestStores.length;
             for(const name of requestStores)request(tx.objectStore(name).index('byProject').getAll(projectId),rows=>{
              catalog[name]=rows;if(--remaining)return;
-             const {reservation,adoption,closure,termination}=catalogRows(catalog,projectId);
+             const {reservation,adoption,closure,termination,requestCatalog}=catalogRows(catalog,projectId);
              get(requestHeads,projectId,currentRequest=>{
               checkRequestHead(currentRequest,reservation);
               // Select by the explicit request reference, never by index.get's
@@ -273,7 +285,7 @@
               const finishRequest=pointed=>{
                if(canonical(pointed)!==canonical(reservation))throw fail('CLOUD_REQUEST_HEAD_CORRUPT');
                const withRequested=requestedReservation=>{
-                result={currentRequest,termination,closure,head,headHistory,history:entry,snapshot,projectHistory,draftHead,draftRows,command,reservation:pointed,requestedReservation,adoption};
+                result={requestCatalog,currentRequest,termination,closure,head,headHistory,history:entry,snapshot,projectHistory,draftHead,draftRows,command,reservation:pointed,requestedReservation,adoption};
                 assertAdoptionState(result,projectId);
                 assertState(result,projectId);assertDraftState(result,projectId);assertReservationState(result,projectId);
                 if(commit)result=commit(result,heads,history,draftHeads,draftHistory,reservations,adoptions,closures,terminations,requestHeads);
@@ -351,12 +363,21 @@
    return selectionResult(recorded);
   }
   function assertDraftState(value,projectId){
-   const rows=value.draftRows.slice().sort((a,b)=>a.generation-b.generation);
+   const rows=value.draftRows.slice().sort((a,b)=>a.generation-b.generation),drafts=new Set();
    for(let i=0;i<rows.length;i++){
-    const r=rows[i];validateDraft(r);
-    if(r.projectId!==projectId||r.generation!==i+1||r.previousCommandId!==(i?rows[i-1].id:null)||r.draftId!==rows[0].draftId||r.ownerId!==rows[0].ownerId||r.createdAt!==rows[0].createdAt||canonical(r.baseSelection)!==canonical(value.adoption?value.adoption.reservation.draft.baseSelection:value.head))throw fail('CLOUD_DRAFT_CORRUPT');
+    const r=rows[i],previous=rows[i-1];validateDraft(r);
+    if(r.projectId!==projectId||r.generation!==i+1||r.previousCommandId!==(previous?.id||null)||!value.projectHistory.some(h=>canonical(h)===canonical(r.baseSelection)))throw fail('CLOUD_DRAFT_CORRUPT');
+    if(!previous){if(r.cycleStart)throw fail('CLOUD_DRAFT_CYCLE_CORRUPT');drafts.add(r.draftId);}
+    else if(r.draftId===previous.draftId){
+     if(r.ownerId!==previous.ownerId||r.createdAt!==previous.createdAt||canonical(r.baseSelection)!==canonical(previous.baseSelection)||canonical(r.cycleStart||null)!==canonical(previous.cycleStart||null))throw fail('CLOUD_DRAFT_CORRUPT');
+    }else{
+     const c=r.cycleStart,g=value.requestCatalog.find(g=>g.reservation.id===c?.previousRequestId);
+     if(drafts.has(r.draftId)||!c||c.firstCommandId!==r.id||c.firstGeneration!==r.generation||!g?.termination||canonical(g.reservation.draft)!==canonical(previous)||c.previousDraftId!==previous.draftId||c.previousCommandId!==previous.id||c.previousDraftSha256!==g.reservation.draftSha256||c.previousTerminationSha256!==g.termination.terminationSha256||c.terminalJournalSha256!==g.termination.terminalJournalSha256||r.baseSelection.previousSelectionId!==g.adoption.selection.id||r.baseSelection.generation!==g.adoption.selection.generation+1)throw fail('CLOUD_DRAFT_CYCLE_CORRUPT');
+     drafts.add(r.draftId);
+    }
    }
    if(canonical(value.draftHead)!==canonical(rows.at(-1)||null))throw fail('CLOUD_DRAFT_CORRUPT');
+   if(value.draftHead){const sameRequest=value.reservation?.draftId===value.draftHead.draftId,target=sameRequest&&value.adoption?value.adoption.selection:value.draftHead.baseSelection;if(canonical(value.head)!==canonical(target))throw fail('CLOUD_DRAFT_CORRUPT');}
    if(value.command!==null)validateDraft(value.command);
   }
   async function draftDigest(value,domain,signal){
@@ -385,7 +406,7 @@
   async function readDraft(projectId,{signal}={}){
    if(!uuid(projectId))throw fail('CLOUD_DRAFT_INPUT');
    const value=await selectionTransaction({projectId,signal});active(signal);
-   return value.draftHead&&!value.adoption?verifyDraft(value.draftHead,value.snapshot,signal):null;
+   return value.draftHead&&!(value.adoption&&value.reservation?.draftId===value.draftHead.draftId)?verifyDraft(value.draftHead,value.snapshot,signal):null;
   }
   async function checkedDraftCommit(request,entry,metadata,check){
    const recorded=await selectionTransaction({...request,commit:(value,heads,history,draftHeads,draftHistory)=>{
@@ -419,6 +440,40 @@
    await verifyDraft(entry,snapshot,signal);
    return checkedDraftCommit(request,entry,snapshotMetadata(snapshot),check);
   }
+  async function beginNextDraft({projectId,draftId,ownerId,commandId,selectionId,snapshotId,expectedHistory,client,masterPassword,signal,beforeCommit}={}){
+   if(![projectId,draftId,ownerId,commandId,selectionId,snapshotId].every(uuid)||(beforeCommit!==undefined&&typeof beforeCommit!=='function'))throw fail('CLOUD_DRAFT_CYCLE_INPUT');
+   const expected=structuredClone(expectedHistory);
+   if(!exact(expected,['state','cacheState','projectId','requestId','reservation','adoption','closure','termination'])||expected.state!=='verified-cloud-request-history'||expected.cacheState!=='revalidation-required'||expected.projectId!==projectId||!expected.termination)throw fail('CLOUD_DRAFT_CYCLE_INPUT');
+   const actual=await readRequestHistory(projectId,expected.requestId,{signal});
+   if(canonical(actual)!==canonical(expected))throw fail('CLOUD_DRAFT_CYCLE_STALE');
+   const previous=expected.reservation.draft,old=expected.adoption.selection;
+   if(draftId===previous.draftId||commandId===previous.id||selectionId===old.id)throw fail('CLOUD_DRAFT_CYCLE_INPUT');
+   const generation=previous.generation+1;if(!positive(generation))throw fail('CLOUD_DRAFT_CYCLE_INPUT');
+   const cycleStart={protocol:1,previousRequestId:expected.requestId,previousTerminationSha256:expected.termination.terminationSha256,terminalJournalSha256:expected.termination.terminalJournalSha256,previousDraftId:previous.draftId,previousCommandId:previous.id,previousDraftSha256:await draftDigest(previous,'cloud-working-draft-v1',signal),firstCommandId:commandId,firstGeneration:generation};
+   const request={projectId,snapshotId,selectionId,commandId,signal};
+   function check(value){
+    if(value.command){const h=value.command;if(h.draftId!==draftId||h.ownerId!==ownerId||canonical(h.cycleStart)!==canonical(cycleStart)||h.baseSelection.id!==selectionId||h.baseSelection.snapshotId!==snapshotId||h.generation!==generation)throw fail('CLOUD_DRAFT_REPLAY');return h;}
+    if(value.draftRows.some(r=>r.draftId===draftId))throw fail('CLOUD_DRAFT_CYCLE_STALE');
+    if(canonical(value.reservation)!==canonical(expected.reservation)||canonical(value.adoption)!==canonical(expected.adoption)||canonical(value.closure)!==canonical(expected.closure)||canonical(value.termination)!==canonical(expected.termination)||canonical(value.head)!==canonical(old)||canonical(value.draftHead)!==canonical(previous)||value.history)throw fail('CLOUD_DRAFT_CYCLE_STALE');
+    return null;
+   }
+   const before=await selectionTransaction(request),prior=check(before);
+   if(prior)return verifyDraft(prior,before.snapshot,signal);
+   const snapshot=await revalidateRow({snapshotId,client,masterPassword,signal},projectId);
+   if(snapshot.snapshot.revision<old.observedRevision)throw fail('CLOUD_DRAFT_CYCLE_STALE');
+   const now=new Date().toISOString(),selection={id:selectionId,protocol:1,kind:'cloud-base-selection-development',projectId,generation:old.generation+1,previousSelectionId:old.id,previousSelectionSha256:await previousDigest(old,signal),snapshotId,snapshotSha256:snapshot.snapshotSha256,observedRevision:snapshot.snapshot.revision,selectedAt:now,cacheState:'revalidation-required'};
+   const document=structuredClone(snapshot.snapshot.document),entry={id:commandId,draftId,ownerId,projectId,protocol:1,kind:'cloud-working-draft-development',generation,previousCommandId:previous.id,previousDraftSha256:cycleStart.previousDraftSha256,baseSelection:selection,document,documentSha256:await draftDigest(document,'cloud-working-document-v1',signal),createdAt:now,updatedAt:now,cacheState:'revalidation-required',cycleStart};
+   validateSelection(selection);await verifyDraft(entry,snapshot,signal);const metadata=snapshotMetadata(snapshot);
+   if(beforeCommit)await beforeCommit();active(signal);
+   const recorded=await selectionTransaction({...request,commit:(value,heads,history,draftHeads,draftHistory)=>{
+    const replay=check(value);if(replay)return replay;
+    if(snapshotMetadata(value.snapshot)!==metadata)throw fail('CLOUD_BASE_LOCAL_CHANGED');
+    history.add(selection);heads.put(selection);draftHistory.add(entry);draftHeads.put(entry);return entry;
+   }});active(signal);
+   const after=await selectionTransaction(request);
+   if(canonical(after.command)!==canonical(recorded))throw fail('CLOUD_DRAFT_CYCLE_STALE');
+   return verifyDraft(recorded,after.snapshot,signal);
+  }
   async function updateDraft({projectId,ownerId,commandId,expectedDraft,document,signal}={}){
    if(!uuid(projectId)||!uuid(ownerId)||!uuid(commandId))throw fail('CLOUD_DRAFT_INPUT');
    const expected=structuredClone(expectedDraft),frozen=structuredClone(document);validateDraft(expected);
@@ -430,7 +485,7 @@
    function check(value){
     const h=value.command;
     if(h){if(h.projectId!==projectId||h.ownerId!==ownerId||h.draftId!==expected.draftId||h.generation!==generation||h.previousCommandId!==expected.id||h.previousDraftSha256!==previousSha256||h.documentSha256!==documentSha256||canonical(h.document)!==canonical(frozen))throw fail('CLOUD_DRAFT_REPLAY');return h;}
-    if(value.reservation)throw fail('CLOUD_DRAFT_RESERVED');
+    if(value.reservation&&(!value.termination||value.reservation.draftId===value.draftHead?.draftId))throw fail('CLOUD_DRAFT_RESERVED');
     if(canonical(value.head)!==canonical(expected.baseSelection)||canonical(value.draftHead)!==canonical(expected))throw fail('CLOUD_DRAFT_STALE');
     return null;
    }
@@ -445,7 +500,7 @@
   function assertReservationState(value,projectId){
    if(value.reservation){
     validateReservation(value.reservation);
-    if(value.reservation.projectId!==projectId||canonical(value.reservation.draft)!==canonical(value.draftHead))throw fail('CLOUD_SAVE_RESERVATION_CORRUPT');
+    if(value.reservation.projectId!==projectId||!value.draftRows.some(r=>canonical(r)===canonical(value.reservation.draft))||(value.reservation.draftId===value.draftHead?.draftId?canonical(value.reservation.draft)!==canonical(value.draftHead):!value.termination))throw fail('CLOUD_SAVE_RESERVATION_CORRUPT');
    }
    if(value.requestedReservation)validateReservation(value.requestedReservation);
   }
@@ -472,10 +527,10 @@
     const prior=value.requestedReservation;
     if(prior){
      if(prior.projectId!==projectId||canonical(prior.draft)!==canonical(expected))throw fail('CLOUD_SAVE_RESERVATION_REPLAY');
-     if(canonical(prior)!==canonical(value.reservation))throw fail('CLOUD_SAVE_RESERVATION_CORRUPT');
+     if(!value.requestCatalog.some(g=>canonical(g.reservation)===canonical(prior)))throw fail('CLOUD_SAVE_RESERVATION_CORRUPT');
      return prior;
     }
-    if(value.reservation)throw fail('CLOUD_DRAFT_RESERVED');
+    if(value.reservation&&(!value.termination||value.reservation.draftId===value.draftHead?.draftId))throw fail('CLOUD_DRAFT_RESERVED');
     if(canonical(value.head)!==canonical(expected.baseSelection)||canonical(value.draftHead)!==canonical(expected))throw fail('CLOUD_DRAFT_STALE');
     return null;
    }
@@ -490,7 +545,7 @@
     const existing=check(value);if(existing)return existing;
     validateBinding(value.snapshot,expected.baseSelection);
     if(snapshotMetadata(value.snapshot)!==metadata)throw fail('CLOUD_BASE_LOCAL_CHANGED');
-    reservations.add(entry);requestHeads.add(requestHead(entry));return entry;
+    reservations.add(entry);if(value.currentRequest)requestHeads.put(requestHead(entry));else requestHeads.add(requestHead(entry));return entry;
    }});active(signal);
    // The immutable reservation is the edit fence. Never remove it on a lost
    // response, cancellation or failed post-commit verification. It grants no
@@ -504,7 +559,7 @@
   function assertAdoptionState(value,projectId){
    const a=value.adoption;if(!a)return;
    validateAdoption(a);
-   if(a.projectId!==projectId||canonical(a.reservation)!==canonical(value.reservation)||canonical(a.reservation.draft)!==canonical(value.draftHead)||canonical(a.selection)!==canonical(value.head)||!value.projectHistory.some(h=>canonical(h)===canonical(a.reservation.draft.baseSelection)))throw fail('CLOUD_ADOPTION_CORRUPT');
+   if(a.projectId!==projectId||canonical(a.reservation)!==canonical(value.reservation)||(value.draftHead?.draftId===a.reservation.draftId&&canonical(a.selection)!==canonical(value.head))||!value.draftRows.some(r=>canonical(r)===canonical(a.reservation.draft))||!value.projectHistory.some(h=>canonical(h)===canonical(a.selection))||!value.projectHistory.some(h=>canonical(h)===canonical(a.reservation.draft.baseSelection)))throw fail('CLOUD_ADOPTION_CORRUPT');
   }
   async function verifyAdoption(row,signal,snapshots){
    validateAdoption(row);const unsigned=structuredClone(row);delete unsigned.adoptionSha256;
@@ -693,7 +748,7 @@
    return {state:'verified-cloud-request-history',cacheState:'revalidation-required',projectId,requestId,
     reservation:structuredClone(after.reservation),adoption:structuredClone(after.adoption),closure:structuredClone(after.closure),termination:structuredClone(after.termination)};
   }
-  return {readRequestHistory,terminateSaveReservation,readReservationTermination,readActiveSaveReservation,recordResultClosure,readResultClosure,adoptReservedResult,readResultAdoption,capture,captureExpected,read,revalidate,select,readSelection,beginDraft,readDraft,updateDraft,reserveDraftSave,readSaveReservation};
+  return {beginNextDraft,readRequestHistory,terminateSaveReservation,readReservationTermination,readActiveSaveReservation,recordResultClosure,readResultClosure,adoptReservedResult,readResultAdoption,capture,captureExpected,read,revalidate,select,readSelection,beginDraft,readDraft,updateDraft,reserveDraftSave,readSaveReservation};
  }
  // Structural metadata validation only; original bytes require an instance read.
   function validateClosure(row){

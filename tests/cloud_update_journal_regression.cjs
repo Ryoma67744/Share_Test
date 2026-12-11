@@ -93,7 +93,7 @@ function memoryUpdate(){
    return {get:id=>issue('get',id),getAll:()=>issue('getAll'),put:r=>issue('put',r),add:r=>issue('add',r)};
   }};return tx;
  }};
- control.indexedDB={open(name,version){assert.equal(version,7);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
+ control.indexedDB={open(name,version){assert.equal(version,8);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
  return control;
 }
 const Update=require('../viewer/cloud-update-journal.js');
@@ -857,6 +857,26 @@ async function main(){
  }
  let completedReads=0;await assert.rejects(Binding.terminateReservedReservation({...completedArgs,baseStore:{readRequestHistory:async()=>++completedReads===1?structuredClone(completedHistory):null}}),/COMPLETED_HISTORY_REQUIRED/);
  assert.deepEqual(await liveEnd.j.read(linked.id),liveDone.row);assert.deepEqual(await bindingArgs.initialJournal.read(projectId),initialCurrent);assert.equal(current.baseline.storageRevision,5);assert.equal(reservationEnd.state.writes,1);
+ // A nextCycleProof claim must identify the exact terminal predecessor and cannot fork.
+ async function nextProof(id){
+  const p=structuredClone(proof),r=p.binding.reservation,d=r.draft,previous=liveDone.row.provenance.binding.reservation,selection=liveDone.row.resolution.adoption.selection;
+  r.id=id;r.draftId=d.draftId='cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd';d.id='cacacaca-caca-4aca-8aca-cacacacacaca';d.generation=previous.draft.generation+1;d.previousCommandId=previous.draft.id;d.previousDraftSha256=previous.draftSha256;d.createdAt=d.updatedAt='2026-12-11T00:00:00Z';
+  d.baseSelection={...structuredClone(selection),id:'cbcbcbcb-cbcb-4bcb-8bcb-cbcbcbcbcbcb',generation:selection.generation+1,previousSelectionId:selection.id,previousSelectionSha256:await hash(selection,'cloud-base-selection-v1')};
+  d.document=structuredClone(previous.payload.document);d.documentSha256=await hash(d.document,'cloud-working-document-v1');
+  d.cycleStart={protocol:1,previousRequestId:previous.id,previousTerminationSha256:reservationDone.termination.terminationSha256,terminalJournalSha256:await hash(liveDone.row,'cloud-base-terminal-journal-v1'),previousDraftId:previous.draftId,previousCommandId:previous.draft.id,previousDraftSha256:previous.draftSha256,firstCommandId:d.id,firstGeneration:d.generation};
+  r.payload={projectId,requestId:id,expectedRevision:selection.observedRevision,displayName:d.document.project.displayName.trim(),document:structuredClone(d.document),assetPaths:d.document.originalManifest.assets.map(a=>a.path).sort()};r.payload.document.originalManifest.requestId=id;r.draftSha256=await hash(d,'cloud-working-draft-v1');r.payloadSha256=await hash(r.payload,'cloud-save-reservation-payload-v1');
+  p.binding.requestId=id;p.binding.workingCopy={draftId:d.draftId,ownerId:d.ownerId,commandId:d.id,generation:d.generation,selectionId:d.baseSelection.id,snapshotId:d.baseSelection.snapshotId,cloudRevision:r.payload.expectedRevision};p.bindingSha256=await hash(p.binding,'cloud-update-provenance-v1');return p;
+ }
+ const nextCycleProof=await nextProof('cececece-cece-4ece-8ece-cececececece');
+ function nextJournal(){const m=memoryUpdate();m.rows.set(linked.id,structuredClone(liveDone.row));return {m,j:Update.create({indexedDB:m.indexedDB,dbName:'cloud-update-dev-nextCycleProof',enableDevelopment:true,subtle:webcrypto.subtle})};}
+ const nextMissing=nextJournal();nextMissing.m.rows.delete(linked.id);await assert.rejects(nextMissing.j.claimReserved({provenance:nextCycleProof}),/NEXT_CYCLE_REQUIRED/);
+ const nextHash=nextJournal(),wrong=structuredClone(nextCycleProof);wrong.binding.reservation.draft.cycleStart.terminalJournalSha256='f'.repeat(64);wrong.binding.reservation.draftSha256=await hash(wrong.binding.reservation.draft,'cloud-working-draft-v1');wrong.bindingSha256=await hash(wrong.binding,'cloud-update-provenance-v1');await assert.rejects(nextHash.j.claimReserved({provenance:wrong}),/NEXT_CYCLE_REQUIRED/);
+ const nextGuard=nextJournal();await assert.rejects(nextGuard.j.claimReserved({provenance:nextCycleProof,beforeCommit:async()=>{nextGuard.m.rows.get(linked.id).createdAt='2026-12-12T00:00:00Z';}}),/NEXT_CYCLE_REQUIRED/);assert.equal(nextGuard.m.rows.size,1);
+ const nextQuota=nextJournal();await assert.rejects(nextQuota.j.claimReserved({provenance:nextCycleProof,beforeCommit:async()=>{nextQuota.m.failNextCommit=true;}}),/quota/);assert.deepEqual(await nextQuota.j.read(linked.id),liveDone.row);assert.equal(nextQuota.m.rows.size,1);
+ const nextRace=nextJournal(),raceProof=structuredClone(nextCycleProof),racePending=nextRace.j.claimReserved({provenance:raceProof});raceProof.binding.origin.localId='caller-changed';const nextRows=await Promise.all([racePending,nextRace.j.claimReserved({provenance:nextCycleProof})]);assert.deepEqual(nextRows[0],nextRows[1]);assert.deepEqual(await nextRace.j.read(linked.id),liveDone.row);
+ const sibling=await nextProof('cfcfcfcf-cfcf-4fcf-8fcf-cfcfcfcfcfcf');await assert.rejects(nextRace.j.claimReserved({provenance:sibling}),/BUSY/);
+ assert.deepEqual(await nextRace.j.claimReserved({provenance:proof}),liveDone.row,'old proof remains historical and cannot resurrect its claim');
+ const nextCancel=nextJournal(),nextController=new AbortController();nextCancel.m.afterCommit=()=>nextController.abort();await assert.rejects(nextCancel.j.claimReserved({provenance:nextCycleProof,signal:nextController.signal}),/CANCELLED/);nextCancel.m.afterCommit=null;assert.deepEqual((await nextCancel.j.claimReserved({provenance:nextCycleProof})).provenance,nextCycleProof);assert.deepEqual(await nextCancel.j.read(linked.id),liveDone.row);
 
  }
  console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');
