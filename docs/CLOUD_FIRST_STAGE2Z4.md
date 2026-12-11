@@ -721,3 +721,7 @@ Binding.bindReservedは新cycleのclaim前後に実前要求のrecoverCompletedR
 通常UIへの接続、初回履歴を持たない別PCの書込み参加、実Supabase認証付き通し試験と独立ステージングは引き続き別工程である。本工程は開発opt-inの内部サイクルで、これだけで実運用の複数PC編集が完成したとは扱わない。接続先一覧ではMSI_Data_Share本番とmarmoset_atlasがあり、MSI_Data_Shareのdevelopment branchは0件だった（2026-12-11読取）。別研究用projectを検証環境と推測せず、本番の原本や研究行をテストに用いない。
 
 Stage6Dローカル結果：全非browser/hosted AI MCP 129/129、対象Base/journal unit、実Chromium Base regressionと最終更新journal regression、syntax/diffレビュー合格。実Chromiumで異なる次draft要求の二タブ競合、保存応答消失後の再送拒否とreceipt読取復旧、3要求の完了/過去履歴復旧を確認した。既存テスト削除・skip・assert緩和・timeout変更なし。新HEADのCI結果はコミット後に確認する。
+
+## Stage 2Z-6E：独立Supabase実環境検証とリリース阻害
+
+ユーザーの費用確認承認後にdata-free検証branchを作成。空のpreview DBへ認証gateと正本cloud_private_v1.sqlを適用し、実Chromium/IndexedDBと実PostgREST/Storageで初回保存・2回の更新保存・応答消失/再送拒否/receipt復旧・採用/終了まで完走した。一方、capabilityなしの原本読取がCDN HITでHTTP200となり、live試験全体は不合格。新しい独立Node processでも再現し、cache回避では拒否、SQL null-token判定もfalseだった。詳細と再現runnerはCLOUD_FIRST_STAGING.md / tests/cloud_live_staging.cjs。テスト期待値を緩和せず、通常UI有効化・本番反映・自動の認証設計変更を停止する。synthetic CI全合格はこの実環境認証問題の合格を意味しない。

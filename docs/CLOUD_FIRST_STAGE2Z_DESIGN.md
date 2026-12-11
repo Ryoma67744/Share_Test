@@ -257,3 +257,7 @@ Base v9ではbeginNextDraftが実完了履歴・fresh remote snapshot・旧selec
 更新journal v8は新cycleのclaim時に実terminal前要求の全row/digestとorigin・初回履歴・draft/selection世代を確認し、最新の関連前要求exact CASとactive排他を行う。旧cycleStartなしclaimのNEXT_CYCLE_REQUIREDは維持。Binding.beginNextWorkingCopy/bindReservedが別DBの実完了証跡とbaselineを記録前後に再検証し、通常保存はfresh base＋一回だけの試行記録＋server revision CASに接続する。過去gate・履歴・active=nullだけをfresh権限にしない。
 
 前要求の結果より新しいremoteも、新しい検証済みselectionとして次作業の基準にできる。過去receipt結果の再解釈ではない。原本・初回fence/baselineは不変、postcommit失敗時も証跡を保持する。旧固定version writerは再接続不可。実Supabase認証付きE2E、通常UI、初回履歴を持たない別PCの書込み参加と大規模性能検証は未完了。詳細/合成回帰範囲はCLOUD_FIRST_STAGE2Z4.md参照。
+
+## Stage 2Z-6E 実環境の停止境界
+
+独立Supabase branchの合成原本で、共有anon JWT＋custom x-cloud-token方式がCDN cache HIT時にcapability欠落読取を拒否できないことを再現した。SQL RLS単独試験では検出されなかったため、通常UI/本番有効化の阻害として扱う。実live検証は不合格であり、cacheNonce追加やassert緩和による回避は禁止。毎回権限を確認するserver/Edge経路（公開クライアントから直接原本へ到達不可）またはuser JWT/署名accessの境界を再設計・独立検証するまで継続しない。詳細は[CLOUD_FIRST_STAGING.md](CLOUD_FIRST_STAGING.md)。
