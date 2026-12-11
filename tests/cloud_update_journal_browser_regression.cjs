@@ -610,18 +610,37 @@ async function main(){
    }
   }
 
+  const completedRecovery=(page,compat=false)=>page.evaluate(async({name,proof,compat})=>{
+   const actual=CloudBaseStore.create({dbName:name,enableDevelopment:true});
+   let writes=0,network=0;
+   const methods=['add','put','delete','clear'],originals=Object.fromEntries(methods.map(k=>[k,IDBObjectStore.prototype[k]]));
+   for(const k of methods)IDBObjectStore.prototype[k]=function(){writes++;throw Error('unexpected recovery mutation');};
+   const client=new Proxy({},{get(){return ()=>{network++;throw Error('unexpected recovery network');};}});
+   // Only readonly dependencies: no current-head, claim or completion methods.
+   const input={enableDevelopment:true,expectedProvenance:proof,initialJournal:{read:(...x)=>journal.read(...x)},storage:{readCloudAuthority:(...x)=>dev.readCloudAuthority(...x)},baseStore:{readRequestHistory:(...x)=>actual.readRequestHistory(...x)},updateJournal:{read:(...x)=>updates.read(...x)},client};
+   try{return {result:await CloudUpdateBinding[compat?'terminateReservedReservation':'recoverCompletedRequest'](input),writes,network};}
+   finally{for(const k of methods)IDBObjectStore.prototype[k]=originals[k];}
+  },{name:sendBaseDb,proof:sendProof,compat});
+  const completedResults=await Promise.all([a,b].map(page=>completedRecovery(page)));
+  assert.deepEqual(completedResults[0],completedResults[1]);
+  assert.deepEqual(completedResults[0],{result:{state:'recovered-completed-update-history',cacheState:'revalidation-required',row:terminalRow,history:histories[0]},writes:0,network:0});
+  const completedCompat=await completedRecovery(a,true);assert.deepEqual(completedCompat,{result:reservationRecoveries[0].result,writes:0,network:0});
+  await a.reload();await a.waitForFunction(()=>window.ready);assert.deepEqual(await completedRecovery(a),completedResults[0]);
   const pointers=await a.evaluate(async({name,id})=>{
    const db=await new Promise((resolve,reject)=>{const r=indexedDB.open(name);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
-   try{return await new Promise((resolve,reject)=>{const tx=db.transaction(['selectionHeads','draftHeads'],'readwrite'),h=tx.objectStore('selectionHeads').get(id),d=tx.objectStore('draftHeads').get(id);let saved;
-    d.onsuccess=()=>{saved={head:h.result,draft:d.result};tx.objectStore('selectionHeads').delete(id);tx.objectStore('draftHeads').delete(id);};tx.oncomplete=()=>resolve(saved);tx.onabort=()=>reject(tx.error);});}finally{db.close();}
+   try{return await new Promise((resolve,reject)=>{const tx=db.transaction(['selectionHeads','draftHeads','requestHeads'],'readwrite'),h=tx.objectStore('selectionHeads').get(id),d=tx.objectStore('draftHeads').get(id),r=tx.objectStore('requestHeads').get(id);let saved;
+    r.onsuccess=()=>{saved={head:h.result,draft:d.result,request:r.result};tx.objectStore('selectionHeads').delete(id);tx.objectStore('draftHeads').delete(id);tx.objectStore('requestHeads').delete(id);};tx.oncomplete=()=>resolve(saved);tx.onabort=()=>reject(tx.error);});}finally{db.close();}
   },{name:sendBaseDb,id:sendProof.binding.projectId});
   assert.deepEqual(await requestHistory(b),histories[0],'historical evidence does not depend on active pointers');
+  assert.deepEqual(await completedRecovery(a),completedResults[0]);assert.deepEqual(await completedRecovery(b,true),completedCompat);
+  assert.deepEqual(await captureResult(a,'reservation-end-history'),reservationRecoveries[0]);
   await a.evaluate(async({name,pointers})=>{
    const db=await new Promise((resolve,reject)=>{const r=indexedDB.open(name);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
-   try{await new Promise((resolve,reject)=>{const tx=db.transaction(['selectionHeads','draftHeads'],'readwrite');tx.objectStore('selectionHeads').put(pointers.head);tx.objectStore('draftHeads').put(pointers.draft);tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});}finally{db.close();}
+   try{await new Promise((resolve,reject)=>{const tx=db.transaction(['selectionHeads','draftHeads','requestHeads'],'readwrite');tx.objectStore('selectionHeads').put(pointers.head);tx.objectStore('draftHeads').put(pointers.draft);tx.objectStore('requestHeads').put(pointers.request);tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});}finally{db.close();}
   },{name:sendBaseDb,pointers});
   await replaceResultOriginal(syntheticOriginal.toUpperCase());
   await assert.rejects(requestHistory(a),/CLOUD_ORIGINAL_MISMATCH/);
+  await assert.rejects(completedRecovery(b),/CLOUD_ORIGINAL_MISMATCH/);await assert.rejects(completedRecovery(a,true),/CLOUD_ORIGINAL_MISMATCH/);
   await replaceResultOriginal(syntheticOriginal);assert.deepEqual(await requestHistory(b),histories[0]);
   assert.deepEqual(await reservationView(a),afterReservationEnd);
   // Real v6 occupied history upgrades to v7 and races termination in two tabs.

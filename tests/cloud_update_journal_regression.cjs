@@ -817,6 +817,47 @@ async function main(){
  }
  reservationEnd.state.marker=originalMarker;assert.deepEqual((await Binding.terminateReservedReservation({...reservationEnd.args,client:noNetwork})).termination,reservationDone.termination);assert.deepEqual(await liveEnd.j.read(linked.id),liveDone.row);
 
+ // Completed recovery uses only request-addressed instance reads. Current-head
+ // APIs, mutations and network must not be needed even if the heads are gone.
+ const completedHistory={state:'verified-cloud-request-history',cacheState:'revalidation-required',projectId,requestId:proof.binding.requestId,reservation:structuredClone(proof.binding.reservation),adoption:structuredClone(evidence),closure:structuredClone(checkedMarker.closure),termination:structuredClone(reservationDone.termination)};
+ const completedArgs={enableDevelopment:true,expectedProvenance:proof,initialJournal:bindingArgs.initialJournal,storage:bindingArgs.storage,subtle:webcrypto.subtle,client:noNetwork,
+  baseStore:{readRequestHistory:async(p,r)=>{assert.equal(p,projectId);assert.equal(r,proof.binding.requestId);return structuredClone(completedHistory);}},
+  updateJournal:{read:(...args)=>liveEnd.j.read(...args)}};
+ const recoveredCompleted=await Binding.recoverCompletedRequest(completedArgs);
+ assert.deepEqual(recoveredCompleted,{state:'recovered-completed-update-history',cacheState:'revalidation-required',row:liveDone.row,history:completedHistory});
+ const frozenCompleted=structuredClone(proof),frozenCompletedPromise=Binding.recoverCompletedRequest({...completedArgs,expectedProvenance:frozenCompleted});frozenCompleted.binding.origin.localId='changed';assert.deepEqual(await frozenCompletedPromise,recoveredCompleted);
+ const completedRetry=await Binding.terminateReservedReservation(completedArgs);assert.equal(completedRetry.state,'terminated-reserved-reservation-history');assert.equal(completedRetry.alreadyTerminated,true);assert.deepEqual(completedRetry.termination,reservationDone.termination);assert.deepEqual(completedRetry.row,liveDone.row);
+ recoveredCompleted.history.reservation.createdAt='caller mutation';assert.deepEqual((await Binding.recoverCompletedRequest(completedArgs)).history,completedHistory);
+ await assert.rejects(Binding.recoverCompletedRequest({...completedArgs,enableDevelopment:false}),/DISABLED/);
+ await assert.rejects(Binding.recoverCompletedRequest({...completedArgs,baseStore:{}}),/INPUT/);
+ await assert.rejects(Binding.recoverCompletedRequest({...completedArgs,updateJournal:integrationIntent.j}),/CLAIM_TERMINATION_REQUIRED/);
+ await assert.rejects(Binding.recoverCompletedRequest({...completedArgs,storage:{readCloudAuthority:async()=>null}}),/AUTHORITY_CHANGED/);
+ await assert.rejects(Binding.recoverCompletedRequest({...completedArgs,initialJournal:{read:async()=>null}}),/HISTORY_CHANGED/);
+ for(const kind of ['absent','unfinished','schema','scope','reservation','adoption','closure','terminal-digest','record-digest','reread']){
+  const h=structuredClone(completedHistory);let reads=0;
+  if(kind==='unfinished')h.termination=null;
+  if(kind==='schema')h.extra=true;
+  if(kind==='scope')h.requestId=projectId;
+  if(kind==='reservation')h.reservation.createdAt='2026-12-12T00:00:00Z';
+  if(kind==='adoption')h.adoption.proposalSha256='f'.repeat(64);
+  if(kind==='closure')h.closure.proposalSha256='f'.repeat(64);
+  if(kind==='terminal-digest'){h.termination.terminalJournalSha256='f'.repeat(64);const u=structuredClone(h.termination);delete u.terminationSha256;h.termination.terminationSha256=await hash(u,'cloud-base-reservation-termination-v1');}
+  if(kind==='record-digest')h.termination.terminatedAt='2026-12-12T00:00:00Z';
+  const extra={baseStore:{readRequestHistory:async()=>kind==='absent'||(kind==='reread'&&++reads>1)?null:structuredClone(h)}};
+  await assert.rejects(Binding.recoverCompletedRequest({...completedArgs,...extra}),/COMPLETED_HISTORY_(REQUIRED|CHANGED)|RESERVATION_TERMINATION_CHANGED/);
+ }
+ for(const kind of ['cancel','baseline','initial','journal','base']){
+  let changed=false;const controller=new AbortController();
+  const extra={signal:controller.signal,subtle:{digest:async(a,v)=>{const out=await webcrypto.subtle.digest(a,v);if(new TextDecoder().decode(v).startsWith('cloud-base-terminal-journal-v1')){changed=true;if(kind==='cancel')controller.abort();}return out;}}};
+  if(kind==='baseline')extra.storage={readCloudAuthority:async()=>{const v=structuredClone(current);if(changed)v.baseline.storageRevision=6;return v;}};
+  if(kind==='initial')extra.initialJournal={read:async()=>changed?null:structuredClone(initialCurrent)};
+  if(kind==='journal')extra.updateJournal={read:async(...a)=>{const v=await liveEnd.j.read(...a);if(changed)v.createdAt='changed';return v;}};
+  if(kind==='base')extra.baseStore={readRequestHistory:async()=>changed?null:structuredClone(completedHistory)};
+  await assert.rejects(Binding.recoverCompletedRequest({...completedArgs,...extra}),{cancel:/CANCELLED/,baseline:/BASELINE_CHANGED/,initial:/HISTORY_CHANGED/,journal:/JOURNAL_CHANGED/,base:/COMPLETED_HISTORY_CHANGED/}[kind]);
+ }
+ let completedReads=0;await assert.rejects(Binding.terminateReservedReservation({...completedArgs,baseStore:{readRequestHistory:async()=>++completedReads===1?structuredClone(completedHistory):null}}),/COMPLETED_HISTORY_REQUIRED/);
+ assert.deepEqual(await liveEnd.j.read(linked.id),liveDone.row);assert.deepEqual(await bindingArgs.initialJournal.read(projectId),initialCurrent);assert.equal(current.baseline.storageRevision,5);assert.equal(reservationEnd.state.writes,1);
+
  }
  console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');
 }

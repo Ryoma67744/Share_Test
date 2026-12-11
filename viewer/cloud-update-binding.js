@@ -543,17 +543,65 @@
   if(!same(baseline,await storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');active();
   return {state:alreadyTerminated?'terminated-reserved-update-history':'terminated-reserved-update-claim',cacheState:'revalidation-required',alreadyTerminated,row:final};
  }
+ // Request-addressed, read-only recovery remains independent of current heads.
+ // Instance reads verify journal domains and Base original bytes/science; these
+ // injected adapters are trusted dependencies, not an authentication boundary.
+ async function recoverCompletedRequest(args={}){
+  if(args.enableDevelopment!==true)throw fail('CLOUD_BINDING_DISABLED');
+  const expected=provenance.validatePrepared(args.expectedProvenance),b=expected.binding;
+  const {initialJournal,updateJournal,baseStore,storage,signal,subtle=globalThis.crypto?.subtle}=args;
+  if(typeof initialJournal?.read!=='function'||typeof updateJournal?.read!=='function'||typeof baseStore?.readRequestHistory!=='function'||typeof storage?.readCloudAuthority!=='function'||typeof subtle?.digest!=='function')throw fail('CLOUD_BINDING_INPUT');
+  const active=()=>{if(signal?.aborted)throw fail('CLOUD_BINDING_CANCELLED');};
+  const hash=async(value,domain)=>{active();const bytes=await subtle.digest('SHA-256',new TextEncoder().encode(domain+'\n'+canonical(value)));active();return Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join('');};
+  let baseline=null;
+  async function origin(){
+   active();const value=structuredClone(await storage.readCloudAuthority(b.origin.localId));active();
+   if(!value?.baseline||!same(value.authority,b.initialHistory.resolution.authority))throw fail('CLOUD_BINDING_AUTHORITY_CHANGED');
+   if(baseline&&!same(baseline,value))throw fail('CLOUD_BINDING_BASELINE_CHANGED');
+   baseline=value;
+   const initial=structuredClone(await initialJournal.read(b.projectId));active();
+   if(!same(initial,b.initialHistory))throw fail('CLOUD_BINDING_HISTORY_CHANGED');
+  }
+  active();await origin();await provenance.verifyPrepared(expected,{subtle,signal});active();
+  const row=structuredClone(await updateJournal.read(b.requestId,{signal}));active();
+  if(row?.id!==b.requestId||row.state!=='resolved'||!row.closureIntent||!row.claimTermination||Object.hasOwn(row,'activeProjectId')||Object.hasOwn(row,'activeLocalId')||!same(row.provenance,expected))throw fail('CLOUD_BINDING_CLAIM_TERMINATION_REQUIRED');
+  const history=structuredClone(await baseStore.readRequestHistory(b.projectId,b.requestId,{signal}));active();
+  if(!history?.reservation||!history.adoption||!history.closure||!history.termination)throw fail('CLOUD_BINDING_COMPLETED_HISTORY_REQUIRED');
+  const reservation=base.validateReservationRecord(history.reservation),adoption=base.validateAdoptionRecord(history.adoption),closure=base.validateClosureRecord(history.closure),termination=base.validateReservationTerminationRecord(history.termination);
+  if(!same(history,{state:'verified-cloud-request-history',cacheState:'revalidation-required',projectId:b.projectId,requestId:b.requestId,reservation,adoption,closure,termination})||!same(reservation,b.reservation)||!same(adoption,row.resolution?.adoption)||!same(closure,row.claimTermination.termination?.baseClosure))throw fail('CLOUD_BINDING_COMPLETED_HISTORY_CHANGED');
+  if(termination.id!==b.requestId||termination.projectId!==b.projectId||!same(termination.closure,closure)||termination.terminalJournalSha256!==await hash(row,'cloud-base-terminal-journal-v1')||termination.reservationSha256!==await hash(reservation,'cloud-base-reservation-history-v1'))throw fail('CLOUD_BINDING_RESERVATION_TERMINATION_CHANGED');
+  const unsigned=structuredClone(termination);delete unsigned.terminationSha256;
+  if(await hash(unsigned,'cloud-base-reservation-termination-v1')!==termination.terminationSha256)throw fail('CLOUD_BINDING_RESERVATION_TERMINATION_CHANGED');
+  await origin();
+  // Separate DBs are not atomic. Recheck evidence and bytes after hashing; a
+  // concurrent change fails closed without repairing or reviving any claim.
+  if(!same(await baseStore.readRequestHistory(b.projectId,b.requestId,{signal}),history))throw fail('CLOUD_BINDING_COMPLETED_HISTORY_CHANGED');active();
+  if(!same(await updateJournal.read(b.requestId,{signal}),row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');active();
+  await origin();
+  return {state:'recovered-completed-update-history',cacheState:'revalidation-required',row,history};
+ }
  // Complete the Base reservation only after a durable, evidence-bound journal
  // termination. Recovery verifies historical bytes and never contacts remote.
  async function terminateReservedReservation(args={}){
   if(args.enableDevelopment!==true)throw fail('CLOUD_BINDING_DISABLED');
   const expected=provenance.validatePrepared(args.expectedProvenance),frozen={...args,expectedProvenance:expected},b=expected.binding;
   const {updateJournal,baseStore,storage,signal,subtle=globalThis.crypto?.subtle,client,masterPassword}=frozen;
-  if(typeof updateJournal?.read!=='function'||typeof baseStore?.readReservationTermination!=='function'||typeof baseStore?.terminateSaveReservation!=='function'||typeof storage?.readCloudAuthority!=='function'||typeof subtle?.digest!=='function')throw fail('CLOUD_BINDING_INPUT');
+  if(typeof updateJournal?.read!=='function'||typeof storage?.readCloudAuthority!=='function'||typeof subtle?.digest!=='function')throw fail('CLOUD_BINDING_INPUT');
   const active=()=>{if(signal?.aborted)throw fail('CLOUD_BINDING_CANCELLED');};
   const hash=async(value,domain)=>{active();const bytes=await subtle.digest('SHA-256',new TextEncoder().encode(domain+'\n'+canonical(value)));active();return Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join('');};
   active();const start=structuredClone(await updateJournal.read(b.requestId,{signal}));active();
   if(start?.state!=='resolved'||!start.claimTermination||!same(start.provenance,expected))throw fail('CLOUD_BINDING_CLAIM_TERMINATION_REQUIRED');
+  if(typeof baseStore?.readRequestHistory==='function'){
+   const history=structuredClone(await baseStore.readRequestHistory(b.projectId,b.requestId,{signal}));active();
+   if(history===null)throw fail('CLOUD_BINDING_COMPLETED_HISTORY_REQUIRED');
+   if(history?.termination){
+    const recovered=await recoverCompletedRequest(frozen);active();
+    if(!same(recovered.row,start))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+    if(!same(recovered.history,history))throw fail('CLOUD_BINDING_COMPLETED_HISTORY_CHANGED');
+    return {state:'terminated-reserved-reservation-history',cacheState:'revalidation-required',alreadyTerminated:true,termination:recovered.history.termination,row:recovered.row};
+   }
+  }
+  if(typeof baseStore?.readReservationTermination!=='function'||typeof baseStore?.terminateSaveReservation!=='function')throw fail('CLOUD_BINDING_INPUT');
   const baseline=structuredClone(await storage.readCloudAuthority(b.origin.localId));active();
   async function guard(){
    const recovered=await terminateReservedClaim({...frozen,requireTerminated:true});active();
@@ -589,5 +637,5 @@
   await guard();
   return {state:alreadyTerminated?'terminated-reserved-reservation-history':'terminated-reserved-reservation',cacheState:'revalidation-required',alreadyTerminated,termination,row:start};
  }
- return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult,prepareResultAdoption,adoptReservedResult,verifyResultAdoption,resolveReservedResult,verifyResolvedResultForClosure,recordResolvedClosure,prepareBaseClosure,recordBaseClosure,verifyBaseClosure,prepareClaimTermination,terminateReservedClaim,terminateReservedReservation};
+ return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult,prepareResultAdoption,adoptReservedResult,verifyResultAdoption,resolveReservedResult,verifyResolvedResultForClosure,recordResolvedClosure,prepareBaseClosure,recordBaseClosure,verifyBaseClosure,prepareClaimTermination,terminateReservedClaim,terminateReservedReservation,recoverCompletedRequest};
 });

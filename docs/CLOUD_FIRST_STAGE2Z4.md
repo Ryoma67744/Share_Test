@@ -669,3 +669,23 @@ upgrade callback内では非同期hash/原本検証を行わない。移行は�
 2026-12-11のユーザー明示依頼により、MSI_Data_Share（pxlrlhtcvwkqnlryencs）へ既存cloud_private_v1.sqlをmigration 20261211043753として適用済み。3つの空のRLS table、非公開cloud-originals-v1 bucket、7 RPC/2 helper/6 storage policyを追加した。未認証RPC・table読取の拒否、既存bucket/policy定義と件数の不変を確認した。既存研究データの移行・変更・削除は行っていない。これはサーバー基盤の反映であり、Stage6Bは開発用IndexedDBのみの変更でSupabase追加操作はない。通常UI接続、繰り返し編集/保存の完成、実環境での認証付き通し操作、独立ステージング検証は未完了。詳細な反映記録と最新HEAD CIはPR #295に記載する。
 
 Stage6Bローカル結果：全非browser/hosted AI MCP 129/129、対象Base unit、実Chromium Base・更新journal regression、syntax/diffレビュー合格。追加移行fixtureでDOMException.code（数値）をerror名として返した箇所を、文字列の独自codeとDOMException.nameを区別するよう修正した。QuotaExceededErrorの厳密assertは維持し、runtime/既存assert/timeoutを緩めていない。新HEADのUbuntu/Windows/PostgreSQLおよび明示browser CIはコミット後に別途確認する。
+
+## Stage 2Z-6C：完了要求を現在の作業状態から独立して復旧
+
+親60a147397e2a89078b5e4825e777726fc6b920b5のCI48716475948 attempt1でUbuntu/Windows/PostgreSQL・全明示Chromium・Windows packaging成功を確認して着手した。Base v8 / update journal v7を維持し、schemaや永続rowを変更しない。
+
+`CloudUpdateBinding.recoverCompletedRequest`を追加する。これまで終了済み予約の復旧もproject単位のreadSaveReservation/readResultAdoption/readSelection/readDraftを通っていたため、次世代へcurrent headが進むと過去の要求を検証できなくなる。新しい経路は期待proofをawait前に固定し、実Base.readRequestHistory(projectId, requestId)と実updateJournal.read(requestId)の読取だけで完了要求を検証する。Baseの予約・採用・closure・終了証跡が全て存在し、journalがclaim終了済みであることが必須。不足から採用・解決・終了を暗黙実行しない。
+
+proofの各domain、現行初回authority/全baseline、初回resolved履歴、元予約全row、採用全row、Base closureとjournal内のclosureの一致を確認する。Base終了証跡のterminalJournalSha256を実terminal journal全rowから、reservationSha256を元予約から再計算し、終了row自身のdomain digestも独立に検証する。実Base読取は元/結果の原本SHA/byte countと科学的roundtrip、全関連domainを検査し、実journal読取は元pending/resolved/intent/proposal/claim終了domainを検査する。hash後にBase歴史・journal・authority/baseline・初回履歴を再読し、完全一致を要求する。渡されるinstance/adapterは信頼された依存であり、任意same-origin writerに対する認証境界ではない。
+
+出力は`recovered-completed-update-history / revalidation-required`と、切り離したrow/history。ネットワーク、書込み、current selection/draft/request pointerの読取を行わない。後続remote revisionを過去のreceipt結果として扱わず、過去の成功を現在のcache鮮度や新規edit/send権限にしない。current headが欠落・変更していても過去の原本・証跡が一致すれば履歴として読めるが、head修復や編集可否の判断には使用しない。
+
+既存`terminateReservedReservation`も実Baseのrequest別読取で終了証跡がある場合はこの経路へ接続し、従来の`terminated-reserved-reservation-history`出力を保持する。開始時journal/歴史と復旧結果の一致を確認し、途中rollbackや変更を拒否する。未終了の場合は従来のfresh receipt/remote照合と終了CASを維持する。旧注入adapterにrequest別読取がない場合の従来経路は互換性のため残すが、次世代対応にはrequest別読取を備えた実Baseが必要となる。
+
+各DBの再読は単一transactionではなく、最後の観測後の変更を防ぐ分散lockではない。失敗時も完了証跡・元原本・初回fence/baselineを保持し、active claimの復活や自動再送を行わない。複数回の全原本読取に関する容量/性能上限は未最適化。
+
+合成unitは入力固定、schema/scope/元予約/採用/closure/terminal digest/終了時刻の不整合、不足した完了履歴、hash中取消とbaseline/初回履歴/journal/Base変化、再読変更、切り離した出力、読取専用adapterによる既存API互換復旧を検証する。実Chromiumは実Base/project/initial/update journalを用い、二タブ・reload、全3種current pointerの一時欠落時の新旧API復旧、同サイズ原本破損拒否、ネットワーク0回・IndexedDB add/put/delete/clear 0回、原本/全履歴保持を検証する。欠落pointerを使う試験は合成DB限定で、試験後に元のrowへ戻す。
+
+次は次世代selection/draftの原子的な遷移と複数要求catalogの検査、journalの次claim条件である。現在はcatalogの複数要求拒否とNEXT_CYCLE_REQUIREDを維持し、通常UI・次編集/保存サイクルはまだ有効化しない。本工程でSupabaseへの追加反映、公開、実研究データ操作は行わない。
+
+Stage6Cローカル結果：全非browser/hosted AI MCP 129/129、対象更新journal unit、実Chromium更新journal regression、syntax/diffレビュー合格。既存テストの削除・skip・assert緩和・timeout変更なし。親CI成功と新HEAD CIは区別し、コミット後の結果はPR #295へ記録する。
