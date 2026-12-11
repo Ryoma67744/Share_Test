@@ -595,3 +595,27 @@ remote、Base、project、初回/更新journalは非原子的である。guard�
 合成unitでは全domain/元row復元、厳密schemaと時刻改変、入力固定、二タブCAS、stale、quota、hash中取消、hash後baseline guard、commit後取消/baseline変化、応答消失とnetwork-free復旧、終了後追記拒否と次claim拒否を検証する。実Chromiumではv1–v6 upgrade/blocked/旧版拒否、実v6 intent付きresolvedの二タブ終了CAS、実Base/project/journalを使ったquota/応答消失/reload/二タブ歴史復旧、後続revisionと同サイズ原本破損拒否、原本/初回履歴/予約の完全保持を検証する。
 
 残工程はBase予約の終了対応と世代を持つ次サイクルであり、通常UIは未接続。独立ステージング未検証、本番未反映。今回の合成試験を実研究データの複数PC通常編集の完成とは扱わない。
+
+## Stage 2Z-5H-H：Base保存予約の終了と歴史読取の分離
+
+親b74872a7のCI48692331686 attempt1についてUbuntu/Windows/PostgreSQL、全明示Chromium、Windows packagingの成功を確認して着手した。BaseはDBv7、更新journalはDBv7のまま。`reservationTerminations`（request ID key、unique byProject）を追加し、元のsaveReservations row、draft head/history、selection、採用/closure、snapshot原本を一切変更・削除しない。
+
+`Base.terminateSaveReservation`は期待adoption/closureをawait前に固定する。実Baseの採用・元予約・両snapshot原本/SHA/bytes/科学的roundtripと結果remoteを再検証し、hash後のbeforeCommit guardを経て、9 store単一transactionでadoption、closure、current selection、旧draft、予約全row、結果metadataをexact CASする。immutable終了rowだけをaddする。終了rowは厳密10field（id、projectId、protocol、kind、closure全row、reservationSha256、terminalJournalSha256、terminatedAt、cacheState、terminationSha256）。予約全rowはcloud-base-reservation-history-v1、journal終了解決全rowはcloud-base-terminal-journal-v1、終了rowの時刻を含む全field（terminationSha256自身を除く）はcloud-base-reservation-termination-v1で束縛する。同じ対応のretryは初回row/時刻を返し、異なるjournal digestは拒否する。低レベルAPIのjournal hashは歴史参照であり、journalの実在・正当性や現行authorityを認証しない。
+
+`Binding.terminateReservedReservation`は同一proofの終了済みjournalを最初から要求する。pending/resolvedだけの要求を暗黙に終了しない。内側歴史復旧もrequireTerminatedで固定し、最初の読取後に占有中rowへ戻っても再終了・ネットワーク照会を行わず拒否する。現行authority/baseline、初回journal、実Baseの原本/science・採用selection・終了draft・元予約・Base closureと更新journal全rowを歴史復旧で検証する。初回は同一request/予約payloadのreceiptを再照会し、採用結果snapshotをremoteまでfresh照合してからBase終了APIを呼ぶ。Baseのhash後guardと記録後の再読でも、別DBの全row/baselineと実Base履歴を照合する。過去gate出力を入力しない。保存済み終了rowは、journal全row digest・予約digest・closure全対応・終了digestを独立検証する。常にrevalidation-requiredであり、新編集・新規claim・送信権限を与えない。
+
+終了済みならネットワークを使わず、実Base/両原本/science、現行authorityと全journal/初回履歴、および終了rowの対応を再検証する。初回は`terminated-reserved-reservation`、復旧は`terminated-reserved-reservation-history`を返す。読取は次のように分離する。
+
+| API | 意味 |
+| --- | --- |
+| readSaveReservation | 従来通り元のimmutable予約を返す歴史読取。provenance/中断復旧の契約を維持する。 |
+| readReservationTermination | 終了rowの構造/domain、実closure/adoption、元予約、両原本/scienceをoffline検証する。 |
+| readActiveSaveReservation | 終了rowがない間は元予約、検証済み終了rowがある場合はnull。破損は例外。nullは編集/送信許可ではない。 |
+
+remote、project、初回/更新journal、Baseは非原子的である。journal終了済み・Base予約未終了は正常な中断状態で、同一requestで継続する。quotaはBase transactionをrollbackし元の予約を保持する。Base commit後の取消・応答消失・remote進行・原本破損は終了取消ではなく、終了rowを保持する。復旧は現在remoteの鮮度を主張しない。guard直後の別DB変化を防ぐ分散lockはない。
+
+この工程ではactive予約の読取上の終了を実装した。既存予約のunique index、project unique採用/closure、旧draft headの物理的占有は維持する。次サイクルに必要な歴史のrequest別参照、active pointer、draft/selection世代CAS、unique indexの移行はまだ実装していない。終了marker単独でその制約を迂回しない。
+
+合成unitは厳密schema/domain/時刻、入力固定、stale、二タブCAS、quota、hash中取消、hash後guard、commit後取消/remote進行/同サイズ原本破損、別DB baseline/journal変化、receipt不在、終了row再読変化、有効digestの別journal対応拒否、応答消失/network-free復旧を検証する。実ChromiumはBase v1–v6追加upgrade/blocked/旧固定version拒否、実v6 closure/採用/予約からの二タブ終了、quota、応答消失/reload、後続revision/同サイズ原本破損拒否、歴史/原本/初回baseline保持を検証する。既存Local only/公開リンクを含む非browser回帰と既存browser試験も維持する。独立Supabaseステージング未検証、通常UI未接続、本番未反映。
+
+ローカル検証結果：全非browser 127/127、最終Base/journal対象unit、実Chromium Base/journal regression、syntax/diffレビュー合格。レビューで追加した途中rollbackのrequireTerminated guardは対象unitで再検証した。開発中に追加fixtureの挿入位置と変数名重複を修正し、assert削除/緩和・skip・timeout変更は行っていない。新HEADのCI結果はPR説明・引継ぎで別途記録し、親HEADの合格を代用しない。

@@ -510,6 +510,7 @@
   const active=()=>{if(signal?.aborted)throw fail('CLOUD_BINDING_CANCELLED');};
   active();const start=structuredClone(await updateJournal.read(b.requestId,{signal}));active();
   if(start?.state!=='resolved'||!start.closureIntent||!same(start.provenance,expected))throw fail('CLOUD_BINDING_CLOSURE_REQUIRED');
+  if(frozen.requireTerminated===true&&!start.claimTermination)throw fail('CLOUD_BINDING_CLAIM_TERMINATION_REQUIRED');
   const baseline=structuredClone(await storage.readCloudAuthority(b.origin.localId));active();
   const alreadyTerminated=Object.hasOwn(start,'claimTermination');
   let closure;
@@ -542,5 +543,51 @@
   if(!same(baseline,await storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');active();
   return {state:alreadyTerminated?'terminated-reserved-update-history':'terminated-reserved-update-claim',cacheState:'revalidation-required',alreadyTerminated,row:final};
  }
- return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult,prepareResultAdoption,adoptReservedResult,verifyResultAdoption,resolveReservedResult,verifyResolvedResultForClosure,recordResolvedClosure,prepareBaseClosure,recordBaseClosure,verifyBaseClosure,prepareClaimTermination,terminateReservedClaim};
+ // Complete the Base reservation only after a durable, evidence-bound journal
+ // termination. Recovery verifies historical bytes and never contacts remote.
+ async function terminateReservedReservation(args={}){
+  if(args.enableDevelopment!==true)throw fail('CLOUD_BINDING_DISABLED');
+  const expected=provenance.validatePrepared(args.expectedProvenance),frozen={...args,expectedProvenance:expected},b=expected.binding;
+  const {updateJournal,baseStore,storage,signal,subtle=globalThis.crypto?.subtle,client,masterPassword}=frozen;
+  if(typeof updateJournal?.read!=='function'||typeof baseStore?.readReservationTermination!=='function'||typeof baseStore?.terminateSaveReservation!=='function'||typeof storage?.readCloudAuthority!=='function'||typeof subtle?.digest!=='function')throw fail('CLOUD_BINDING_INPUT');
+  const active=()=>{if(signal?.aborted)throw fail('CLOUD_BINDING_CANCELLED');};
+  const hash=async(value,domain)=>{active();const bytes=await subtle.digest('SHA-256',new TextEncoder().encode(domain+'\n'+canonical(value)));active();return Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join('');};
+  active();const start=structuredClone(await updateJournal.read(b.requestId,{signal}));active();
+  if(start?.state!=='resolved'||!start.claimTermination||!same(start.provenance,expected))throw fail('CLOUD_BINDING_CLAIM_TERMINATION_REQUIRED');
+  const baseline=structuredClone(await storage.readCloudAuthority(b.origin.localId));active();
+  async function guard(){
+   const recovered=await terminateReservedClaim({...frozen,requireTerminated:true});active();
+   if(!recovered.alreadyTerminated||!same(recovered.row,start))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+   if(!same(baseline,await storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');active();
+  }
+  await guard();
+  const existing=structuredClone(await baseStore.readReservationTermination(b.projectId,{signal}));active();
+  const alreadyTerminated=existing!==null;
+  const closure=base.validateClosureRecord(start.claimTermination.termination.baseClosure);
+  const terminalJournalSha256=await hash(start,'cloud-base-terminal-journal-v1');
+  const reservationSha256=await hash(b.reservation,'cloud-base-reservation-history-v1');
+  await guard();
+  let result=existing;
+  if(!alreadyTerminated){
+   if(!client||['recoverReceipt','getProject','readSession','download'].some(k=>typeof client[k]!=='function')||typeof baseStore.revalidate!=='function'||typeof masterPassword!=='string'||!masterPassword.trim())throw fail('CLOUD_BINDING_INPUT');
+   // Receipt history is checked against the same payload. The current result is
+   // independently revalidated; a later remote revision cannot pass as this one.
+   const receipt=structuredClone(await client.recoverReceipt(masterPassword,structuredClone(b.reservation.payload),{signal}));active();
+   if(!same(receipt,start.receiptEvidence.receipt))throw fail('CLOUD_BINDING_RECEIPT_CHANGED');
+   const target=start.resultSnapshot.snapshot;
+   const observation=structuredClone(await baseStore.revalidate({snapshotId:target.snapshotId,client,masterPassword,signal}));active();
+   if(!same(observation,{state:'cloud-base-revalidated',cacheState:'revalidation-required',snapshotId:target.snapshotId,projectId:b.projectId,observedRevision:target.observedRevision,snapshotSha256:target.snapshotSha256}))throw fail('CLOUD_BINDING_RESULT_SNAPSHOT');
+   await guard();
+   result=structuredClone(await baseStore.terminateSaveReservation({expectedAdoption:start.resolution.adoption,expectedClosure:closure,terminalJournalSha256,client,masterPassword,signal,beforeCommit:guard}));active();
+  }
+  const termination=base.validateReservationTerminationRecord(result?.termination);
+  if(!same(result,{state:'terminated-cloud-save-reservation-history',cacheState:'revalidation-required',termination})||!same(termination.closure,closure)||termination.id!==b.requestId||termination.projectId!==b.projectId||termination.terminalJournalSha256!==terminalJournalSha256||termination.reservationSha256!==reservationSha256)throw fail('CLOUD_BINDING_RESERVATION_TERMINATION_CHANGED');
+  const unsigned=structuredClone(termination);delete unsigned.terminationSha256;
+  if(await hash(unsigned,'cloud-base-reservation-termination-v1')!==termination.terminationSha256)throw fail('CLOUD_BINDING_RESERVATION_TERMINATION_CHANGED');
+  await guard();
+  if(!same(await baseStore.readReservationTermination(b.projectId,{signal}),result))throw fail('CLOUD_BINDING_RESERVATION_TERMINATION_CHANGED');
+  await guard();
+  return {state:alreadyTerminated?'terminated-reserved-reservation-history':'terminated-reserved-reservation',cacheState:'revalidation-required',alreadyTerminated,termination,row:start};
+ }
+ return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult,prepareResultAdoption,adoptReservedResult,verifyResultAdoption,resolveReservedResult,verifyResolvedResultForClosure,recordResolvedClosure,prepareBaseClosure,recordBaseClosure,verifyBaseClosure,prepareClaimTermination,terminateReservedClaim,terminateReservedReservation};
 });

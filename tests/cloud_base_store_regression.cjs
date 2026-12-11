@@ -43,8 +43,8 @@ function refsOf(p){
  for(const item of p.meta?.roiMedia?.items||[])refs.push({label:'roiMedia/'+item.id,blobId:item.blobId});return refs;
 }
 function memoryBase(){
- const rows=new Map(),heads=new Map(),history=new Map(),draftHeads=new Map(),draftHistory=new Map(),saveReservations=new Map(),resultClosures=new Map(),resultAdoptions=new Map(),operations=[],stores={snapshots:rows,selectionHeads:heads,selectionHistory:history,draftHeads,draftHistory,saveReservations,resultClosures,resultAdoptions};let tail=Promise.resolve();
- const control={rows,heads,history,draftHeads,draftHistory,saveReservations,resultClosures,resultAdoptions,operations,failNextCommit:false,beforeTransaction:null,afterCommit:null};
+ const rows=new Map(),heads=new Map(),history=new Map(),draftHeads=new Map(),draftHistory=new Map(),saveReservations=new Map(),reservationTerminations=new Map(),resultClosures=new Map(),resultAdoptions=new Map(),operations=[],stores={snapshots:rows,selectionHeads:heads,selectionHistory:history,draftHeads,draftHistory,saveReservations,reservationTerminations,resultClosures,resultAdoptions};let tail=Promise.resolve();
+ const control={rows,heads,history,draftHeads,draftHistory,saveReservations,reservationTerminations,resultClosures,resultAdoptions,operations,failNextCommit:false,beforeTransaction:null,afterCommit:null};
  const db={close(){},transaction(name,mode){
   const names=Array.isArray(name)?name:[name];for(const n of names)assert.ok(stores[n]);
   let release,done=false,count=0,drafts;
@@ -82,7 +82,7 @@ function memoryBase(){
    return {get:id=>issue('get',id),getAll:()=>issue('getAll'),put:r=>issue('put',r),add:r=>issue('add',r),index:n=>{assert.equal(n,'byProject');return {getAll:id=>issue('byProject',id),get:id=>issue('byProjectOne',id)};}};
   }};return tx;
  }};
- control.indexedDB={open(name,version){assert.match(name,/^cloud-base-dev-/);assert.equal(version,6);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
+ control.indexedDB={open(name,version){assert.match(name,/^cloud-base-dev-/);assert.equal(version,7);const req={};setImmediate(()=>{req.result=db;req.onsuccess?.();});return req;}};
  return control;
 }
 const snapshotId='44444444-4444-4444-8444-444444444444',secondId='55555555-5555-4555-8555-555555555555';
@@ -90,7 +90,7 @@ async function main(){
  const memory=memoryBase(),make=extra=>Base.create({indexedDB:memory.indexedDB,dbName:'cloud-base-dev-unit',enableDevelopment:true,subtle:webcrypto.subtle,...extra});
  assert.throws(()=>Base.create({indexedDB:memory.indexedDB,dbName:'cloud-base-dev-unit'}),/CLOUD_BASE_DISABLED/);
  for(const dbName of ['desi-projects','cloud-update-dev-unit','fixture-resolution-journal','cloud-base-dev-'])assert.throws(()=>make({dbName}),/CLOUD_BASE_INPUT/);
- const store=make();assert.deepEqual(Object.keys(store).sort(),['adoptReservedResult','beginDraft','capture','captureExpected','read','readDraft','readResultAdoption','readResultClosure','readSaveReservation','readSelection','recordResultClosure','reserveDraftSave','revalidate','select','updateDraft'],'no authority adoption, send, release or delete');
+ const store=make();assert.deepEqual(Object.keys(store).sort(),['adoptReservedResult','beginDraft','capture','captureExpected','read','readActiveSaveReservation','readDraft','readReservationTermination','readResultAdoption','readResultClosure','readSaveReservation','readSelection','recordResultClosure','reserveDraftSave','revalidate','select','terminateSaveReservation','updateDraft'],'no authority adoption, send, next-cycle activation or delete');
  let f=await fixture(),before=structuredClone(f.c.remote);
  const args={snapshotId,projectId,client:f.client,masterPassword:'fixture-password'};
  const concurrent=await Promise.allSettled([store.capture(args),make().capture(args)]);
@@ -553,6 +553,39 @@ async function main(){
    if(mode==='cancel'){z.m.afterCommit=null;const saved=structuredClone(z.m.resultClosures.get(ids[4]));const recovered=await z.b.recordResultClosure({...input,signal:undefined});assert.deepEqual(recovered.closure,saved);}
   }
   assert.deepEqual([...z.m.draftHistory],preserved.drafts);assert.deepEqual([...z.m.saveReservations],preserved.reservations);assert.deepEqual([...z.m.resultAdoptions],preserved.adoptions);assert.deepEqual([...z.m.heads],preserved.heads);
+ }
+ // Logical reservation termination preserves the original row and every byte.
+ for(const mode of ['normal','quota','cancel','advance','stale','corrupt','guard','input','race','hash-cancel']){
+  const z=await setup(),adopted=await z.b.adoptReservedResult(z.args);
+  const closure=(await z.b.recordResultClosure({expectedAdoption:adopted.adoption,closureIntentSha256:'c'.repeat(64),proposalSha256:'d'.repeat(64),client:z.f.client,masterPassword:'fixture-password'})).closure;
+  const prior=structuredClone({drafts:[...z.m.draftHistory],reservations:[...z.m.saveReservations],adoptions:[...z.m.resultAdoptions],heads:[...z.m.heads],closures:[...z.m.resultClosures]});
+  const controller=new AbortController(),input={expectedAdoption:structuredClone(adopted.adoption),expectedClosure:structuredClone(closure),terminalJournalSha256:'e'.repeat(64),client:z.f.client,masterPassword:'fixture-password',signal:controller.signal};
+  assert.equal(await z.b.readReservationTermination(projectId),null);assert.deepEqual(await z.b.readActiveSaveReservation(projectId),await z.b.readSaveReservation(projectId));
+  if(mode==='quota')z.m.failNextCommit=true;
+  if(mode==='cancel'||mode==='advance')z.m.afterCommit=()=>{if(mode==='cancel')controller.abort();else z.f.c.remote.revision++;};
+  if(mode==='stale')input.expectedClosure.proposalSha256='f'.repeat(64);
+  if(mode==='guard')input.beforeCommit=()=>{throw Error('synthetic termination guard');};
+  if(mode==='corrupt')z.m.beforeTransaction=(names,access)=>{if(access==='readwrite'){z.m.beforeTransaction=null;const o=z.m.rows.get(ids[4]).originals[0];o.blob=new Blob([new Uint8Array(o.blob.size)]);}};
+  let b=z.b;
+  if(mode==='hash-cancel')b=Base.create({indexedDB:z.m.indexedDB,dbName:'cloud-base-dev-unit',enableDevelopment:true,subtle:{digest:async(a,v)=>{if(new TextDecoder().decode(v).startsWith('cloud-base-reservation-termination-v1'))controller.abort();return webcrypto.subtle.digest(a,v);}}});
+  const operation=b.terminateSaveReservation(input);if(mode==='input'){input.expectedAdoption.adoptedAt='mutated';input.expectedClosure.recordedAt='mutated';}
+  if(['normal','input','race'].includes(mode)){
+   const competing=mode==='race'?b.terminateSaveReservation(input):null;
+   const saved=await operation;if(competing)assert.deepEqual(await competing,saved);
+   assert.equal(saved.state,'terminated-cloud-save-reservation-history');assert.equal(saved.cacheState,'revalidation-required');
+   const retry={...input,expectedAdoption:adopted.adoption,expectedClosure:closure};assert.deepEqual(await b.terminateSaveReservation(retry),saved);
+   assert.deepEqual(await b.readReservationTermination(projectId),saved);assert.equal(await b.readActiveSaveReservation(projectId),null);
+   assert.deepEqual((await b.readSaveReservation(projectId)).reservation,adopted.adoption.reservation);
+   await assert.rejects(b.beginDraft({projectId,ownerId:adopted.adoption.reservation.draft.ownerId,draftId:'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',commandId:'ffffffff-ffff-4fff-8fff-ffffffffffff',expectedSelection:adopted.adoption.selection,client:z.f.client,masterPassword:'fixture-password'}),/CLOUD_DRAFT_BUSY/);
+   await assert.rejects(b.terminateSaveReservation({...retry,terminalJournalSha256:'f'.repeat(64)}),/TERMINATION_REPLAY/);
+   assert.throws(()=>Base.validateReservationTerminationRecord({...saved.termination,extra:true}),/TERMINATION_CORRUPT/);
+   const stored=z.m.reservationTerminations.get(ids[4]);stored.terminatedAt='2026-12-12T00:00:00Z';await assert.rejects(b.readReservationTermination(projectId),/TERMINATION_CORRUPT/);await assert.rejects(b.readActiveSaveReservation(projectId),/TERMINATION_CORRUPT/);
+  }else{
+   await assert.rejects(operation,{quota:/quota/,cancel:/CANCELLED/,advance:/REMOTE_CHANGED/,stale:/TERMINATION_STALE/,corrupt:/ORIGINAL_MISMATCH/,guard:/synthetic termination guard/,'hash-cancel':/CANCELLED/}[mode]);
+   assert.equal(z.m.reservationTerminations.size,['cancel','advance','corrupt'].includes(mode)?1:0);
+   if(mode==='cancel'||mode==='advance'){z.m.afterCommit=null;const stored=structuredClone(z.m.reservationTerminations.get(ids[4]));assert.deepEqual((await b.readReservationTermination(projectId)).termination,stored);assert.equal(await b.readActiveSaveReservation(projectId),null);}
+  }
+  assert.deepEqual({drafts:[...z.m.draftHistory],reservations:[...z.m.saveReservations],adoptions:[...z.m.resultAdoptions],heads:[...z.m.heads],closures:[...z.m.resultClosures]},prior);
  }
  const y=await setup(),expected=structuredClone(y.args.expectedReservation),pending=y.b.adoptReservedResult({...y.args,expectedReservation:expected});expected.createdAt='wrong';await pending;
  y.m.resultAdoptions.get(ids[4]).proposalSha256='b'.repeat(64);await assert.rejects(y.b.readResultAdoption(projectId),/CLOUD_ADOPTION_DIGEST/);

@@ -774,7 +774,48 @@ async function main(){
  const postEnd=terminalFixture();await assert.rejects(Binding.terminateReservedClaim({...verifyClosureArgs,updateJournal:{...postEnd.j,terminateClaim:async input=>{const row=await postEnd.j.terminateClaim(input);current.baseline.storageRevision=6;return row;}}}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;assert.ok((await postEnd.j.read(linked.id)).claimTermination);
  const postEndCancel=terminalFixture(),postEndController=new AbortController();await assert.rejects(Binding.terminateReservedClaim({...verifyClosureArgs,signal:postEndController.signal,updateJournal:{...postEndCancel.j,terminateClaim:async input=>{const row=await postEndCancel.j.terminateClaim(input);postEndController.abort();return row;}}}),/CANCELLED/);assert.ok((await postEndCancel.j.read(linked.id)).claimTermination);
  assert.deepEqual(await integrationIntent.j.read(linked.id),intentDone.row);
-
+ // Base reservation completion requires an already terminated request; neither
+ // a historical closure alone nor a pending journal may authorize it.
+ function reservationEndFixture(){
+  const state={marker:null,writes:0};
+  const b={...verifyClosureArgs.baseStore,readReservationTermination:async()=>structuredClone(state.marker),terminateSaveReservation:async input=>{
+   assert.deepEqual(input.expectedAdoption,evidence);assert.deepEqual(input.expectedClosure,checkedMarker.closure);
+   assert.equal(input.terminalJournalSha256,await hash(liveDone.row,'cloud-base-terminal-journal-v1'));
+   await input.beforeCommit();state.writes++;
+   const unsigned={id:linked.id,projectId,protocol:1,kind:'cloud-base-reservation-termination-development',closure:structuredClone(checkedMarker.closure),reservationSha256:await hash(proof.binding.reservation,'cloud-base-reservation-history-v1'),terminalJournalSha256:input.terminalJournalSha256,terminatedAt:'2026-12-11T00:00:00Z',cacheState:'revalidation-required'};
+   state.marker ||= {state:'terminated-cloud-save-reservation-history',cacheState:'revalidation-required',termination:{...unsigned,terminationSha256:await hash(unsigned,'cloud-base-reservation-termination-v1')}};
+   return structuredClone(state.marker);
+  }};
+  return {state,b,args:{...verifyClosureArgs,baseStore:b,updateJournal:liveEnd.j}};
+ }
+ const reservationEnd=reservationEndFixture(),reservationCaller=structuredClone(proof),reservationPromise=Binding.terminateReservedReservation({...reservationEnd.args,expectedProvenance:reservationCaller});reservationCaller.binding.origin.localId='changed';
+ const reservationDone=await reservationPromise;assert.equal(reservationDone.state,'terminated-reserved-reservation');assert.equal(reservationDone.alreadyTerminated,false);assert.equal(reservationDone.cacheState,'revalidation-required');assert.deepEqual(reservationDone.row,liveDone.row);assert.equal(reservationEnd.state.writes,1);
+ const reservationRecovery=await Binding.terminateReservedReservation({...reservationEnd.args,client:noNetwork});assert.equal(reservationRecovery.state,'terminated-reserved-reservation-history');assert.equal(reservationRecovery.alreadyTerminated,true);assert.deepEqual(reservationRecovery.termination,reservationDone.termination);assert.equal(reservationEnd.state.writes,1);
+ const beforeEnd=reservationEndFixture();await assert.rejects(Binding.terminateReservedReservation({...beforeEnd.args,updateJournal:integrationIntent.j}),/CLAIM_TERMINATION_REQUIRED/);assert.equal(beforeEnd.state.writes,0);assert.deepEqual(await integrationIntent.j.read(linked.id),intentDone.row);
+ for(const kind of ['receipt','offline','observation','baseline','journal']){
+  const f=reservationEndFixture();let extra={};
+  if(kind==='receipt')extra.client={...resultClient,recoverReceipt:async()=>null};
+  if(kind==='offline')extra.client={...resultClient,recoverReceipt:async()=>{throw Error('offline');}};
+  if(kind==='observation')extra.baseStore={...f.b,revalidate:async()=>({})};
+  if(kind==='baseline')extra.baseStore={...f.b,revalidate:async input=>{const value=await f.b.revalidate(input);current.baseline.storageRevision=6;return value;}};
+  if(kind==='journal'){let change=false;extra.client={...resultClient,recoverReceipt:async()=>{change=true;return liveDone.row.receiptEvidence.receipt;}};extra.updateJournal={...liveEnd.j,read:async(...args)=>{const row=await liveEnd.j.read(...args);if(change)row.createdAt='changed';return row;}};}
+  await assert.rejects(Binding.terminateReservedReservation({...f.args,...extra}),{receipt:/RECEIPT_CHANGED/,offline:/offline/,observation:/RESULT_SNAPSHOT/,baseline:/BASELINE_CHANGED/,journal:/JOURNAL_CHANGED/}[kind]);current.baseline.storageRevision=5;assert.equal(f.state.writes,0);
+ }
+ const rollbackEnd=reservationEndFixture();let terminalReads=0,unexpectedTerminations=0;await assert.rejects(Binding.terminateReservedReservation({...rollbackEnd.args,client:noNetwork,updateJournal:{...liveEnd.j,read:async()=>structuredClone(++terminalReads===1?liveDone.row:intentDone.row),terminateClaim:async()=>{unexpectedTerminations++;throw Error('unexpected termination');}}}),/CLAIM_TERMINATION_REQUIRED/);assert.equal(unexpectedTerminations,0);assert.equal(rollbackEnd.state.writes,0);
+ const reservationHashAbort=new AbortController(),reservationHashEnd=reservationEndFixture();await assert.rejects(Binding.terminateReservedReservation({...reservationHashEnd.args,signal:reservationHashAbort.signal,subtle:{digest:async(a,v)=>{if(new TextDecoder().decode(v).startsWith('cloud-base-terminal-journal-v1'))reservationHashAbort.abort();return webcrypto.subtle.digest(a,v);}}}),/CANCELLED/);assert.equal(reservationHashEnd.state.writes,0);
+ const reservationGuard=reservationEndFixture();await assert.rejects(Binding.terminateReservedReservation({...reservationGuard.args,baseStore:{...reservationGuard.b,terminateSaveReservation:async input=>{current.baseline.storageRevision=6;return reservationGuard.b.terminateSaveReservation(input);}}}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;assert.equal(reservationGuard.state.writes,0);
+ const reservationLost=reservationEndFixture();await assert.rejects(Binding.terminateReservedReservation({...reservationLost.args,baseStore:{...reservationLost.b,terminateSaveReservation:async input=>{await reservationLost.b.terminateSaveReservation(input);throw Error('reservation response lost');}}}),/response lost/);assert.ok(reservationLost.state.marker);assert.equal((await Binding.terminateReservedReservation({...reservationLost.args,client:noNetwork})).alreadyTerminated,true);
+ for(const kind of ['cancel','baseline']){const f=reservationEndFixture(),controller=new AbortController();await assert.rejects(Binding.terminateReservedReservation({...f.args,signal:controller.signal,baseStore:{...f.b,terminateSaveReservation:async input=>{const value=await f.b.terminateSaveReservation(input);if(kind==='cancel')controller.abort();else current.baseline.storageRevision=6;return value;}}}),kind==='cancel'?/CANCELLED/:/BASELINE_CHANGED/);current.baseline.storageRevision=5;assert.ok(f.state.marker);assert.equal((await Binding.terminateReservedReservation({...f.args,client:noNetwork})).alreadyTerminated,true);}
+ const originalMarker=structuredClone(reservationEnd.state.marker);
+ for(const kind of ['schema','digest','journal','reread']){
+  reservationEnd.state.marker=structuredClone(originalMarker);let extra={};
+  if(kind==='schema')reservationEnd.state.marker.termination.extra=true;
+  if(kind==='digest')reservationEnd.state.marker.termination.terminatedAt='2026-12-12T00:00:00Z';
+  if(kind==='journal'){const t=reservationEnd.state.marker.termination;t.terminalJournalSha256='f'.repeat(64);const u=structuredClone(t);delete u.terminationSha256;t.terminationSha256=await hash(u,'cloud-base-reservation-termination-v1');}
+  if(kind==='reread'){let reads=0;extra.baseStore={...reservationEnd.b,readReservationTermination:async()=>++reads===1?structuredClone(originalMarker):null};}
+  await assert.rejects(Binding.terminateReservedReservation({...reservationEnd.args,client:noNetwork,...extra}),/TERMINATION_(CHANGED|CORRUPT)/);
+ }
+ reservationEnd.state.marker=originalMarker;assert.deepEqual((await Binding.terminateReservedReservation({...reservationEnd.args,client:noNetwork})).termination,reservationDone.termination);assert.deepEqual(await liveEnd.j.read(linked.id),liveDone.row);
 
  }
  console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');

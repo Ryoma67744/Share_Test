@@ -99,9 +99,9 @@
    return {state:'stored-cloud-base',cacheState:'revalidation-required',snapshotId:row.id,projectId:s.id,observedRevision:s.revision,project:checked.project,originals:row.originals,assetCount:row.originals.length,totalBytes};
   }
   function open(){return new Promise((resolve,reject)=>{
-   const r=indexedDB.open(dbName,6);let blocked=false;
+   const r=indexedDB.open(dbName,7);let blocked=false;
    r.onblocked=()=>{blocked=true;reject(fail('CLOUD_BASE_BLOCKED'));};
-   r.onupgradeneeded=event=>{if(blocked){r.transaction.abort();return;}if(event.oldVersion<1)r.result.createObjectStore('snapshots',{keyPath:'id'});if(event.oldVersion<2){r.result.createObjectStore('selectionHeads',{keyPath:'projectId'});const h=r.result.createObjectStore('selectionHistory',{keyPath:'id'});h.createIndex('byProject','projectId');h.createIndex('byProjectGeneration',['projectId','generation'],{unique:true});}if(event.oldVersion<3){const d=r.result.createObjectStore('draftHeads',{keyPath:'projectId'});d.createIndex('byDraft','draftId',{unique:true});const h=r.result.createObjectStore('draftHistory',{keyPath:'id'});h.createIndex('byProject','projectId');h.createIndex('byDraftGeneration',['draftId','generation'],{unique:true});h.createIndex('byProjectGeneration',['projectId','generation'],{unique:true});}if(event.oldVersion<4){const reservations=r.result.createObjectStore('saveReservations',{keyPath:'id'});reservations.createIndex('byProject','projectId',{unique:true});reservations.createIndex('byDraft','draftId',{unique:true});}if(event.oldVersion<6){const c=r.result.createObjectStore('resultClosures',{keyPath:'id'});c.createIndex('byProject','projectId',{unique:true});}if(event.oldVersion<5){const a=r.result.createObjectStore('resultAdoptions',{keyPath:'id'});a.createIndex('byProject','projectId',{unique:true});}};
+   r.onupgradeneeded=event=>{if(event.oldVersion<7&&!blocked){const t=r.result.createObjectStore('reservationTerminations',{keyPath:'id'});t.createIndex('byProject','projectId',{unique:true});}if(blocked){r.transaction.abort();return;}if(event.oldVersion<1)r.result.createObjectStore('snapshots',{keyPath:'id'});if(event.oldVersion<2){r.result.createObjectStore('selectionHeads',{keyPath:'projectId'});const h=r.result.createObjectStore('selectionHistory',{keyPath:'id'});h.createIndex('byProject','projectId');h.createIndex('byProjectGeneration',['projectId','generation'],{unique:true});}if(event.oldVersion<3){const d=r.result.createObjectStore('draftHeads',{keyPath:'projectId'});d.createIndex('byDraft','draftId',{unique:true});const h=r.result.createObjectStore('draftHistory',{keyPath:'id'});h.createIndex('byProject','projectId');h.createIndex('byDraftGeneration',['draftId','generation'],{unique:true});h.createIndex('byProjectGeneration',['projectId','generation'],{unique:true});}if(event.oldVersion<4){const reservations=r.result.createObjectStore('saveReservations',{keyPath:'id'});reservations.createIndex('byProject','projectId',{unique:true});reservations.createIndex('byDraft','draftId',{unique:true});}if(event.oldVersion<6){const c=r.result.createObjectStore('resultClosures',{keyPath:'id'});c.createIndex('byProject','projectId',{unique:true});}if(event.oldVersion<5){const a=r.result.createObjectStore('resultAdoptions',{keyPath:'id'});a.createIndex('byProject','projectId',{unique:true});}};
    r.onerror=()=>reject(r.error||fail('CLOUD_BASE_OPEN'));
    r.onsuccess=()=>{if(blocked){r.result.close();return;}r.result.onversionchange=()=>r.result.close();resolve(r.result);};
   });}
@@ -204,9 +204,9 @@
   async function selectionTransaction({projectId,selectionId,snapshotId,commandId,requestId,signal,commit}){
    active(signal);const db=await open();
    try{active(signal);return await new Promise((resolve,reject)=>{
-    const tx=db.transaction(['snapshots','selectionHeads','selectionHistory','draftHeads','draftHistory','saveReservations','resultAdoptions','resultClosures'],commit?'readwrite':'readonly');let result,error;
+    const tx=db.transaction(['snapshots','selectionHeads','selectionHistory','draftHeads','draftHistory','saveReservations','resultAdoptions','resultClosures','reservationTerminations'],commit?'readwrite':'readonly');let result,error;
     tx.oncomplete=()=>resolve(result);tx.onabort=()=>reject(error||tx.error||fail('CLOUD_BASE_ABORT'));tx.onerror=()=>{};
-    const heads=tx.objectStore('selectionHeads'),history=tx.objectStore('selectionHistory'),snapshots=tx.objectStore('snapshots'),draftHeads=tx.objectStore('draftHeads'),draftHistory=tx.objectStore('draftHistory'),reservations=tx.objectStore('saveReservations'),adoptions=tx.objectStore('resultAdoptions'),closures=tx.objectStore('resultClosures');
+    const heads=tx.objectStore('selectionHeads'),history=tx.objectStore('selectionHistory'),snapshots=tx.objectStore('snapshots'),draftHeads=tx.objectStore('draftHeads'),draftHistory=tx.objectStore('draftHistory'),reservations=tx.objectStore('saveReservations'),adoptions=tx.objectStore('resultAdoptions'),closures=tx.objectStore('resultClosures'),terminations=tx.objectStore('reservationTerminations');
     const request=(r,fn)=>{r.onsuccess=()=>{try{active(signal);fn(r.result===undefined?null:r.result);}catch(e){error=e;tx.abort();}};};
     const get=(store,key,fn)=>request(store.get(key),fn);
     request(history.index('byProject').getAll(projectId),projectHistory=>{
@@ -222,11 +222,14 @@
              const withRequested=requestedReservation=>{
               request(adoptions.index('byProject').get(projectId),adoption=>{
               request(closures.index('byProject').get(projectId),closure=>{
-              result={closure,head,headHistory,history:entry,snapshot,projectHistory,draftHead,draftRows,command,reservation,requestedReservation,adoption};
+              request(terminations.index('byProject').get(projectId),termination=>{
+              result={termination,closure,head,headHistory,history:entry,snapshot,projectHistory,draftHead,draftRows,command,reservation,requestedReservation,adoption};
               assertAdoptionState(result,projectId);
               assertState(result,projectId);assertDraftState(result,projectId);assertReservationState(result,projectId);
               if(closure){validateClosure(closure);if(!adoption||closure.id!==adoption.id||closure.adoptionSha256!==adoption.adoptionSha256)throw fail('CLOUD_CLOSURE_CORRUPT');}
-              if(commit)result=commit(result,heads,history,draftHeads,draftHistory,reservations,adoptions,closures);
+              if(termination){validateReservationTermination(termination);if(!closure||termination.id!==closure.id||termination.projectId!==projectId||canonical(termination.closure)!==canonical(closure))throw fail('CLOUD_RESERVATION_TERMINATION_CORRUPT');}
+              if(commit)result=commit(result,heads,history,draftHeads,draftHistory,reservations,adoptions,closures,terminations);
+              });
               });
               });
              };
@@ -542,14 +545,65 @@
    if(canonical(after.closure)!==canonical(recorded))throw fail('CLOUD_CLOSURE_CORRUPT');
    return verifyClosure(recorded,after.adoption,signal);
   }
-  return {recordResultClosure,readResultClosure,adoptReservedResult,readResultAdoption,capture,captureExpected,read,revalidate,select,readSelection,beginDraft,readDraft,updateDraft,reserveDraftSave,readSaveReservation};
+  async function verifyReservationTermination(row,value,signal){
+   validateReservationTermination(row);
+   const unsigned=structuredClone(row);delete unsigned.terminationSha256;
+   if(!value.closure||canonical(row.closure)!==canonical(value.closure)||row.id!==value.reservation?.id||row.projectId!==value.reservation?.projectId||await draftDigest(value.reservation,'cloud-base-reservation-history-v1',signal)!==row.reservationSha256||await draftDigest(unsigned,'cloud-base-reservation-termination-v1',signal)!==row.terminationSha256)throw fail('CLOUD_RESERVATION_TERMINATION_CORRUPT');
+   await verifyClosure(value.closure,value.adoption,signal);
+   return {state:'terminated-cloud-save-reservation-history',cacheState:'revalidation-required',termination:structuredClone(row)};
+  }
+  async function readReservationTermination(projectId,{signal}={}){
+   if(!uuid(projectId))throw fail('CLOUD_RESERVATION_TERMINATION_INPUT');
+   const value=await selectionTransaction({projectId,signal});
+   return value.termination?verifyReservationTermination(value.termination,value,signal):null;
+  }
+  // This is occupancy only, never permission to edit or send. Historical reads
+  // retain the original reservation for provenance and interruption recovery.
+  async function readActiveSaveReservation(projectId,{signal}={}){
+   if(!uuid(projectId))throw fail('CLOUD_SAVE_RESERVATION_INPUT');
+   const value=await selectionTransaction({projectId,signal});
+   if(value.termination){await verifyReservationTermination(value.termination,value,signal);return null;}
+   const snapshot=value.adoption?await operation('readonly',value.reservation.draft.baseSelection.snapshotId,null,signal):value.snapshot;
+   return value.reservation?verifyReservation(value.reservation,snapshot,signal):null;
+  }
+  // The terminal journal hash is a historical reference, not authentication.
+  // The binding orchestrator validates the actual journal and authority.
+  async function terminateSaveReservation({expectedAdoption,expectedClosure,terminalJournalSha256,client,masterPassword,signal,beforeCommit}={}){
+   const adoption=structuredClone(expectedAdoption),closure=structuredClone(expectedClosure);validateAdoption(adoption);validateClosure(closure);
+   if(!hash(terminalJournalSha256)||(beforeCommit!==undefined&&typeof beforeCommit!=='function'))throw fail('CLOUD_RESERVATION_TERMINATION_INPUT');
+   const request={projectId:adoption.projectId,snapshotId:adoption.selection.snapshotId,signal};
+   function check(value){
+    if(canonical(value.adoption)!==canonical(adoption)||canonical(value.closure)!==canonical(closure)||canonical(value.head)!==canonical(adoption.selection)||canonical(value.draftHead)!==canonical(adoption.reservation.draft)||canonical(value.reservation)!==canonical(adoption.reservation))throw fail('CLOUD_RESERVATION_TERMINATION_STALE');
+    if(value.termination&&value.termination.terminalJournalSha256!==terminalJournalSha256)throw fail('CLOUD_RESERVATION_TERMINATION_REPLAY');
+   }
+   const before=await selectionTransaction(request);check(before);await verifyClosure(closure,adoption,signal);
+   const metadata=snapshotMetadata(before.snapshot);
+   await revalidate({snapshotId:adoption.selection.snapshotId,client,masterPassword,signal});
+   const unsigned={id:adoption.id,projectId:adoption.projectId,protocol:1,kind:'cloud-base-reservation-termination-development',closure,reservationSha256:await draftDigest(adoption.reservation,'cloud-base-reservation-history-v1',signal),terminalJournalSha256,terminatedAt:new Date().toISOString(),cacheState:'revalidation-required'};
+   const entry={...unsigned,terminationSha256:await draftDigest(unsigned,'cloud-base-reservation-termination-v1',signal)};
+   if(beforeCommit)await beforeCommit();active(signal);
+   const recorded=await selectionTransaction({...request,commit:(value,heads,history,draftHeads,draftHistory,reservations,adoptions,closures,terminations)=>{
+    check(value);if(snapshotMetadata(value.snapshot)!==metadata)throw fail('CLOUD_BASE_LOCAL_CHANGED');if(value.termination)return value.termination;terminations.add(entry);return entry;
+   }});active(signal);
+   // Postcommit failure retains the first marker and all original/history rows.
+   await revalidate({snapshotId:adoption.selection.snapshotId,client,masterPassword,signal});
+   const after=await selectionTransaction(request);check(after);
+   if(canonical(after.termination)!==canonical(recorded))throw fail('CLOUD_RESERVATION_TERMINATION_CORRUPT');
+   return verifyReservationTermination(recorded,after,signal);
+  }
+  return {terminateSaveReservation,readReservationTermination,readActiveSaveReservation,recordResultClosure,readResultClosure,adoptReservedResult,readResultAdoption,capture,captureExpected,read,revalidate,select,readSelection,beginDraft,readDraft,updateDraft,reserveDraftSave,readSaveReservation};
  }
  // Structural metadata validation only; original bytes require an instance read.
   function validateClosure(row){
    if(!exact(row,['id','projectId','protocol','kind','adoptionSha256','closureIntentSha256','proposalSha256','recordedAt','cacheState','closureSha256'])||!uuid(row.id)||!uuid(row.projectId)||row.protocol!==1||row.kind!=='cloud-base-result-closure-development'||!stamp(row.recordedAt)||row.cacheState!=='revalidation-required'||!['adoptionSha256','closureIntentSha256','proposalSha256','closureSha256'].every(k=>hash(row[k])))throw fail('CLOUD_CLOSURE_CORRUPT');
   }
+ function validateReservationTermination(row){
+  if(!exact(row,['id','projectId','protocol','kind','closure','reservationSha256','terminalJournalSha256','terminatedAt','cacheState','terminationSha256'])||!uuid(row.id)||!uuid(row.projectId)||row.protocol!==1||row.kind!=='cloud-base-reservation-termination-development'||!stamp(row.terminatedAt)||row.cacheState!=='revalidation-required'||!['reservationSha256','terminalJournalSha256','terminationSha256'].every(k=>hash(row[k])))throw fail('CLOUD_RESERVATION_TERMINATION_CORRUPT');
+  validateClosure(row.closure);if(row.id!==row.closure.id||row.projectId!==row.closure.projectId)throw fail('CLOUD_RESERVATION_TERMINATION_CORRUPT');
+ }
+ function validateReservationTerminationRecord(value){const row=structuredClone(value);validateReservationTermination(row);return row;}
  function validateReservationRecord(value){const row=structuredClone(value);validateReservation(row);return row;}
  function validateAdoptionRecord(value){const row=structuredClone(value);validateAdoption(row);return row;}
  function validateClosureRecord(value){const row=structuredClone(value);validateClosure(row);return row;}
- return {create,validateReservationRecord,validateAdoptionRecord,validateClosureRecord};
+ return {create,validateReservationRecord,validateAdoptionRecord,validateClosureRecord,validateReservationTerminationRecord};
 });
