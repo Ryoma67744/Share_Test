@@ -51,6 +51,15 @@ async function main(){
    const blobId=localId+'-original';await dev.putBlob({id:blobId,filename:'synthetic-original.bin',blob:new Blob(['synthetic isolated live original'])});
    const project=await dev.putProject({id:localId,displayName:'SYNTHETIC PR295 '+projectId,sections:[{id:'s',images:{HE:{blobId}},meta:{pixelSizeUm:25}}],rois:[]},{createOnly:true});
    await client.createProject(pw,projectId,project.displayName);
+   const realUpload=client.upload;
+   client.upload=async(...args)=>{
+    const result=await realUpload(...args);
+    let duplicateDenied=false;
+    try{const duplicate=args.slice();duplicate[4]=new Blob(['synthetic overwrite must never replace the original']);await realUpload(...duplicate);}
+    catch(e){duplicateDenied=['CLOUD_UPLOAD_HTTP_409','CLOUD_UPLOAD_HTTP_502'].includes(e.code);}
+    if(!duplicateDenied)throw Error('Existing original was not protected against overwrite');
+    client.upload=realUpload;return result;
+   };
    const args={...common,projectId,localId,expectedStorageRevision:project.storageRevision,requestId:crypto.randomUUID()};
    const initial=await CloudInitialSave.submitInitial(args);
    await CloudPendingRecovery.recordPendingBaseline(args);await CloudPendingRecovery.recordVerifiedWriteFence(args);await CloudAuthority.adoptVerifiedAuthority(args);await CloudPendingResolution.resolveVerifiedPending(args);
@@ -93,17 +102,32 @@ async function main(){
    });
    assert.equal(completed.state,'recovered-completed-update-history');console.log('PASS live update cycle '+(cycle+1)+' at revision '+completed.revision);
   }
-  report.checks.push('two update cycles with original-path reuse','send response loss and receipt-only recovery','adoption/claim/reservation closure','frozen origin history and baseline');
+  report.checks.push('immutable duplicate upload refusal followed by exact original hash verification','two update cycles with original-path reuse','send response loss and receipt-only recovery','adoption/claim/reservation closure','frozen origin history and baseline');
   const negative=await page.evaluate(async({config,originalPath})=>{
    const headers={apikey:config.anonKey,Authorization:'Bearer '+config.anonKey};
    const direct=await fetch(config.baseUrl+'/rest/v1/cloud_projects_v1?select=id',{headers});
    const missingToken=await fetch(config.baseUrl+'/storage/v1/object/authenticated/cloud-originals-v1/'+originalPath,{headers});
+   const read=await client.readSession(pw,projectId,3);
+   // Warm the exact gateway route repeatedly, then remove/change its capability.
+   for(let i=0;i<2;i++)if(await (await client.download(projectId,read,originalPath)).text()!=='synthetic isolated live original')throw Error('Gateway original changed');
+   const gatewayHeaders={...headers,'x-cloud-project':projectId,'x-cloud-path':originalPath,'x-cloud-revision':'3','x-cloud-token':read.token};
+   const gateway=async patch=>{
+    const response=await fetch(config.baseUrl+'/functions/v1/cloud-originals-v1/read',{method:'POST',headers:{...gatewayHeaders,...patch}});
+    return {status:response.status,cache:response.headers.get('cache-control'),body:await response.text()};
+   };
+   const missing=await gateway({'x-cloud-token':''}),wrong=await gateway({'x-cloud-token':'f'.repeat(64)}),staleRead=await gateway({'x-cloud-revision':'2'}),foreign=await gateway({'x-cloud-path':crypto.randomUUID()+'/unlisted.bin'});
+   const directWithToken=await fetch(config.baseUrl+'/storage/v1/object/authenticated/cloud-originals-v1/'+originalPath,{headers:{...headers,'x-cloud-token':read.token}});
+   const writeHeaders={...headers,'x-cloud-project':projectId,'x-cloud-path':originalPath,'x-cloud-token':read.token,'x-cloud-bytes':'1'};
+   const readCannotWrite=await fetch(config.baseUrl+'/functions/v1/cloud-originals-v1/write',{method:'POST',headers:writeHeaders,body:'x'});
    const requestId=crypto.randomUUID(),session=await client.uploadSession(pw,projectId,requestId,3),old=await client.getProject(pw,projectId);
    const payload={projectId,requestId,expectedRevision:2,session,displayName:old.display_name,document:old.document,assetPaths:old.asset_paths};
    let stale=false;try{await client.saveProject(pw,payload);}catch(e){stale=e.code==='PT409';}
-   return {direct:direct.status,missingToken:missingToken.status,stale,revision:(await client.getProject(pw,projectId)).revision};
+   return {direct:direct.status,missingToken:missingToken.status,stale,revision:(await client.getProject(pw,projectId)).revision,missing,wrong,staleRead,foreign,directWithToken:directWithToken.status,readCannotWrite:readCannotWrite.status};
   },{config,originalPath:initial.originalPath});
   assert.ok([401,403].includes(negative.direct));assert.ok([400,401,403,404].includes(negative.missingToken),'Missing-capability Storage read must be denied; observed HTTP '+negative.missingToken);assert.equal(negative.stale,true);assert.equal(negative.revision,3);
+  for(const name of ['missing','wrong','staleRead','foreign']){assert.ok([400,403].includes(negative[name].status),name+' gateway denial');assert.match(negative[name].cache,/no-store/);assert.ok(!negative[name].body.includes('synthetic isolated live original'));}
+  assert.ok([400,401,403,404].includes(negative.directWithToken));assert.equal(negative.readCannotWrite,403);
+  report.checks.push('warmed gateway denial for missing/wrong capability, foreign path and stale revision','direct Storage denial even with valid capability','read-only capability cannot upload');
   report.checks.push('direct table denial','private original denial without capability','stale server CAS refusal');report.completedAt=new Date().toISOString();report.result='passed';
   console.log(JSON.stringify(report,null,2));
   if(process.env.CLOUD_STAGING_REPORT)fs.writeFileSync(process.env.CLOUD_STAGING_REPORT,JSON.stringify(report,null,2)+'\n');

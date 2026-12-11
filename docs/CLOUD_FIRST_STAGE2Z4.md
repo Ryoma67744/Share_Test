@@ -725,3 +725,10 @@ Stage6Dローカル結果：全非browser/hosted AI MCP 129/129、対象Base/jou
 ## Stage 2Z-6E：独立Supabase実環境検証とリリース阻害
 
 ユーザーの費用確認承認後にdata-free検証branchを作成。空のpreview DBへ認証gateと正本cloud_private_v1.sqlを適用し、実Chromium/IndexedDBと実PostgREST/Storageで初回保存・2回の更新保存・応答消失/再送拒否/receipt復旧・採用/終了まで完走した。一方、capabilityなしの原本読取がCDN HITでHTTP200となり、live試験全体は不合格。新しい独立Node processでも再現し、cache回避では拒否、SQL null-token判定もfalseだった。詳細と再現runnerはCLOUD_FIRST_STAGING.md / tests/cloud_live_staging.cjs。テスト期待値を緩和せず、通常UI有効化・本番反映・自動の認証設計変更を停止する。synthetic CI全合格はこの実環境認証問題の合格を意味しない。
+
+
+## Stage 2Z-6F：Storage権限とCDNキャッシュの実環境修正
+
+明示承認後、本番の新規cloud project/receipt/originalは件数読取で全0を確認。本番書込みなし。検証branchにcloud_storage_gateway_v1.sqlとJWT検証ありEdge cloud-originals-v1を適用し、clientはPOST gatewayのみ使用。service-only RPCがcapability/期限/project/current revision/manifestまたは未commit request prefixを転送前後に確認する。anon/authenticatedの直接Storage read/insertはrestrictive policyで拒否し、原本上書き/削除APIは追加しない。共有anon JWTだけでキャッシュ原本へ到達する旧経路を閉じる。既存cacheはSQLだけでは消えないため、検証bucketのみCDN purge後、旧URL拒否と正規原本読取・履歴保持を確認した。
+
+非browser130/130、対象gateway/client unit、実Supabase SQL権限・scope・expiry検証、実Chromium初回＋2回更新/応答消失復旧/元baseline保持、warm後の無権限拒否と独立process期限切れ拒否を検証。原本/各DB/streamは非原子的で、送出済みbytesの回収や転送中の即時失効は保証しない。全手順・advisor・live試験と制限は[CLOUD_FIRST_STAGING.md](CLOUD_FIRST_STAGING.md)。本番への適用、通常UI、他PC書込み参加、大容量性能は未完了。新HEAD CIを別途確認する。

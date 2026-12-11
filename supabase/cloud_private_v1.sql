@@ -1,6 +1,10 @@
 -- Stage 2A: isolated, master-only cloud persistence. Apply only to a reviewed
 -- test database first. No existing projects, share settings or atlas objects
 -- are modified. The legacy viewer cannot yet use this protocol.
+-- SECURITY: This historical baseline alone is not safe for client use with
+-- shared-anon CDN caching. Apply cloud_storage_gateway_v1.sql and deploy the
+-- cloud-originals-v1 Edge gateway before enabling any cloud client. See
+-- docs/CLOUD_FIRST_STAGING.md; existing CDN entries also require invalidation.
 begin;
 create table if not exists public.cloud_projects_v1 (
  id uuid primary key,

@@ -67,18 +67,20 @@
    enabled();id(projectId);ticket(session,projectId,undefined,session?.revision);
    if(expectedBytes!==undefined&&(!Number.isSafeInteger(expectedBytes)||expectedBytes<=0||!Number.isSafeInteger(maxBytes)||maxBytes<=0||expectedBytes>maxBytes))throw fail('CLOUD_DOWNLOAD_SIZE_LIMIT');
    if(signal?.aborted)throw fail('CLOUD_DOWNLOAD_CANCELLED');
-   const url=origin.origin+'/storage/v1/object/authenticated/'+bucket+'/'+pathFor(projectId,path);
-   const response=await fetcher(url,{method:'GET',headers:{apikey:anonKey,Authorization:'Bearer '+anonKey,'x-cloud-token':session.token},cache:'no-store',credentials:'omit',redirect:'error',signal});
+   pathFor(projectId,path);
+   const url=origin.origin+'/functions/v1/cloud-originals-v1/read';
+   const response=await fetcher(url,{method:'POST',headers:{apikey:anonKey,Authorization:'Bearer '+anonKey,'x-cloud-token':session.token,'x-cloud-project':projectId,'x-cloud-path':path,'x-cloud-revision':String(session.revision)},cache:'no-store',credentials:'omit',redirect:'error',signal});
    if(!response.ok)throw fail('CLOUD_DOWNLOAD_HTTP_'+response.status);
    return expectedBytes===undefined?response.blob():exactBody(response,expectedBytes,signal);
   }
   async function upload(projectId,requestId,session,path,blob,{signal}={}){
    enabled();id(projectId);id(requestId);ticket(session,projectId,requestId);
-   const encoded=pathFor(projectId,path);
+   pathFor(projectId,path);
    if(!path.startsWith(session.object_prefix)||path===session.object_prefix)throw fail('CLOUD_WRONG_SESSION_SCOPE');
    if(!(blob instanceof Blob))throw fail('CLOUD_INVALID_BLOB');
-   const response=await fetcher(origin.origin+'/storage/v1/object/'+bucket+'/'+encoded,{method:'POST',
-    headers:{apikey:anonKey,Authorization:'Bearer '+anonKey,'x-cloud-token':session.token,'x-upsert':'false','Content-Type':blob.type||'application/octet-stream'},
+   if(blob.size<=0||blob.size>256*1024*1024)throw fail('CLOUD_UPLOAD_SIZE_LIMIT');
+   const response=await fetcher(origin.origin+'/functions/v1/cloud-originals-v1/write',{method:'POST',
+    headers:{apikey:anonKey,Authorization:'Bearer '+anonKey,'x-cloud-token':session.token,'x-cloud-project':projectId,'x-cloud-path':path,'x-cloud-bytes':String(blob.size),'Content-Type':'application/octet-stream'},
     body:blob,cache:'no-store',credentials:'omit',redirect:'error',signal});
    if(!response.ok)throw fail('CLOUD_UPLOAD_HTTP_'+response.status);
    return true;

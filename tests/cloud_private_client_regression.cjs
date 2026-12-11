@@ -19,7 +19,10 @@ async function main(){
  await assert.rejects(c.readSession('master',a,1),/CLOUD_WRONG_SESSION_SCOPE/);
  const rs=await c.readSession('master',a,2);
  assert.equal(await (await c.download(a,rs,original)).text(),'test');
- assert.match(requests.at(-1).url,/\/storage\/v1\/object\/authenticated\/cloud-originals-v1\//);
+ assert.equal(requests.at(-1).url,'https://example.invalid/functions/v1/cloud-originals-v1/read');
+ assert.equal(requests.at(-1).opts.method,'POST');
+ assert.equal(requests.at(-1).opts.headers['x-cloud-revision'],'2');
+ assert.equal(requests.at(-1).opts.headers['x-cloud-path'],original);
  assert.equal(requests.at(-1).opts.headers['x-cloud-token'],token);
  assert.ok(!requests.at(-1).url.includes(token));
  assert.equal(requests.at(-1).opts.redirect,'error');
@@ -27,7 +30,11 @@ async function main(){
  await assert.rejects(c.download(a,write,original),/CLOUD_/);
  const ws=await c.uploadSession('master',a,req,2);
  await c.upload(a,req,ws,original,new Blob(['original']));
- assert.equal(requests.at(-1).opts.headers['x-upsert'],'false');
+ assert.equal(requests.at(-1).url,'https://example.invalid/functions/v1/cloud-originals-v1/write');
+ assert.equal(requests.at(-1).opts.headers['x-cloud-bytes'],'8');
+ assert.equal(requests.at(-1).opts.headers['x-cloud-project'],a);
+ assert.equal(requests.at(-1).opts.headers['x-cloud-path'],original);
+ await assert.rejects(c.upload(a,req,ws,original,new Blob()),/CLOUD_UPLOAD_SIZE_LIMIT/);
  assert.ok(!requests.at(-1).url.includes('/public/'));
  await assert.rejects(c.upload(a,req,rs,original,new Blob()),/CLOUD_WRONG_SESSION_SCOPE/);
  await assert.rejects(c.upload(a,req,ws,other,new Blob()),/CLOUD_INVALID_ASSET_PATH/);

@@ -222,6 +222,51 @@ async function verifyPrivateCloudPersistence(){
  assert.equal(await query("select publish_revision||':'||display_name from public.projects where slug='race';"),'3:Retried once');
  console.log('Private cloud persistence: PASS (master authentication, scoped private assets, immutable originals, revision CAS, exact receipt retry, legacy isolation)');
 }
+async function verifyCloudGatewayBoundary(){
+ await query('create role service_role nologin bypassrls;');
+ const upgrade=fs.readFileSync(path.join(__dirname,'../supabase/cloud_storage_gateway_v1.sql'),'utf8');
+ const before=await query("select count(*) from storage.objects;");
+ await query(upgrade);await query(upgrade);
+ assert.equal(await query("select count(*) from storage.objects;"),before);
+ const a=randomUUID(),b=randomUUID(),r=randomUUID();
+ const arg=sqlString,call=(name,args)=>'select public.'+name+'('+args.join(',')+');';
+ const bad=async(sql,pattern)=>{const result=await session('gateway-denied').finish(sql);assert.notEqual(result.code,0);assert.match(result.stderr,pattern);};
+ const role=(name,sql)=>'begin; set local role '+name+'; '+sql+' rollback;';
+ await query(call('create_cloud_project_v1',[arg(pw),arg(a),arg('Gateway synthetic')]));
+ const t=await json(call('request_cloud_asset_session_v1',[arg(pw),arg(a),arg(r),'0']));
+ const object=t.object_prefix+'original.bin';
+ const authorize=(token,project,path,write,revision)=>call('cloud_gateway_authorize_v1',[arg(token),arg(project),arg(path),String(write),revision===null?'null':String(revision)]);
+ assert.equal(await query(role('service_role',authorize(t.token,a,object,true,null))),'t');
+ for(const who of ['anon','authenticated'])await bad(role(who,authorize(t.token,a,object,true,null)),/permission denied/);
+ assert.equal(await query(role('service_role',authorize(t.token,b,object,true,null))),'f');
+ assert.equal(await query(role('service_role',authorize(t.token,a,a+'/'+randomUUID()+'/wrong.bin',true,null))),'f');
+ assert.equal(await query(role('service_role',authorize(t.token,a,t.object_prefix+'../escape',true,null))),'f');
+ assert.equal(await query(role('service_role',authorize(t.token,a,object,false,0))),'f');
+ await query("insert into storage.objects(bucket_id,name) values('cloud-originals-v1',"+arg(object)+");");
+ // An unrelated permissive policy must not reopen direct cloud access.
+ await query('create policy "gateway synthetic permissive" on storage.objects for all to anon,authenticated using(true) with check(true);');
+ for(const who of ['anon','authenticated']){
+  assert.equal(await query(role(who,"select count(*) from storage.objects where bucket_id='cloud-originals-v1';")),'0');
+  await bad(role(who,"insert into storage.objects(bucket_id,name) values('cloud-originals-v1',"+arg(t.object_prefix+'blocked.bin')+");"),/row-level security/);
+ }
+ await query(call('save_cloud_project_v1',[arg(pw),arg(t.token),arg(a),arg(r),'0',arg('Gateway synthetic'),"'{}'::jsonb",'array['+arg(object)+']::text[]']));
+ assert.equal(await query(role('service_role',authorize(t.token,a,object,true,null))),'f');
+ const read=await json(call('request_cloud_read_session_v1',[arg(pw),arg(a)]));
+ assert.equal(await query(role('service_role',authorize(read.token,a,object,false,1))),'t');
+ assert.equal(await query(role('service_role',authorize(null,a,object,false,1))),'f');
+ assert.equal(await query(role('service_role',authorize(read.token,a,object,false,0))),'f');
+ assert.equal(await query(role('service_role',authorize(read.token,a,object,true,null))),'f');
+ assert.equal(await query(role('service_role',authorize(read.token,a,t.object_prefix+'unlisted.bin',false,1))),'f');
+ await query('update public.cloud_projects_v1 set revision=2 where id='+arg(a)+';');
+ assert.equal(await query(role('service_role',authorize(read.token,a,object,false,1))),'f');
+ const fresh=await json(call('request_cloud_read_session_v1',[arg(pw),arg(a)]));
+ await query('update public.cloud_asset_sessions_v1 set expires_at=now()-interval \'1 second\' where project_id='+arg(a)+';');
+ assert.equal(await query(role('service_role',authorize(fresh.token,a,object,false,2))),'f');
+ assert.equal(await query("select count(*) from storage.objects where name="+arg(object)+";"),'1');
+ assert.equal(await query("select public from storage.buckets where id='atlases';"),'t');
+ await query('drop policy "gateway synthetic permissive" on storage.objects;');
+ console.log('Cloud gateway PostgreSQL: PASS (upgrade retention, service-only scope/revision/expiry checks, direct anon/authenticated denial despite permissive policies, originals and legacy bucket retained)');
+}
 async function main(){
  assert.equal(await query("select count(*) from information_schema.tables where table_schema in ('public','storage');"),'0','database must be empty; no existing data is removed');
  await query(`create role anon;create role authenticated;create schema extensions;create extension pgcrypto with schema extensions;
@@ -252,6 +297,7 @@ async function main(){
  await verifyFolderShareConcurrency();
  await verifySelectedFolderShareConcurrency();
  await verifyPrivateCloudPersistence();
+ await verifyCloudGatewayBoundary();
  console.log('PostgreSQL multi-connection publish safety: PASS (update/create races, concurrent retry, atomic failure)');
 }
 main().catch(error=>{console.error(error.message);process.exitCode=1;});
