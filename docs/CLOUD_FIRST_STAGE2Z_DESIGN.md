@@ -280,3 +280,7 @@ Base v9ではbeginNextDraftが実完了履歴・fresh remote snapshot・旧selec
 ## Stage 2Z-6I：初回から次編集までの操作接続
 
 合成データ限定のworkbenchで初回authority作成→draft編集→保存/復旧→次cycleを接続する。表示済みdraft全rowをCAS期待値に使い、他タブの新しいrowを無条件で取得して上書きしない。catalogが保存する初回/request/次cycle IDは再試行の手がかりであり、実Base/journal/authority確認を置換しない。初回journal存在時は再送しない。通常viewerの旧local自動保存/公開とは接続せず、別PC参加の初回履歴を偽造しない。詳細は[CLOUD_FIRST_WORKBENCH.md](CLOUD_FIRST_WORKBENCH.md)。
+
+## Stage 2Z-6J：通常アプリの独立検証環境
+
+同一staging branchへ不足していた通常アプリのbaselineを単一transactionで追加した。16ファイルのSHA固定、cloud-only schema前提、既存credential/cloud/receipt/session/原本metadata/guardの前後不変検査により、resetやcloud SQL再実行を行わない。全27public tableのRLSとservice-only gateway制限を保持。通常manager/MRM/viewerをstagingだけへ接続するloopback launcherを追加し、実画面で認証・合成MRM保存/再読込・Local only作成/再読込を確認。既存cloud workbenchの初回＋2回更新/応答消失復旧も実Supabaseで再検証した。通常MSI cloud編集adapter・他PC書込み参加・大容量・本番は未完了。詳細と再現手順は[CLOUD_FIRST_STAGING_APP.md](CLOUD_FIRST_STAGING_APP.md)。

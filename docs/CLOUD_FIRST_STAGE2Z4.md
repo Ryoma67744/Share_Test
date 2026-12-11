@@ -1,5 +1,7 @@
 # Stage 2Z-4A–E — 作業draft・保存予約・履歴対応証跡
 
+最新の環境接続状況（Stage 2Z-6J）は[CLOUD_FIRST_STAGING_APP.md](CLOUD_FIRST_STAGING_APP.md)。通常アプリの独立staging schemaと起動経路、実画面の合成データ保存/再読込を検証済み。以下の開発専用draft APIを通常MSI編集へ接続するadapterと、元PC履歴のない別PCの書込み参加は未完了。
+
 Stage 2Z-4Aでは`viewer/cloud-base-store.js`に`beginDraft`、`updateDraft`、`readDraft`を追加した。Stage 2Z-4Bでは`reserveDraftSave`と`readSaveReservation`を追加し、作業draftの特定世代を保存要求ID・payloadへ固定する。検証済みsnapshot・選択履歴と同じ開発用DB内に作業文書を置き、科学的内容の編集、世代CAS、操作履歴による再取得を試作する。2Z-4Cで初回履歴と予約を結ぶ読み取り専用adapterを、2Z-4Dでその証跡の厳密な検証と更新journalへの低レベルclaimを追加する。2Z-4Eで既存project storeの現行authority確認へ接続する。通常UI、cloud送信には接続しない。初回authority/fenceを変更しない。PR #295はDraftを維持する。
 
 この工程で編集できるのは、明示した`cloud-base-dev-*` DB内の作業draftだけである。初回authorityが固定したlocal baselineや研究データを編集可能に戻さない。選択履歴の存在だけでは新しいdraftを作れず、初回作成時に内部でfreshなcloud再照合を行う。作成済みdraftのローカル更新は保存予約前ならofflineでも可能だが、cloud保存権限やcloudの現在revisionとの一致を意味しない。保存予約後は新しい編集世代を拒否する。

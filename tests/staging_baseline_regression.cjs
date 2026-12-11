@@ -1,0 +1,14 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {build,manifest}=require('../tools/staging-baseline.cjs');
+assert.throws(()=>build(),/staging project/);
+assert.throws(()=>build({projectRef:'pxlrlhtcvwkqnlryencs'}),/staging project/);
+const sql=build({projectRef:manifest.projectRef});
+assert.equal((sql.match(/^begin;$/gm)||[]).length,1);
+assert.equal((sql.match(/^commit;$/gm)||[]).length,1);
+assert.ok(sql.indexOf('staging_baseline_requires_cloud_only_schema')<sql.indexOf('-- Source:'));
+assert.ok(sql.indexOf('staging_baseline_protected_state_changed')>sql.lastIndexOf('-- Source:'));
+assert.equal(manifest.files.length,16);
+assert.ok(!manifest.files.some(f=>/seed_|cloud_private|cloud_storage_gateway/.test(f.path)));
+assert.ok(!sql.includes("select _pw='synthetic-master-only'"));
+console.log('Staging baseline builder: PASS (explicit target, pinned sources, single transaction, protected-state guards, no cloud/seed replay)');

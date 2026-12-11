@@ -36,6 +36,13 @@ jobs:
         env:
           DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:5432/share_test_ci
         run: node tests/publish_postgres_concurrency.cjs
+      - name: Reconstruct isolated application baseline without losing cloud history
+        env:
+          PGPASSWORD: fixture-only
+          DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:5432/share_test_ci_baseline
+        run: |
+          createdb -h 127.0.0.1 -U postgres share_test_ci_baseline
+          node tests/staging_baseline_postgres.cjs
   test:
     strategy:
       fail-fast: false
@@ -73,6 +80,8 @@ jobs:
       - name: Install browser for .exp editing workflows
         working-directory: tests
         run: npx playwright install --with-deps chromium
+      - name: Existing application staging connection and synthetic save
+        run: node tests/staging_app_browser_regression.cjs
       - name: Existing .exp browser workflows
         run: node tests/exp_editor_browser_regression.mjs
       - name: Project PowerPoint report browser workflow

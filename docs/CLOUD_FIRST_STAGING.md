@@ -1,5 +1,16 @@
 # Cloud-first isolated Supabase validation
 
+## Stage 2Z-6J: ordinary application staging baseline
+
+The previously missing legacy application schema has now been installed on the
+same isolated branch with guarded atomic replay and retained cloud history.
+All 27 public tables have RLS. Actual ordinary manager/MRM save-reload and
+Local only viewer operations, plus the managed cloud workbench, were tested
+against staging. See [CLOUD_FIRST_STAGING_APP.md](CLOUD_FIRST_STAGING_APP.md) for
+exact migrations, guards, launch instructions, validation and remaining scope.
+The cloud-only descriptions below record earlier stages. Ordinary MSI cloud
+editing, independent-PC write enrollment and production rollout remain unfinished.
+
 ## Stage 2Z-6F: reviewed staging remediation
 
 The user approved staging access-control remediation and production aggregate-only inspection after the failure below. Production `cloud_projects_v1`, `cloud_save_receipts_v1` and `cloud-originals-v1` object counts were all **0** on 2026-12-11. This is a point-in-time count, not an audit of historical exposure or of unrelated legacy storage. No production schema, function, object, research row or app deployment was changed in Stage 6F.
@@ -86,4 +97,4 @@ References: [anon privileged functions](https://supabase.com/docs/guides/databas
 
 ## Remaining boundaries
 
-This environment validates the cloud protocol, not the entire current application. Normal UI/build wiring, independent write admission from a different PC without origin history, complete application baseline replay and release validation remain separate work. The branch automation may continue to show `MIGRATIONS_FAILED` for its initial replay despite successful manual cloud-subset migrations and API tests. No branch merge, PR merge/Ready conversion, ordinary UI activation or production publication is part of this test.
+Stage 6J subsequently completed the application baseline replay and an isolated launcher for ordinary application checks. Normal MSI cloud-edit wiring, independent write admission from a different PC without origin history and release validation remain separate work. The branch automation may continue to show `MIGRATIONS_FAILED` for its initial replay despite successful manual migrations and API tests. No branch merge, PR merge/Ready conversion or production publication is part of this test.

@@ -1,0 +1,71 @@
+{
+  "protocol": 1,
+  "projectRef": "vpxctpsepiiztljgacgo",
+  "sourceCommit": "29f6005af8bf91e45ee4df4635f194fa1c045ead",
+  "files": [
+    {
+      "path": "supabase/schema.sql",
+      "sha256": "25a10d250ae9340e54e1f7f151a674abee4f4c3d2910d8f3bb436bc1e52d2b7b"
+    },
+    {
+      "path": "supabase/share_locks.sql",
+      "sha256": "3b3220aa938b09948f554f7333476ea83331bec9d0d7be8eac68260443e1731e"
+    },
+    {
+      "path": "supabase/mrm_library.sql",
+      "sha256": "27c58c14c601995a09d23fdca3f6362dcc0a88e6bd9a1d9fd83976ecd84e5a0e"
+    },
+    {
+      "path": "supabase/mrm_reconcile.sql",
+      "sha256": "10eb567369031894645a1534c7b5ce6fe54a2467b9bb57dc144231cdfb047273"
+    },
+    {
+      "path": "supabase/mrm_exp_import.sql",
+      "sha256": "d55d80655c2ad7c82090ea3b51008ceb308c10ba6877c74ec497979c3c18dabd"
+    },
+    {
+      "path": "supabase/project_compound_search.sql",
+      "sha256": "9bf013c744622badc78a6a449e204aa668bdaab2dddf168d2d1c13f7748847c2"
+    },
+    {
+      "path": "supabase/project_mrm_search.sql",
+      "sha256": "5227d5089eb78fd62caaf818a8cbd83151703f539044b6b5a7141ddcaaa77a38"
+    },
+    {
+      "path": "supabase/folder_project_names.sql",
+      "sha256": "d70bd6815423d8d6e524396102aa65956c492dfa28e4259cf32b632e30ba5573"
+    },
+    {
+      "path": "supabase/publish_safety_v2.sql",
+      "sha256": "349a2601bc5efdda543e35ccf1e03291869a9305ab34a6d609fc736516e11437"
+    },
+    {
+      "path": "supabase/spatial_groups_v1.sql",
+      "sha256": "c4f87320150f343f4dab35cf6e061c4c908bea45c4892e3196375036381d0b7e"
+    },
+    {
+      "path": "supabase/section_ordinal_hotfix.sql",
+      "sha256": "20fd4da2395269ca53d1c25a32b1745978be0a90de7f4364d169f98358387ab9"
+    },
+    {
+      "path": "supabase/conflict_error_hotfix.sql",
+      "sha256": "9a755366d3d235377331f856a72dbc68170adc26841a8b003fa18679ca880038"
+    },
+    {
+      "path": "supabase/alignment_contract_v2.sql",
+      "sha256": "38f61ccfe042754ba1ce7d87dc0ee21435487dd96c0d5ecb137bb11803c01b0c"
+    },
+    {
+      "path": "supabase/migrations/20261127114758_folder_share_checked.sql",
+      "sha256": "7caf91ebfaddd5edbe1a597ede757e35e9d9668500d5c3d733411746cf0074b9"
+    },
+    {
+      "path": "supabase/migrations/20261127230508_folder_share_selected_checked.sql",
+      "sha256": "6e8425ef2067c2ef2222ba5a1176ff01dc07f836e1608afae937c3a0ecae0a6c"
+    },
+    {
+      "path": "supabase/migrations/20261204_ai_connector_readonly.sql",
+      "sha256": "c55daaa2935e841e8062c19a52a6742c55b425de78608253f329154371966f94"
+    }
+  ]
+}
