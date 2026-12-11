@@ -111,6 +111,15 @@ PostgreSQL server/client was available. Latest-commit CI must be checked separat
 
 ## Remaining release boundaries
 
+CI follow-up: run `48769110282` attempt 1 reached and passed the baseline
+installation/retention checks, then failed in the expected repeat-refusal case
+because `spawnSync` wrote a large stdin payload after `psql` had already exited
+on the guard (`EPIPE`). The transport failure was reproduced locally. The
+PostgreSQL runner now supplies a mode-0600 temporary SQL file with `-f`, removes
+only its own temporary directory, and keeps every SQL/error/retention assertion
+unchanged. This is the first correction of this CI harness issue; a new HEAD
+requires its own complete CI result. No Supabase/runtime change was needed.
+
 Security/performance/health checks completed. The helper search-path warning
 was removed. The legacy RPC surface adds advisor warnings: 84 callable
 SECURITY DEFINER functions per public role, 26 RLS tables with no direct policy,
