@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config, projectPassword } from './config.js';
 import {
-  listProjectCatalog, getReadToken, getProjectDoc, listRois,
+  listProjectCatalog, getReadToken, getProjectDoc, getAiProjectDoc, listRois,
   listMrmLibrary, getExpTemplate, searchProjectsByCompound,
 } from './supabase.js';
 import {
@@ -80,15 +80,17 @@ function decodeConnectorRoiPolygon(payload) {
 }
 async function loadProject(slug) {
   const entry = await findCatalogEntry(slug);
-  const tok = await getReadToken(slug, entry.is_public);
-  if (!tok) {
+  if (config.aiReadOnly && !entry.is_public) throw new Error('project not available');
+  const tok = config.aiReadOnly ? null : await getReadToken(slug, entry.is_public);
+  if (!tok && !config.aiReadOnly) {
     throw new Error(
       "project '" + slug + "' is private and no password is configured for it. " +
       'Set OWNER_ADMIN_PASSWORD or PROJECT_PW__' + slug + ' in .env. ' +
       'Only public projects are readable without a password.'
     );
   }
-  const doc = await getProjectDoc(tok.token);
+  const doc = config.aiReadOnly ? await getAiProjectDoc(slug) : await getProjectDoc(tok.token);
+  if (!doc || (config.aiReadOnly && doc.is_public !== true)) throw new Error('project not available');
   const docMeta = doc.meta || {};
   const projectMeta = docMeta.project_meta || {};
   const memo = projectMeta.memo || {};
@@ -98,9 +100,10 @@ async function loadProject(slug) {
     const msiSeries = sp.msiSeries || {};
     let rois = [];
     try {
-      const rows = await listRois(tok.token, s.id);
+      const rows = config.aiReadOnly ? s.ai_rois : await listRois(tok.token, s.id);
+      if (config.aiReadOnly && !Array.isArray(rows)) throw new Error('ROI snapshot missing');
       rois = (rows || []).map((r) => Object.assign({name:r.name||r.color_key,colorKey:r.color_key},decodeConnectorRoiPolygon(r.poly_msi)));
-    } catch (e) { /* skip a section we can't read ROIs for */ }
+    } catch (e) { if (config.aiReadOnly) throw e; /* legacy: skip a section we can't read ROIs for */ }
     sections.push({
       id: s.id,
       name: s.display_name || ('Section ' + (s.ordinal != null ? s.ordinal : '')),
@@ -112,7 +115,8 @@ async function loadProject(slug) {
   }
   return {
     slug, displayName: docMeta.display_name || entry.display_name || slug,
-    isPublic: entry.is_public, memo, token: tok.token, sections,
+    isPublic: entry.is_public, memo, token: tok?.token, sections,
+    revision: doc.publish_revision ?? null, updatedAt: doc.updated_at ?? entry.updated_at ?? null,
   };
 }
 
@@ -120,7 +124,7 @@ async function loadProject(slug) {
 export async function listProjects() {
   const cat = await listProjectCatalog();
   return {
-    projects: cat.map((p) => ({
+    projects: cat.filter(p => !(config.publicOnly || config.aiReadOnly) || p.is_public === true).map((p) => ({
       slug: p.slug,
       name: p.display_name,
       is_public: p.is_public,
@@ -139,6 +143,7 @@ export async function getProject(slug) {
     name: p.displayName,
     is_public: p.isPublic,
     memo: p.memo,
+    revision: p.revision, updated_at: p.updatedAt,
     sections: p.sections.map((s) => ({
       id: s.id,
       name: s.name,
@@ -251,7 +256,7 @@ export async function getMatrix(slug, opts = {}) {
   if (!compound) throw new Error('`compound` is required for get_matrix');
   const cap = Number.isFinite(opts.max_rows) ? Math.max(1, opts.max_rows) : 50000;
   const step = (Number.isFinite(opts.downsample) && opts.downsample > 1) ? Math.floor(opts.downsample) : 1;
-  const toFile = !!opts.to_file;
+  const toFile = !config.aiReadOnly && !!opts.to_file;
 
   const p = await loadProject(slug);
   const candidates = [];
@@ -303,7 +308,7 @@ export async function getMatrix(slug, opts = {}) {
   const total = rows.length;
   let selected = step > 1 ? rows.filter((_, i) => i % step === 0) : rows;
   const meta = {
-    slug: p.slug, section: s.name, compound: compoundInfo(k, def).name, compound_key: k,
+    slug: p.slug, revision: p.revision, updated_at: p.updatedAt, section: s.name, compound: compoundInfo(k, def).name, compound_key: k,
     roi: roiName, total_rows: total, downsample: step,
   };
 
@@ -527,7 +532,7 @@ export async function findProjectsByCompound(opts = {}) {
   const query = String(opts.compound == null ? '' : opts.compound).trim();
   if (!query) throw new Error('`compound` (a molecule/compound name) is required for find_projects_by_compound');
   // Respect the hosted safety valve: PUBLIC_ONLY forces public-only.
-  const includePrivate = config.publicOnly ? false : (opts.include_private !== false);
+  const includePrivate = (config.publicOnly || config.aiReadOnly) ? false : (opts.include_private !== false);
 
   // Widen the search with name-drift aliases: any registered compound whose
   // name normalises-matches the query contributes its serial_no siblings' names
@@ -561,6 +566,7 @@ export async function findProjectsByCompound(opts = {}) {
   for (const term of searchTerms) {
     const found = await searchProjectsByCompound(term, includePrivate);
     for (const r of (Array.isArray(found) ? found : [])) {
+      if ((config.publicOnly || config.aiReadOnly) && r.is_public !== true) continue;
       const cur = bySlug.get(r.slug)
         || { slug: r.slug, display_name: r.display_name, is_public: !!r.is_public, matched: new Set() };
       for (const cn of (Array.isArray(r.compounds) ? r.compounds : [])) cur.matched.add(cn);

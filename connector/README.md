@@ -139,3 +139,8 @@ curl -H "Authorization: Bearer あなたのAPIキー" https://あなたのURL/pr
 
 ## 後日拡張（任意）
 - サーバ側でも書き込みを厳密に不可能化したい場合は、専用の「読み取り専用トークン/RPC」を別途追加できます（本コネクタは既に読み取り専用です）。
+
+
+## Hosted ChatGPT MCP (read-only, optional)
+
+See [CHATGPT_MCP_READONLY.md](./CHATGPT_MCP_READONLY.md). This separate process is opt-in; existing stdio MCP and HTTP Actions are not replaced.

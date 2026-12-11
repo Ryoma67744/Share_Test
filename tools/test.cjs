@@ -8,6 +8,7 @@ const root=path.resolve(__dirname,'..');
 const files=fs.readdirSync(path.join(root,'tests')).filter(f=>/_regression\.(?:js|cjs|mjs)$/.test(f) && !/_browser_regression\./.test(f)).sort();
 const tasks=files.map(f=>({name:'tests/'+f,args:[path.join(root,'tests',f)],cwd:root}));
 tasks.push({name:'connector selftest',args:[path.join(root,'connector/src/selftest.js')],cwd:path.join(root,'connector')});
+tasks.push({name:'hosted AI MCP tests',args:['--test',path.join(root,'connector/src/mcp-http.test.js')],cwd:path.join(root,'connector')});
 let failed=0;
 for(const task of tasks) {
   console.log('\nRunning '+task.name);
