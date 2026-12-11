@@ -484,5 +484,21 @@
   if(!same(baseline,await storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');active();
   return {state:'verified-reserved-base-closure',cacheState:'revalidation-required',closure,row};
  }
- return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult,prepareResultAdoption,adoptReservedResult,verifyResultAdoption,resolveReservedResult,verifyResolvedResultForClosure,recordResolvedClosure,prepareBaseClosure,recordBaseClosure,verifyBaseClosure};
+ async function prepareClaimTermination(args={}){
+  if(args.enableDevelopment!==true)throw fail('CLOUD_BINDING_DISABLED');
+  const expected=provenance.validatePrepared(args.expectedProvenance),frozen={...args,expectedProvenance:expected},b=expected.binding;
+  const {updateJournal,baseStore,storage,signal}=frozen;
+  if(typeof updateJournal?.prepareClaimTermination!=='function'||typeof storage?.readCloudAuthority!=='function')throw fail('CLOUD_BINDING_INPUT');
+  const active=()=>{if(signal?.aborted)throw fail('CLOUD_BINDING_CANCELLED');};
+  active();const baseline=structuredClone(await storage.readCloudAuthority(b.origin.localId));active();
+  const verified=await verifyBaseClosure(frozen);active();
+  const prepared=await updateJournal.prepareClaimTermination({expectedRow:verified.row,closure:verified.closure,signal});active();
+  const after=await baseStore.readResultClosure(b.projectId,{signal});active();
+  if(!same(after?.closure,verified.closure))throw fail('CLOUD_BINDING_CLOSURE_CHANGED');
+  const current=await resolveReservedResult({...frozen,requireResolved:true});active();
+  if(!same(current.row,verified.row))throw fail('CLOUD_BINDING_JOURNAL_CHANGED');
+  if(!same(baseline,await storage.readCloudAuthority(b.origin.localId)))throw fail('CLOUD_BINDING_BASELINE_CHANGED');active();
+  return prepared;
+ }
+ return {bindReserved,verifyReservedBase,recoverReservedReceipt,sendReserved,verifyReservedResult,captureReservedResult,prepareResultAdoption,adoptReservedResult,verifyResultAdoption,resolveReservedResult,verifyResolvedResultForClosure,recordResolvedClosure,prepareBaseClosure,recordBaseClosure,verifyBaseClosure,prepareClaimTermination};
 });

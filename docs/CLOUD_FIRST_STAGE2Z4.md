@@ -559,3 +559,17 @@ hash後に実Base終了rowを再読し、元rowとの完全一致を要求する
 この工程はclaim終了CASに先立つ対応validatorである。journalのactiveProjectId/activeLocalIdを除くと既存pending/resolved/intentのdigest再構成が変わるため、元占有fieldを歴史として復元できる形式と、終了後の同一request復旧を後続CASで設計する。現時点ではclaim/予約を解除せず、Base終了marker・旧draft・採用・全原本履歴を保持する。次編集サイクル、通常UI、本番は未有効化、独立ステージング未検証。
 
 合成unitで厳密schema/digest、別proposal、入力固定、不存在、再読変化、hash中取消/baseline変化、journal不変を検証する。実Chromiumでは実Base/project/journalと合成remoteを使い、不在時非作成、二タブ、後続revision、同サイズremote原本破損、reload、終了証跡/元履歴保持を確認する。
+
+## Stage 2Z-5H-F：journal占有終了の厳密な準備形式
+
+親a91b4466のCI48677383562 attempt1で全3ジョブ・全明示Chromium・Windows packaging成功を確認して、Journal/Binding.prepareClaimTerminationを追加する。Base6/journal6を維持し、DBへの終了書込みやclaim解除はまだ行わない。
+
+journal側は元intent付きresolved全rowと厳密Base closureをawait前cloneする。既存の要求/proof/試行/receipt/結果snapshot/採用/intentのschemaとdomain digestを全て検証し、元rowからBase closure proposalを再構成する。request/project/adoption/intent/proposal一致とclosure自身のdigestを要求する。任意の有効hashだけでは受け入れない。
+
+準備形式はprotocol、kind=cloud-update-claim-termination-development、requestId、originalClaims（元activeProjectId/activeLocalId）、baseClosure全row、expectedJournalSha256（cloud-update-occupied-history-v1）、cacheState=revalidation-required。この全体をcloud-update-claim-termination-v1でhashする。最後に実journal readで元全rowとの一致を確認する。結果はprepared-update-claim-termination/revalidation-required、termination、terminationSha256。元占有IDはdraft ID/generationから合成せず、そのまま保持する。この低レベル検証は別DB実在・authority・remote鮮度を証明しない。
+
+Bindingは内部verifyBaseClosureを毎回実行して現在remote/受領/実Base原本science/authority履歴を検証し、journal準備後に実Base終了row、歴史復旧による実Base/全journal、初回baselineを再照合する。過去gate出力を入力してfresh検証を省略しない。各DB/remote間は非原子的であり、準備後に変化し得る。終了CASはこの出力だけを権限として実行してはならない。
+
+後続CASでは元intent付きresolved全rowをexpectedとし、終了証跡を保持してactive fieldを除去する場合もoriginalClaimsから元occupied rowを厳密再構成する。pending/resolved/intent/proposal digestはその元rowへ固定する。catalog/read/claimReservedの歴史とactive排他の分離、終了後同一request復旧、他のrequestの新規claim条件を同時に実装・検証するまで解除APIを公開しない。今回は準備だけで全履歴・原本・占有を保持し、新編集/通常UI/本番有効化なし、独立ステージング未検証。
+
+合成unitで全domainとoriginalClaims、入力固定、schema/別proposal/異なるclosure/不存在intent/stale journal/取消、占有保持、統合後baseline変化を検証する。実Chromiumで実DBの二タブ一致/reload/元row保持と、内部fresh統合・後続remote revision拒否を検証する。

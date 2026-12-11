@@ -183,7 +183,7 @@ async function main(){
  assert.equal(different.filter(r=>r.status==='fulfilled').length,1);assert.equal(different.find(r=>r.status==='rejected').reason.code,'CLOUD_UPDATE_STALE');
  const malformed=structuredClone(retained);malformed.receiptEvidence.receipt.token='synthetic';memory.rows.set(saved.id,malformed);
  await assert.rejects(journal.read(saved.id),/CLOUD_UPDATE_RECEIPT/);
- assert.deepEqual(Object.keys(q).sort(),['claim','claimReserved','read','recordClosureIntent','recordResultSnapshot','recordSendAttempt','resolveResultAdoption','retainReceipt'],'resolution retains claims and grants no release or network-send API; attempt recording grants no release or network-send API');
+ assert.deepEqual(Object.keys(q).sort(),['claim','claimReserved','prepareClaimTermination','read','recordClosureIntent','recordResultSnapshot','recordSendAttempt','resolveResultAdoption','retainReceipt'],'resolution retains claims and grants no release or network-send API; attempt recording grants no release or network-send API');
  // Reserved draft provenance is retained in a separate row variant; the
  // initial local identity and frozen revision never become a draft generation.
  const proof=await reservedProof(history),proofCopy=structuredClone(proof),boundMemory=memoryUpdate();
@@ -713,6 +713,22 @@ async function main(){
  const changeHash={digest:async(a,b)=>{if(new TextDecoder().decode(b).startsWith('cloud-base-result-closure-v1'))current.baseline.storageRevision=6;return webcrypto.subtle.digest(a,b);}};
  await assert.rejects(Binding.verifyBaseClosure({...verifyClosureArgs,subtle:changeHash}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;
  assert.deepEqual(await integrationIntent.j.read(linked.id),intentDone.row);
+
+ const terminationArgs={expectedRow:intentDone.row,closure:checkedMarker.closure};
+ const termination=await integrationIntent.j.prepareClaimTermination(terminationArgs);
+ assert.equal(termination.state,'prepared-update-claim-termination');assert.deepEqual(termination.termination.originalClaims,{activeProjectId:intentDone.row.activeProjectId,activeLocalId:intentDone.row.activeLocalId});
+ assert.equal(termination.termination.expectedJournalSha256,await hash(intentDone.row,'cloud-update-occupied-history-v1'));
+ assert.equal(termination.terminationSha256,await hash(termination.termination,'cloud-update-claim-termination-v1'));
+ const termCaller=structuredClone(terminationArgs),termPromise=integrationIntent.j.prepareClaimTermination(termCaller);termCaller.expectedRow.activeLocalId='changed';termCaller.closure.proposalSha256='f'.repeat(64);assert.deepEqual(await termPromise,termination);
+ for(const change of [r=>r.extra=true,r=>r.closureSha256='f'.repeat(64),r=>r.closureIntentSha256='f'.repeat(64),r=>r.id=requestId]){const c=structuredClone(checkedMarker.closure);change(c);await assert.rejects(integrationIntent.j.prepareClaimTermination({...terminationArgs,closure:c}),/CLOSURE/);}
+ await assert.rejects(integrationIntent.j.prepareClaimTermination({...terminationArgs,closure:different.closure}),/BASE_CLOSURE/);
+ await assert.rejects(sender.j.prepareClaimTermination({...terminationArgs,expectedRow:savedResolution}),/CLOSURE_REQUIRED/);
+ await assert.rejects(sender.j.prepareClaimTermination(terminationArgs),/STALE/);
+ const termAbort=new AbortController();termAbort.abort();await assert.rejects(integrationIntent.j.prepareClaimTermination({...terminationArgs,signal:termAbort.signal}),/CANCELLED/);
+ assert.deepEqual(await integrationIntent.j.read(linked.id),intentDone.row);await assert.rejects(integrationIntent.j.claimReserved({provenance:other}),/BUSY/);
+ assert.deepEqual(await Binding.prepareClaimTermination(verifyClosureArgs),termination);
+ await assert.rejects(Binding.prepareClaimTermination({...verifyClosureArgs,updateJournal:{...integrationIntent.j,prepareClaimTermination:async input=>{const result=await integrationIntent.j.prepareClaimTermination(input);current.baseline.storageRevision=6;return result;}}}),/BASELINE_CHANGED/);current.baseline.storageRevision=5;
+
 
  }
  console.log('Cloud update journal: PASS (legacy/reserved atomic claims, immutable provenance, strict schemas/domains, receipt recovery, restart reads, quota rollback, frozen inputs, corruption, opt-in)');

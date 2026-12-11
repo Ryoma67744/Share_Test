@@ -141,6 +141,22 @@
    closureValue(value,row);const unsigned=structuredClone(value);delete unsigned.closureSha256;
    if(await digest(resolvedHistory(row),'cloud-update-resolved-history-v1',signal)!==value.resolvedSha256||await digest(unsigned,'cloud-update-closure-intent-v1',signal)!==value.closureSha256)throw fail('CLOUD_UPDATE_CLOSURE_DIGEST');
   }
+  // Pure evidence preparation. No release; the eventual CAS must recheck the
+  // actual Base and current journal and retain original claim identities.
+  async function prepareClaimTermination({expectedRow,closure,signal}={}){
+   const expected=structuredClone(expectedRow),value=base.validateClosureRecord(closure);
+   await verify(expected,signal);
+   if(expected.state!=='resolved'||!expected.closureIntent)throw fail('CLOUD_UPDATE_CLOSURE_REQUIRED');
+   const b=expected.provenance.binding;
+   const proposal={protocol:1,kind:'cloud-base-closure-proposal-development',requestId:b.requestId,projectId:b.projectId,origin:structuredClone(b.origin),expectedJournal:expected,expectedAdoption:expected.resolution.adoption};
+   const unsigned=structuredClone(value);delete unsigned.closureSha256;
+   if(value.id!==expected.id||value.projectId!==expected.activeProjectId||value.adoptionSha256!==expected.resolution.adoption.adoptionSha256||value.closureIntentSha256!==expected.closureIntent.closureSha256||await digest(proposal,'cloud-base-closure-proposal-v1',signal)!==value.proposalSha256||await digest(unsigned,'cloud-base-result-closure-v1',signal)!==value.closureSha256)throw fail('CLOUD_UPDATE_BASE_CLOSURE');
+   const termination={protocol:1,kind:'cloud-update-claim-termination-development',requestId:expected.id,originalClaims:{activeProjectId:expected.activeProjectId,activeLocalId:expected.activeLocalId},baseClosure:value,expectedJournalSha256:await digest(expected,'cloud-update-occupied-history-v1',signal),cacheState:'revalidation-required'};
+   const terminationSha256=await digest(termination,'cloud-update-claim-termination-v1',signal);
+   const current=await read(expected.id,{signal});active(signal);
+   if(!same(current,expected))throw fail('CLOUD_UPDATE_STALE');
+   return {state:'prepared-update-claim-termination',cacheState:'revalidation-required',termination,terminationSha256};
+  }
   function open(){return new Promise((resolve,reject)=>{
    const r=indexedDB.open(dbName,6);let blocked=false;
    r.onblocked=()=>{blocked=true;reject(fail('CLOUD_UPDATE_BLOCKED'));};
@@ -294,7 +310,7 @@
    },signal);
    return verify(recorded,signal);
   }
-  return {claim,claimReserved,read,retainReceipt,recordSendAttempt,recordResultSnapshot,resolveResultAdoption,recordClosureIntent};
+  return {claim,claimReserved,read,retainReceipt,recordSendAttempt,recordResultSnapshot,resolveResultAdoption,recordClosureIntent,prepareClaimTermination};
  }
  return {create};
 });
