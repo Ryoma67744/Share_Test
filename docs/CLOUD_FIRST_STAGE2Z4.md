@@ -736,3 +736,7 @@ Stage6Dローカル結果：全非browser/hosted AI MCP 129/129、対象Base/jou
 ## Stage 2Z-6G：閲覧操作の隔離接続
 
 最新6F CI全ジョブ/明示browser/packaging成功後、一覧→選択→最新文書と全原本の検証→設定/注釈の表示を検証用画面へ接続した。通常manager/viewerの書込み経路やDBには接続しない。別PC相当の新しいbrowser contextでも初回履歴なしに閲覧できるが、現在の鮮度・編集・保存の許可は付与しない。全履歴/初回fence/baselineは不変。実stagingの既存合成projectを2 contextからクリック操作して一致を確認。本番への反映なし。詳細は[CLOUD_FIRST_PREVIEW.md](CLOUD_FIRST_PREVIEW.md)。
+
+## Stage 2Z-6H：保存/復旧の統合操作
+
+CloudUpdateWorkflow.runReservedUpdateは既存予約の厳密proofをawait前固定し、現行journal状態に応じて既存Bindingのfresh送信・受領復旧・検証採用・解決・終了を実行する。既定recoverは未試行要求を送信せず、明示sendだけが初回送信を一度実行する。試行があればsend指定でも同一request受領照会へ進み、不在なら要求/claim/予約を保持して停止する。postcommit失敗・取消をrollback扱いせず、同一proofから再開する。終了済みはrequest別歴史復旧でありfresh/edit権限ではない。DB/SQL/通常UI/閲覧画面を変更しない。詳細・停止状態表は[CLOUD_FIRST_WORKFLOW.md](CLOUD_FIRST_WORKFLOW.md)。

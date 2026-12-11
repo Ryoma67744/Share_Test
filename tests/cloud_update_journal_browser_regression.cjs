@@ -3,7 +3,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),path=require('node:path'),{createHash,randomUUID}=require('node:crypto');
 const {chromium}=require('playwright');
 const root=path.resolve(__dirname,'..');
-const scripts=['project-store-safety.js',...['project-archive.js','msi-ratio-model.js','cloud-migration-preview.js','cloud-integrity.js','cloud-document.js','cloud-scientific-restore.js','cloud-save-preflight.js','cloud-pending-journal.js','cloud-pending-recovery.js','cloud-authority.js','cloud-pending-resolution.js','cloud-latest-candidate.js','cloud-base-store.js','cloud-update-provenance.js','cloud-update-journal.js','cloud-update-binding.js'].map(n=>'viewer/'+n)];
+const scripts=['project-store-safety.js',...['project-archive.js','msi-ratio-model.js','cloud-migration-preview.js','cloud-integrity.js','cloud-document.js','cloud-scientific-restore.js','cloud-save-preflight.js','cloud-pending-journal.js','cloud-pending-recovery.js','cloud-authority.js','cloud-pending-resolution.js','cloud-latest-candidate.js','cloud-base-store.js','cloud-update-provenance.js','cloud-update-journal.js','cloud-update-binding.js','cloud-update-workflow.js'].map(n=>'viewer/'+n)];
 const sources=new Map(scripts.map(n=>['/'+n,fs.readFileSync(path.join(root,n),'utf8')]));
 const syntheticOriginal='synthetic resolution original';
 const harness=`<!doctype html><meta charset="utf-8"><title>Cloud resolution fixture</title>${scripts.map(n=>'<script src="/'+n+'"></script>').join('')}<script>
@@ -665,10 +665,11 @@ async function main(){
    const baseStore=CloudBaseStore.create({dbName:name,enableDevelopment:true});let saves=0;
    const client={getProject:async()=>structuredClone(remote),readSession:async(pw,id,revision)=>({protocol:1,bucket:'cloud-originals-v1',project_id:id,revision,token:'a'.repeat(64),expires_at:new Date(Date.now()+60000).toISOString()}),download:async()=>new Blob([original]),recoverReceipt:async()=>structuredClone(receipt),
     uploadSession:async(pw,id,requestId)=>({protocol:1,bucket:'cloud-originals-v1',object_prefix:id+'/'+requestId+'/',token:'a'.repeat(64),expires_at:new Date(Date.now()+60000).toISOString()}),
-    saveProject:async(pw,input)=>{if(input.expectedRevision!==remote.revision)throw Error('synthetic revision conflict');saves++;receipt={protocol:1,id:input.projectId,request_id:input.requestId,revision:remote.revision+1,updated_at:new Date().toISOString()};remote={protocol:1,id:input.projectId,revision:receipt.revision,updated_at:receipt.updated_at,display_name:input.displayName,document:structuredClone(input.document),asset_paths:structuredClone(input.assetPaths)};if(phase==='send-lost')throw Error('synthetic next save response lost');return structuredClone(receipt);}};
+    saveProject:async(pw,input)=>{if(input.expectedRevision!==remote.revision)throw Error('synthetic revision conflict');saves++;receipt={protocol:1,id:input.projectId,request_id:input.requestId,revision:remote.revision+1,updated_at:new Date().toISOString()};remote={protocol:1,id:input.projectId,revision:receipt.revision,updated_at:receipt.updated_at,display_name:input.displayName,document:structuredClone(input.document),asset_paths:structuredClone(input.assetPaths)};if(phase==='send-lost'||phase==='workflow-lost')throw Error('synthetic next save response lost');return structuredClone(receipt);}};
    const input={enableDevelopment:true,expectedProvenance:proof,initialJournal:journal,storage:dev,baseStore,updateJournal:updates,client,masterPassword:'synthetic-next-cycle',...ids};
    const add=IDBObjectStore.prototype.add;
    if(phase==='quota')IDBObjectStore.prototype.add=function(v,...a){if(this.name==='draftHistory')throw new DOMException('synthetic next draft quota','QuotaExceededError');return add.call(this,v,...a);};
+   if(phase==='workflow-quota')IDBObjectStore.prototype.add=function(v,...a){if(this.name==='resultAdoptions')throw new DOMException('synthetic workflow adoption quota','QuotaExceededError');return add.call(this,v,...a);};
    if(phase==='lost'){const start=baseStore.beginNextDraft;baseStore.beginNextDraft=async a=>{await start(a);throw Error('next draft response lost');};}
    try{
     if(['begin','quota','lost'].includes(phase))return {result:await CloudUpdateBinding.beginNextWorkingCopy(input)};
@@ -678,6 +679,11 @@ async function main(){
      const reservation=await baseStore.reserveDraftSave({projectId:proof.binding.projectId,ownerId:ids.ownerId,requestId:ids.requestId,expectedDraft:edited.draft,client,masterPassword:input.masterPassword});
      const prepared=await CloudUpdateProvenance.prepare({enableDevelopment:true,baseStore,projectId:proof.binding.projectId,initialHistory:await journal.read(proof.binding.projectId)});
      return {proof:prepared,reservation};
+    }
+    if(phase.startsWith('workflow')){
+     const workflow=await CloudUpdateWorkflow.runReservedUpdate({...input,mode:phase==='workflow-inspect'?'recover':'send',attemptId:crypto.randomUUID()});
+     const result=workflow.state==='completed-reserved-update-workflow'?await CloudUpdateBinding.recoverCompletedRequest(input):null;
+     return {workflow,result,remote,receipt,saves};
     }
     if(phase==='send'||phase==='send-lost')return {result:await CloudUpdateBinding.sendReserved({...input,attemptId:crypto.randomUUID()}),remote,receipt,saves};
     if(phase==='recover-receipt')return {result:await CloudUpdateBinding.recoverReservedReceipt(input),remote,receipt,saves};
@@ -693,7 +699,7 @@ async function main(){
   let cycleProof=sendProof,cycleReceipt=sentResult.result.row.receiptEvidence.receipt;
   let cycleRemote={protocol:1,id:sendProof.binding.projectId,revision:cycleReceipt.revision,updated_at:cycleReceipt.updated_at,display_name:sendProof.binding.reservation.payload.displayName,document:structuredClone(sendProof.binding.reservation.payload.document),asset_paths:structuredClone(sendProof.binding.reservation.payload.assetPaths)};
   const allProofs=[sendProof],allCompleted=[completedResults[0].result];
-  for(let cycle=0;cycle<2;cycle++){
+  for(let cycle=0;cycle<4;cycle++){
    // Another device may have advanced the remote before starting new work.
    cycleRemote={...cycleRemote,revision:cycleRemote.revision+1,updated_at:new Date().toISOString()};
    let ids=Object.fromEntries(['draftId','ownerId','commandId','selectionId','snapshotId','editCommandId','requestId'].map(k=>[k,randomUUID()]));
@@ -712,6 +718,25 @@ async function main(){
    assert.equal(starts[0].error,undefined,JSON.stringify(starts[0]));assert.deepEqual(starts[0],starts[1]);assert.equal(starts[0].result.result.draft.baseSelection.observedRevision,cycleRemote.revision);
    await a.reload();await a.waitForFunction(()=>window.ready);assert.deepEqual(await cycleStep(a,'begin',cycleProof,ids,cycleRemote,cycleReceipt),starts[0]);
    const prepared=await cycleStep(a,'prepare',cycleProof,ids,cycleRemote,cycleReceipt);assert.equal(prepared.error,undefined,JSON.stringify(prepared));cycleProof=prepared.proof;
+   if(cycle===3){
+    const racers=await Promise.all([a,b].map(page=>cycleStep(page,'workflow',cycleProof,ids,cycleRemote,null)));
+    assert.equal(racers.reduce((n,x)=>n+(x.saves||0),0),1,JSON.stringify(racers));
+    const sent=racers.find(x=>x.saves===1);cycleRemote=sent.remote;cycleReceipt=sent.receipt;
+    const finished=await cycleStep(a,'workflow',cycleProof,ids,cycleRemote,cycleReceipt);assert.equal(finished.error,undefined,JSON.stringify(finished));assert.equal(finished.saves,0);assert.equal(finished.workflow.state,'completed-reserved-update-workflow');allProofs.push(cycleProof);allCompleted.push(finished.result);
+    await b.reload();await b.waitForFunction(()=>window.ready);for(let i=0;i<allProofs.length;i++)assert.deepEqual((await cycleStep(b,'recover',allProofs[i],{},cycleRemote,cycleReceipt)).result,allCompleted[i]);
+    continue;
+   }
+   if(cycle===2){
+    const inspect=await cycleStep(a,'workflow-inspect',cycleProof,ids,cycleRemote,cycleReceipt);assert.equal(inspect.workflow.state,'reserved-update-awaiting-explicit-send');assert.equal(inspect.saves,0);
+    const lost=await cycleStep(a,'workflow-lost',cycleProof,ids,cycleRemote,cycleReceipt);assert.match(lost.message,/next save response lost/);assert.equal(lost.saves,1);cycleRemote=lost.remote;cycleReceipt=lost.receipt;
+    const absent=await cycleStep(b,'workflow',cycleProof,ids,cycleRemote,null);assert.equal(absent.workflow.state,'reserved-update-needs-receipt-recovery');assert.equal(absent.saves,0);
+    const quota=await cycleStep(a,'workflow-quota',cycleProof,ids,cycleRemote,cycleReceipt);assert.equal(quota.error,'QuotaExceededError');assert.equal(quota.saves,0);
+    await b.reload();await b.waitForFunction(()=>window.ready);
+    const finished=await cycleStep(b,'workflow',cycleProof,ids,cycleRemote,cycleReceipt);assert.equal(finished.error,undefined,JSON.stringify(finished));assert.equal(finished.workflow.state,'completed-reserved-update-workflow');assert.equal(finished.saves,0);allProofs.push(cycleProof);allCompleted.push(finished.result);
+    const retries=await Promise.all([a,b].map(page=>cycleStep(page,'workflow',cycleProof,ids,cycleRemote,null)));for(const retry of retries){assert.deepEqual(retry.result,finished.result);assert.equal(retry.saves,0);}
+    for(let i=0;i<allProofs.length;i++)assert.deepEqual((await cycleStep(a,'recover',allProofs[i],{},cycleRemote,cycleReceipt)).result,allCompleted[i]);
+    continue;
+   }
    if(cycle===0){
     const lost=await cycleStep(a,'send-lost',cycleProof,ids,cycleRemote,cycleReceipt);assert.match(lost.message,/next save response lost/);assert.equal(lost.saves,1);cycleRemote=lost.remote;cycleReceipt=lost.receipt;
     const retry=await cycleStep(b,'send',cycleProof,ids,cycleRemote,cycleReceipt);assert.equal(retry.error,'CLOUD_BINDING_ATTEMPT_REQUIRES_RECOVERY');assert.equal(retry.saves,0);

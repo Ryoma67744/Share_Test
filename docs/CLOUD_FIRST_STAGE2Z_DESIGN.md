@@ -272,3 +272,7 @@ Base v9ではbeginNextDraftが実完了履歴・fresh remote snapshot・旧selec
 ## Stage 2Z-6G：独立した閲覧画面
 
 検証環境だけを許可するloopback previewへ一覧・最新版取得・原本/科学的内容検証・設定/注釈表示を接続した。元PCのDB/初回authority/journalなしに動作する。既存LatestCandidateの全検証と最終remote照合の成功後だけ表示し、キャンセル/通信断/パスワード変更/別選択で古い応答を無効化する。パスワード/候補を永続化せず、編集/保存/ローカル採用は接続しない。read sessionのserver側記録は発生する。通常UI/build inventoryは未変更、他PCの書込み権限を与えない。独立2 browser contextと実Supabase合成データでクリック操作を検証。起動手順・境界・CIは[CLOUD_FIRST_PREVIEW.md](CLOUD_FIRST_PREVIEW.md)参照。
+
+## Stage 2Z-6H：UI向けの同一要求ワークフロー
+
+予約作成済みのorigin要求を対象に、明示初回送信と中断復旧をCloudUpdateWorkflowへ集約する。既定recover/試行済みでは再送せず、受領不存在は保持して停止する。fresh照合/serverCAS/各DB exact CASは既存Binding APIを必ず通る。完了出力は歴史であり新規編集/送信権限ではない。通常ViewerのopenProject/queueSave/autoPublishへdetached候補を流す方式は採用しない。既存閲覧UIは閲覧専用のまま。次は管理されたorigin作業コピーと保存/復旧ボタンの接続。他PC書込み参加は別途認証・採用設計が必要。[CLOUD_FIRST_WORKFLOW.md](CLOUD_FIRST_WORKFLOW.md)参照。

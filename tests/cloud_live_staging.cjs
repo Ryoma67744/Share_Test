@@ -7,7 +7,7 @@ const stagingRef='vpxctpsepiiztljgacgo',root=path.resolve(__dirname,'..');
 if(process.env.CLOUD_STAGING_CONFIRM!==stagingRef)throw Error('Explicit isolated staging confirmation required');
 const config=JSON.parse(fs.readFileSync(process.env.CLOUD_STAGING_CONFIG,'utf8'));
 if(config.baseUrl!==`https://${stagingRef}.supabase.co`||!config.anonKey||!config.masterPassword)throw Error('Invalid isolated staging config');
-const names=['project-store-safety.js',...['project-archive','msi-ratio-model','cloud-migration-preview','cloud-integrity','cloud-document','cloud-scientific-restore','cloud-save-preflight','cloud-pending-journal','cloud-pending-recovery','cloud-authority','cloud-pending-resolution','cloud-latest-candidate','cloud-base-store','cloud-update-provenance','cloud-update-journal','cloud-update-binding','cloud-private-client','cloud-initial-save'].map(n=>'viewer/'+n+'.js')];
+const names=['project-store-safety.js',...['project-archive','msi-ratio-model','cloud-migration-preview','cloud-integrity','cloud-document','cloud-scientific-restore','cloud-save-preflight','cloud-pending-journal','cloud-pending-recovery','cloud-authority','cloud-pending-resolution','cloud-latest-candidate','cloud-base-store','cloud-update-provenance','cloud-update-journal','cloud-update-binding','cloud-update-workflow','cloud-private-client','cloud-initial-save'].map(n=>'viewer/'+n+'.js')];
 const sources=new Map(names.map(n=>['/'+n,fs.readFileSync(path.join(root,n))]));
 const html='<!doctype html><meta charset="utf-8"><title>Isolated live cloud validation</title>'+names.map(n=>'<script src="/'+n+'"></script>').join('');
 const server=http.createServer((req,res)=>{if(req.url==='/'){res.setHeader('Content-Type','text/html');res.end(html);}else if(sources.has(req.url)){res.setHeader('Content-Type','application/javascript');res.end(sources.get(req.url));}else{res.statusCode=404;res.end();}});
@@ -89,12 +89,13 @@ async function main(){
      let refused=false;try{await CloudUpdateBinding.sendReserved(args);}catch(e){refused=e.code==='CLOUD_BINDING_ATTEMPT_REQUIRES_RECOVERY';}if(!refused)throw Error('Ambiguous send was retried');
      return CloudUpdateBinding.recoverReservedReceipt(args);
     }
-    return CloudUpdateBinding.sendReserved(args);
+    return CloudUpdateWorkflow.runReservedUpdate({...args,mode:'send'});
    },cycle);
    assert.ok(sent.row.receiptEvidence);report.requests.push({requestId:prepared.requestId,revision:sent.row.receiptEvidence.receipt.revision});
    completed=await page.evaluate(async()=>{
     const args={...common,expectedProvenance:proof};
-    for(const method of ['adoptReservedResult','resolveReservedResult','recordResolvedClosure','recordBaseClosure','terminateReservedClaim','terminateReservedReservation'])await CloudUpdateBinding[method](args);
+    const workflow=await CloudUpdateWorkflow.runReservedUpdate({...args,mode:'recover'});
+    if(workflow.state!=='completed-reserved-update-workflow')throw Error('Workflow did not complete');
     window.previousProof=proof;
     const result=await CloudUpdateBinding.recoverCompletedRequest(args);
     if(JSON.stringify(await dev.readCloudAuthority(localId))!==JSON.stringify(baseline)||JSON.stringify(await journal.read(projectId))!==JSON.stringify(initialHistory))throw Error('Frozen initial history changed');
@@ -102,7 +103,7 @@ async function main(){
    });
    assert.equal(completed.state,'recovered-completed-update-history');console.log('PASS live update cycle '+(cycle+1)+' at revision '+completed.revision);
   }
-  report.checks.push('immutable duplicate upload refusal followed by exact original hash verification','two update cycles with original-path reuse','send response loss and receipt-only recovery','adoption/claim/reservation closure','frozen origin history and baseline');
+  report.checks.push('integrated explicit send and same-request recovery workflow','immutable duplicate upload refusal followed by exact original hash verification','two update cycles with original-path reuse','send response loss and receipt-only recovery','adoption/claim/reservation closure','frozen origin history and baseline');
   const negative=await page.evaluate(async({config,originalPath})=>{
    const headers={apikey:config.anonKey,Authorization:'Bearer '+config.anonKey};
    const direct=await fetch(config.baseUrl+'/rest/v1/cloud_projects_v1?select=id',{headers});
