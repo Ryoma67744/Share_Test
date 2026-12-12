@@ -361,14 +361,30 @@ body.splitting-v { cursor:row-resize !important; }
 #method-table.method-virtual tr.method-row > td {
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
 }
+#method-table.method-virtual .method-compound-content {
+    display:flex; align-items:center; min-width:0; gap:3px;
+}
 #method-table.method-virtual .method-compound-label {
     display:inline-flex; align-items:center; vertical-align:middle; max-width:100%;
+    flex:1 1 auto; min-width:0; overflow:hidden;
 }
 #method-table.method-virtual .method-compound-name {
     flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis;
 }
 #method-table.method-virtual .method-compound-qualifier {
     flex:0 0 auto; margin-left:0.35em;
+}
+/* Reserve a bounded part of the cell for every status pill. Their usual left
+   margin/padding would otherwise consume the available width before the text. */
+#method-table.method-virtual .method-compound-badges {
+    display:inline-flex; align-items:center; flex:0 0 auto; min-width:0; max-width:35%; gap:1px;
+}
+#method-table.method-virtual .method-compound-badges > span {
+    flex:1 1 14px; min-width:0; box-sizing:border-box; height:14px; line-height:12px;
+    margin-left:0; padding:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+#method-table.method-virtual .method-archive-badge {
+    background:#fff7ed; border:1px solid #fed7aa; border-radius:8px;
 }
 /* Only the current Compound-mode focus row gets a persistent highlight.
    .active (= Free-mode visible layers) intentionally has no background
@@ -13851,7 +13867,8 @@ function renderMethodTable() {
             : (isEvalPending ? "<span class=\"eval-badge pending\" title=\"実測棚卸しで未処理 — この測定PJで一緒に評価できます\" data-i18n-title=\"実測棚卸しで未処理 — この測定PJで一緒に評価できます\" data-i18n=\"要評価\">要評価</span>" : '');
         const diagBadge = diagBadgeHtml(ent.diag);
         const archiveBadge = ent.archiveProvenance && ent.archiveProvenance.basis === 'legacy-derived-csv'
-            ? " <span style=\"color:#925c00;font-size:10px\" title=\"旧ZIPの派生CSVから計算した参考値です。元の空欄と測定ゼロを識別できない場合があります。\" data-i18n-title=\"旧ZIPの派生CSVから計算した参考値です。元の空欄と測定ゼロを識別できない場合があります。\" data-i18n=\"旧CSV参考値 / Legacy CSV\">旧CSV参考値 / Legacy CSV</span>" : '';
+            ? " <span class=\"method-archive-badge\" style=\"color:#925c00;font-size:10px\" title=\"旧ZIPの派生CSVから計算した参考値です。元の空欄と測定ゼロを識別できない場合があります。\" data-i18n-title=\"旧ZIPの派生CSVから計算した参考値です。元の空欄と測定ゼロを識別できない場合があります。\" data-i18n=\"旧CSV参考値 / Legacy CSV\">旧CSV参考値 / Legacy CSV</span>" : '';
+        const statusBadges = evalBadge + diagBadge + archiveBadge;
 
         const markerColor = ent.markerColor || '';
         const markerSwatchStyle = markerColor
@@ -13864,10 +13881,12 @@ function renderMethodTable() {
                 '<button type="button" class="marker-swatch" aria-haspopup="dialog" style="' + markerSwatchStyle + '"></button>' +
             '</td>' +
             '<td class="px-2 py-1 border-b border-gray-100 text-gray-700 font-mono text-[11px]" data-compound-cell="' + safeAttr(layerKey) + "\" title=\"ダブルクリックで rename (master only)\" data-i18n-title=\"ダブルクリックで rename (master only)\">" +
+                '<span class="method-compound-content">' +
                 '<span class="method-compound-label" title="' + safeAttr(compoundName) + '">' +
                     '<span class="method-compound-name">' + safe(compoundInfo.name) + '</span>' +
                     (compoundInfo.qualifier ? ' <span class="method-compound-qualifier">(' + safe(compoundInfo.qualifier) + ')</span>' : '') +
-                '</span>' + evalBadge + diagBadge + archiveBadge + '</td>' +
+                '</span>' + (statusBadges ? '<span class="method-compound-badges">' + statusBadges + '</span>' : '') +
+                '</span></td>' +
             // ノンターゲットは m/z・アダクト・分子式 + 強度 (Mean/Max)。
             // MRM 固有の Fragment/CE/CV と、MRM ライブラリ登録用のチェックは出さない。
             (nonTarget

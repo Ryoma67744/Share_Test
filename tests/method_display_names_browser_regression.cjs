@@ -146,6 +146,8 @@ async function main() {
         const key='MSI_Foo_'+n;__methodExtraKeys.push(key);
         section.msiSeries[key]={...section.msiSeries.MSI_Foo_2};
       }
+      section.msiSeries.MSI_Foo_304.diag={quantUnavailable:'Synthetic warning'};
+      section.msiSeries.MSI_Foo_304.archiveProvenance={basis:'legacy-derived-csv'};
       _bumpMethodSeries();renderMethodTable();
     });
     // Let the new column layout and ResizeObserver row-height measurement
@@ -181,13 +183,40 @@ async function main() {
     } catch(error) {
       throw new Error('The final virtualized RAW row did not appear: '+JSON.stringify(await virtualState()),{cause:error});
     }
-    assert.equal((await page.locator('#method-rows [data-compound-cell="MSI_Foo_304"]').textContent()).trim(),'Foo (POS, 304)');
+    assert.equal((await page.locator('#method-rows [data-compound-cell="MSI_Foo_304"] .method-compound-label').textContent()).trim(),'Foo (POS, 304)');
     const virtualAfter=await virtualState();
     assert.ok(Math.max(...virtualAfter.rowHeights)-Math.min(...virtualAfter.rowHeights)<=1
       &&Math.abs(virtualAfter.rowH-virtualBefore.rowH)<=1,
       'Long duplicate labels must keep the same virtual row height after scrolling: '+JSON.stringify({virtualBefore,virtualAfter}));
     assert.equal(await page.locator('#method-rows [data-compound-cell="MSI_Foo_304"] .method-compound-label').getAttribute('title'),
       'Foo (POS, 304)','An ellipsized label must retain its complete display name in the tooltip');
+    const warnings=await page.locator('#method-rows [data-compound-cell="MSI_Foo_304"]').evaluate(cell=>{
+      const rect=node=>{const box=node.getBoundingClientRect();return {left:box.left,right:box.right,
+        top:box.top,bottom:box.bottom,width:box.width,height:box.height};};
+      const group=cell.querySelector('.method-compound-badges');
+      const label=cell.querySelector('.method-compound-label'),qualifier=cell.querySelector('.method-compound-qualifier');
+      return {cell:rect(cell),group:group?rect(group):null,label:label?rect(label):null,qualifier:qualifier?rect(qualifier):null,
+        badges:['.diag-badge','.method-archive-badge'].map(selector=>{
+          const badge=cell.querySelector(selector);
+          return badge?{selector,...rect(badge),title:badge.getAttribute('title')}:null;
+        })};
+    });
+    assert.ok(warnings.group&&warnings.group.width>0,'Measurement warnings must keep a visible badge group: '+JSON.stringify(warnings));
+    assert.ok(warnings.qualifier&&warnings.qualifier.width>0&&warnings.label
+      &&warnings.qualifier.left>=warnings.label.left-1&&warnings.qualifier.right<=warnings.label.right+1
+      &&warnings.qualifier.left>=warnings.cell.left-1&&warnings.qualifier.right<=warnings.cell.right+1,
+      'The collision qualifier must remain visible beside warning badges: '+JSON.stringify(warnings));
+    for(const badge of warnings.badges) {
+      assert.ok(badge&&badge.width>0&&badge.height>0,'Every warning badge must retain visible dimensions: '+JSON.stringify(warnings));
+      for(const boundary of [warnings.cell,warnings.group]) {
+        assert.ok(badge.left>=boundary.left-1&&badge.right<=boundary.right+1
+          &&badge.top>=boundary.top-1&&badge.bottom<=boundary.bottom+1,
+          'Duplicate labels cannot push a warning badge outside its visible cell/group: '+JSON.stringify(warnings));
+      }
+    }
+    assert.match(warnings.badges[0].title,/^(?:定量未算出: |Quantification unavailable: )Synthetic warning$/,
+      'The diagnostic tooltip must preserve the full reason even when its badge is compact');
+    assert.ok(warnings.badges[1].title,'The legacy-source warning must retain its explanatory tooltip');
     await page.locator('#method-rows tr[data-layer-key="MSI_Foo_304"]').click();
     await page.waitForFunction(()=>App.focusCompoundKey==='MSI_Foo_304');
     assert.equal(await page.evaluate(async()=>{
