@@ -8,7 +8,7 @@
 <script src="../app-i18n-storage.js"></script>
 <script src="../app-i18n-viewer.js?v=alignment-recovery-1"></script>
 <script src="../app-i18n-viewer-modules.js"></script>
-<script src="../project-store-safety.js?v=alignment-recovery-1"></script>
+<script src="../project-store-safety.js?v=storage-barrier-7"></script>
 <script src="../project-navigation.js?v=unpublished-1"></script>
 <script src="share-refresh.js"></script>
 <script src="source-loader.js?v=20261127b"></script>
@@ -3252,7 +3252,9 @@ const ProjectStorage = (() => {
     //     古いバージョンのデータベースもそのまま昇格できる。
     // v5: fenced CAS writes, recovery drafts and original-file job pins.
     // v6: browser-local recovery preferences, shared across management tabs.
-    const DB_VERSION = 6;
+    // v7: exclude fixed-version legacy writers before any cloud authority adoption.
+    const DB_VERSION = 7;
+    const WRITER_PROTOCOL = 1;
 
     let safeStore = null;
     function storeSafety() {
@@ -3264,28 +3266,20 @@ const ProjectStorage = (() => {
         });
         return safeStore;
     }
-    let dbPromise = null;
+    let databaseConnection = null;
 
     function open() {
-        if (dbPromise) return dbPromise;
-        dbPromise = new Promise((resolve, reject) => {
-            const req = indexedDB.open(DB_NAME, DB_VERSION);
-            req.onupgradeneeded = () => { ProjectStoreSafety.upgrade(req.result); };
-            // Another tab holding the old version blocks the upgrade. Without
-            // this the page just hangs on a promise that never settles.
-            req.onblocked = () => {
-                try { alert((globalThis.AppI18n ? AppI18n.t("別のタブでこのアプリが開いています。\nそのタブを閉じるか再読み込みしてください (データベースの更新待ちです)。") : '別のタブでこのアプリが開いています。\nそのタブを閉じるか再読み込みしてください (データベースの更新待ちです)。')); } catch (e) {}
-            };
-            req.onsuccess = () => {
-                // Another tab requesting a newer version must not be blocked
-                // by this connection: close it and let that tab upgrade. The
-                // next call here re-opens at the new version.
-                try { req.result.onversionchange = () => { try { req.result.close(); } catch (e) {} dbPromise = null; }; } catch (e) {}
-                resolve(req.result);
-            };
-            req.onerror = () => reject(req.error);
-        });
-        return dbPromise;
+        try {
+            if (!databaseConnection) {
+                // A cached old safety module must never acquire a v7 connection.
+                if (ProjectStoreSafety.VERSION !== DB_VERSION || ProjectStoreSafety.WRITER_PROTOCOL !== WRITER_PROTOCOL ||
+                    typeof ProjectStoreSafety.createDatabaseConnection !== 'function') {
+                    throw Object.assign(new Error('Storage code is out of date. Reload the updated app without clearing browser data.'), {code:'PROJECT_STORAGE_CLIENT_MISMATCH'});
+                }
+                databaseConnection = ProjectStoreSafety.createDatabaseConnection({name:DB_NAME, version:DB_VERSION, writerProtocol:WRITER_PROTOCOL});
+            }
+            return databaseConnection.open();
+        } catch (error) { return Promise.reject(error); }
     }
 
     // The one place that decides what a summary row looks like. Keep in sync
@@ -18858,6 +18852,7 @@ function storagePathForEnt(ent, project) {
 const _blobRepairInFlight = new Map();   // blobId -> Promise<rec|null>
 async function ensureLocalBlob(ent, project, options = {}) {
     if (!ent || !ent.blobId) return null;
+    if (globalThis.CLOUD_MANAGED_ROUTE === true) return ProjectStorage.getBlob(ent.blobId);
     if (project && project.__sourceLoader) {
         try { return await project.__sourceLoader.ensure(ent,options); }
         catch (error) {
@@ -20179,6 +20174,7 @@ function _adoptPublishPatch(project, patch) {
     return true;
 }
 async function _publishCore(project, meta, masterPw, opts) {
+    if (globalThis.CLOUD_MANAGED_ROUTE === true) throw new Error('CLOUD_VIEWER_LEGACY_DISABLED');
     while (_publishGate) await _publishGate;
     let release; const gate = new Promise(resolve => { release=resolve; }); _publishGate=gate;
     try { return await _publishCoreInner(project,meta,masterPw,opts); }
@@ -24039,6 +24035,7 @@ const SupabaseClient = (() => {
     let lastError = null;
 
     function _client() {
+        if (globalThis.CLOUD_MANAGED_ROUTE === true) return null;
         if (typeof window !== 'undefined' && window.DESI_OFFLINE === true) return null;
         if (client) return client;
         if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
@@ -25962,6 +25959,10 @@ const App = {
     },
 
     async init() {
+        if (globalThis.CLOUD_MANAGED_ROUTE === true) {
+            if (!globalThis.CloudManagedViewer?.enabled) throw new Error('CLOUD_VIEWER_UNAVAILABLE');
+            await CloudManagedViewer.initialize(this, ProjectStorage);
+        }
         if (this.offline) setupOfflineViewer();
         await ProjectStorage.open();
         await ProjectArchive.recoverImports(ProjectStorage);
@@ -26090,7 +26091,7 @@ const App = {
         // directly without going through it, send them back to the
         // manager so they have to authenticate. Share recipients
         // (#share=<slug>) are exempt — they have their own viewer pw.
-        if (!shareSlug && !this.offline) {
+        if (!shareSlug && !this.offline && globalThis.CLOUD_MANAGED_ROUTE !== true) {
             try {
                 const raw = sessionStorage.getItem('desi:masterUnlocked');
                 const p = raw ? JSON.parse(raw) : null;
@@ -26110,6 +26111,12 @@ const App = {
             return;
         }
 
+        if (globalThis.CLOUD_MANAGED_ROUTE === true) {
+            this.wireUi();
+            await this.openProject(CloudManagedViewer.projectId());
+            CloudManagedViewer.mount(this);
+            return;
+        }
         const recoveryUi = ProjectStoreSafety.mountRecoveryUi(ProjectStorage, {projectUrl:id=>'index.html?project='+encodeURIComponent(id),onRestored: () => this.refreshProjectPicker()});
         window.addEventListener('project-storage-conflict', event => recoveryUi.notify(event.detail));
 
@@ -29219,6 +29226,7 @@ const App = {
     // routine without scheduling another timer.
     queueSave(delay) {
         if (!this.project) return;
+        if (globalThis.CLOUD_MANAGED_ROUTE === true) CloudManagedViewer.status('dirty');
         // 実編集はすべてここを通る。共有へ送るべき変更があったことを記録し、
         // auto-publish の発火条件にする (_scheduleAutoPublish)。派生統計だけの
         // 書き戻しは queueSaveDerived を通るので、このフラグは立たない。
@@ -29230,11 +29238,13 @@ const App = {
         //   二度と公開されないまま "✓ Synced" と表示され続ける。
         //   putProject は project をそのまま書くので 1 フィールドで足りる
         //   (publish のペイロードは _sections / _meta を個別に組むので混ざらない)。
-        this._publishDirty = true;
+        this._publishDirty = globalThis.CLOUD_MANAGED_ROUTE !== true;
         // 世代番号。真偽値だと「元から true のまま編集が入った」が区別できず、
         // アップロード中の編集を取りこぼす。
-        this.project.publishEditEpoch = (this.project.publishEditEpoch || 0) + 1;
-        this._publishEpoch = this.project.publishEditEpoch;
+        if (globalThis.CLOUD_MANAGED_ROUTE !== true) {
+            this.project.publishEditEpoch = (this.project.publishEditEpoch || 0) + 1;
+            this._publishEpoch = this.project.publishEditEpoch;
+        }
         // A write already in flight may have cloned the project before this
         // edit. Keep a revision so it cannot satisfy this save request.
         this._saveRevision = (this._saveRevision || 0) + 1;
@@ -29260,6 +29270,7 @@ const App = {
     // 失ったとしても次にその層を開いたときに計算し直されるだけ。
     queueSaveDerived() {
         if (!this.project) return;
+        if (globalThis.CLOUD_MANAGED_ROUTE === true) CloudManagedViewer.status('dirty');
         this._derivedDirty = true;
         this._saveRevision = (this._saveRevision || 0) + 1;
         if (this._derivedSaveTimer) return;   // 既にタイマーが動いていれば延長しない
@@ -29332,7 +29343,7 @@ const App = {
                         lastErr = e;
                         const isQuota = e && (e.name === 'QuotaExceededError'
                             || /quota/i.test(String(e.message || e)));
-                        if (isQuota || (e && e.code === 'LOCAL_PROJECT_CONFLICT')) break;
+                        if (globalThis.CLOUD_MANAGED_ROUTE === true || isQuota || (e && e.code === 'LOCAL_PROJECT_CONFLICT')) break;
                         if (attempt < 2) await new Promise(r => setTimeout(r, 400 * Math.pow(2, attempt)));
                     }
                 }
@@ -29540,6 +29551,7 @@ const App = {
     //   error <msg>      → other failure (network, RPC error, etc.)
     _setSyncStatus(state, a, b) {
         this._syncState = state;
+        if (globalThis.CLOUD_MANAGED_ROUTE === true) { CloudManagedViewer.status(state, a); return; }
         this._lastSyncUi = [state, a, b];
         if (globalThis.AppI18n && !this._syncUiLanguageSubscribed) {
             this._syncUiLanguageSubscribed = true;

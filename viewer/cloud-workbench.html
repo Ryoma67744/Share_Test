@@ -1,0 +1,13 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>クラウド編集 — 検証環境</title><link rel="stylesheet" href="/cloud-preview.css"><script defer src="/cloud-workbench-config.js"></script>
+<script defer src="/project-store-safety.js"></script><script defer src="/project-archive.js"></script><script defer src="/msi-ratio-model.js"></script><script defer src="/cloud-migration-preview.js"></script><script defer src="/cloud-integrity.js"></script><script defer src="/cloud-document.js"></script><script defer src="/cloud-scientific-restore.js"></script><script defer src="/cloud-save-preflight.js"></script><script defer src="/cloud-pending-journal.js"></script><script defer src="/cloud-pending-recovery.js"></script><script defer src="/cloud-authority.js"></script><script defer src="/cloud-pending-resolution.js"></script><script defer src="/cloud-latest-candidate.js"></script><script defer src="/cloud-base-store.js"></script><script defer src="/cloud-update-provenance.js"></script><script defer src="/cloud-update-journal.js"></script><script defer src="/cloud-update-binding.js"></script><script defer src="/cloud-update-workflow.js"></script><script defer src="/cloud-private-client.js"></script><script defer src="/cloud-initial-save.js"></script><script defer src="/cloud-workbench.js"></script></head><body><main>
+<p class="badge">独立検証環境 · 合成データ専用</p><h1>クラウド保存と復旧を操作する</h1><p>新しく作る検証プロジェクトで、名称・メモの編集、保存、再起動後の復旧を確認できます。既存の研究データは取り込みません。</p>
+<label for="password">検証環境のパスワード</label><input id="password" type="password" autocomplete="off" maxlength="4096">
+<div class="actions"><button id="create" disabled>合成プロジェクトを新規作成</button><button id="reload" disabled>このブラウザの一覧を読む</button></div>
+<label for="workspaces">このブラウザの検証プロジェクト</label><select id="workspaces"></select><button id="open" disabled>開く</button>
+<div class="actions"><button id="cancel">処理を中止</button><button id="disconnect">接続を終了</button><button id="recover" disabled>保存状態を復旧</button></div>
+<p id="status" role="status" aria-live="polite">検証環境のパスワードを入力してください。</p>
+<section id="editor" hidden><h2>作業コピー</h2><p id="summary"></p><label for="name">プロジェクト名</label><input id="name" maxlength="300" disabled><label for="memo">メモ</label><textarea id="memo" rows="5" maxlength="10000" disabled></textarea>
+<div class="actions"><button id="local" disabled>下書きを保存</button><button id="save" disabled>クラウドへ保存</button><button id="next" disabled>次の編集を開始</button></div>
+<details><summary>保持している科学的内容</summary><pre id="science"></pre></details></section>
+<p class="note">下書きはこのブラウザに保持されます。クラウド保存中は編集を止めます。応答が失われた場合は同じ要求を照会し、再送しません。この画面は通常アプリの本番編集画面ではなく、別PCからの書込み参加もまだ扱いません。</p>
+</main></body></html>

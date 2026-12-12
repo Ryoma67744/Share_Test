@@ -364,10 +364,10 @@ async function db5MigrationScenario(browser,origin,errors) {
    const bytes={};for(const record of records.blobs)bytes[record.id]=await record.blob.text();delete records.blobs;
    return {version:db.version,enabled:await storage.getRecoveryEnabled(),records,bytes};
   });
-  assert.equal(upgraded.version,6);assert.equal(upgraded.enabled,true);assert.equal(await legacy.evaluate(()=>upgradeClosed),true);
+  assert.equal(upgraded.version,7);assert.equal(upgraded.enabled,true);assert.equal(await legacy.evaluate(()=>upgradeClosed),true);
   for(const [store,key] of [['projects','project'],['project_index','index'],['project_recovery','draft'],['blob_pins','pin'],['archive_jobs','job'],['pq_index','pq']])assert.deepEqual(upgraded.records[store],[expected[key]],store+' is preserved by DB5 migration');
   assert.deepEqual(upgraded.bytes,{'db5-original':'DB5 original bytes','db5-staged':'DB5 staged bytes'});
-  assert.equal(await legacy.evaluate(()=>new Promise(resolve=>{const r=indexedDB.open('desi-projects',5);r.onerror=()=>resolve(r.error.name);r.onsuccess=()=>{r.result.close();resolve('opened');};})),'VersionError','DB5 writers cannot bypass the DB6 preference contract');
+  assert.equal(await legacy.evaluate(()=>new Promise(resolve=>{const r=indexedDB.open('desi-projects',5);r.onerror=()=>resolve(r.error.name);r.onsuccess=()=>{r.result.close();resolve('opened');};})),'VersionError','DB5 writers cannot bypass the current preference contract');
   await openRecovery(manager);assert.equal(await manager.getByRole('button',{name:'別コピーとして復元',exact:true}).count(),1);await closeRecovery(manager);
  } finally {await context.close();}
 }
@@ -385,7 +385,7 @@ async function main(){
   await a.evaluate(()=>new Promise((resolve,reject)=>{const r=indexedDB.open('desi-projects',4);r.onupgradeneeded=()=>{for(const n of ['projects','project_index','blobs','pq_index'])r.result.createObjectStore(n,{keyPath:'id'});};r.onsuccess=()=>{const db=r.result,t=db.transaction(['projects','blobs'],'readwrite');t.objectStore('projects').put({id:'legacy',displayName:'Legacy project',sections:[{id:'s',images:{HE:{blobId:'original'}}}],rois:[]});t.objectStore('blobs').put({id:'original',blob:new Blob(['original bytes'])});t.oncomplete=()=>{db.close();resolve();};};r.onerror=()=>reject(r.error);}));
   await a.goto(origin+'/manager');await b.goto(origin+'/viewer');
   const initial=await a.evaluate(async()=>{window.edit=await storage.getProject('legacy');return {revision:edit.storageRevision,version:(await storage.open()).version};});
-  assert.deepEqual(initial,{revision:0,version:6});
+  assert.deepEqual(initial,{revision:0,version:7});
   assert.equal(await b.evaluate(()=>new Promise(resolve=>{const r=indexedDB.open('desi-projects',4);r.onerror=()=>resolve(r.error.name);r.onsuccess=()=>{r.result.close();resolve('opened');};})),'VersionError','old fixed-version writers fenced');
   await b.evaluate(async()=>{window.edit=await storage.getProject('legacy');edit.displayName='B with NEG';edit.sections.push({id:'neg',msiFiles:{N:{blobId:'negative'}}});await storage.putBlob({id:'negative',blob:new Blob(['negative bytes'])});});
   await a.evaluate(async()=>{edit.displayName='A POS';await storage.putProject(edit);});

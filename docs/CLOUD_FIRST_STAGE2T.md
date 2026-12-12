@@ -1,0 +1,3 @@
+# Stage 2T — verified development write fence
+
+Connect fresh receipt, exact pending payload, scientific reconstruction and all remote original verification to the opt-in local write fence CAS while the borrowed lease remains open. Capture the exact unnormalized local baseline on the first read and refuse changes on subsequent reads. A lost fence response retains pending and can be reverified idempotently. No authority transfer, journal removal, new save or runtime activation. Older clients and direct IDB writers remain outside the fence; version barrier and real browser integration remain required.

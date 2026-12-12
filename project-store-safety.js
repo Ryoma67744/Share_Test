@@ -11,7 +11,8 @@ function uiMsg(source, params) { return {__uiMessage:true,source,params}; }
 function uiBind(element, message) { element.__uiMessageSource=message.source; const api=globalThis.AppI18n; if(api) api.setText(element,message.source,message.params); else element.textContent=uiT(message.source,message.params); return element; }
 function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) api.setAttribute(element,name,message.source,message.params); else element.setAttribute(name,uiT(message.source,message.params)); return element; }
 
-    const VERSION = 6;
+    const VERSION = 7;
+    const WRITER_PROTOCOL = 1;
     const referenceStores = ['projects', 'project_recovery', 'blob_pins', 'archive_jobs'];
     const clone = value => structuredClone(value);
     const revision = value => value == null ? 0 : Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -27,6 +28,94 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
         for (const name of ['projects', 'blobs', 'project_index', 'pq_index', 'project_recovery', 'blob_pins', 'archive_jobs', 'preferences']) {
             if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, {keyPath: 'id'});
         }
+    }
+    // A fixed version excludes known older clients, not arbitrary same-origin
+    // scripts. Both page wrappers also check this module's writer protocol so
+    // cached, older JavaScript cannot open the new schema through a new page.
+    function createDatabaseConnection({name,version,writerProtocol,indexedDB=globalThis.indexedDB,onBlocked}={}) {
+        const failure = (code,message) => Object.assign(new Error(message || code),{code});
+        if (version !== VERSION || writerProtocol !== WRITER_PROTOCOL || typeof name !== 'string' || !name) {
+            throw failure('PROJECT_STORAGE_CLIENT_MISMATCH','The page and local storage writer are incompatible. Reload the current application without deleting browser data.');
+        }
+        if (!indexedDB || typeof indexedDB.open !== 'function') throw failure('PROJECT_STORAGE_UNAVAILABLE');
+        let connection = null, pending = null, generation = 0, terminalError = null;
+        const closeHandle = db => { try { db?.close(); } catch (_) {} };
+        const changed = () => failure('PROJECT_STORAGE_VERSION_CHANGED','The local database changed version. Save any unsaved work separately and reload the current application without deleting browser data.');
+        function open() {
+            if (terminalError) return Promise.reject(terminalError);
+            if (connection) return Promise.resolve(connection);
+            if (pending) return pending.promise;
+            const state = {generation:++generation,settled:false,cancelled:false};
+            state.promise = new Promise((resolve,reject) => { state.resolve=resolve; state.reject=reject; });
+            pending = state;
+            const current = () => pending === state && generation === state.generation && !state.cancelled && !terminalError;
+            const fail = error => {
+                if (state.settled) return;
+                state.cancelled = true; state.settled = true;
+                if (pending === state) pending = null;
+                state.reject(error);
+            };
+            state.cancel = fail;
+            let req;
+            try { req = indexedDB.open(name,version); }
+            catch (error) { fail(error); return state.promise; }
+            const abortUpgrade = () => { try { req.transaction?.abort(); } catch (_) {} };
+            state.abortUpgrade = abortUpgrade;
+            req.onupgradeneeded = () => {
+                // Rejecting onblocked cannot cancel an IDBOpenDBRequest. Abort
+                // its later upgrade rather than changing the database invisibly
+                // after the caller has already received a failure.
+                if (!current()) { abortUpgrade(); closeHandle(req.result); return; }
+                try { upgrade(req.result); }
+                catch (error) { fail(error); abortUpgrade(); closeHandle(req.result); }
+            };
+            req.onblocked = () => {
+                if (!current()) return;
+                fail(failure('PROJECT_STORAGE_UPGRADE_BLOCKED','A different tab is blocking the local database upgrade. Finish saving there, close it, and retry.'));
+                try { if (typeof onBlocked === 'function') onBlocked(); } catch (_) {}
+            };
+            req.onerror = event => {
+                event?.preventDefault?.();
+                if (!current()) return;
+                let error = req.error || failure('PROJECT_STORAGE_OPEN_FAILED');
+                if (error.name === 'VersionError') {
+                    terminalError = changed(); terminalError.name = 'VersionError'; error = terminalError;
+                }
+                fail(error);
+            };
+            req.onsuccess = () => {
+                const db = req.result;
+                if (!current()) { closeHandle(db); return; }
+                if (db.version !== VERSION) {
+                    terminalError = changed(); fail(terminalError); closeHandle(db); return;
+                }
+                db.onversionchange = event => {
+                    const wasCurrent = connection === db;
+                    if (wasCurrent) {
+                        connection = null; generation++;
+                        if (event.newVersion == null || event.newVersion > VERSION) terminalError = changed();
+                    }
+                    closeHandle(db);
+                };
+                db.onclose = () => {
+                    if (connection === db) { connection = null; generation++; }
+                };
+                state.settled = true; pending = null; connection = db; state.resolve(db);
+            };
+            return state.promise;
+        }
+        function close() {
+            generation++;
+            closeHandle(connection); connection = null;
+            if (pending) {
+                const abandoned = pending;
+                abandoned.cancel(failure('PROJECT_STORAGE_CONNECTION_CLOSED'));
+                // The upgrade callback may have run already. Abort its active
+                // transaction now, as well as rejecting any later callback.
+                abandoned.abortUpgrade?.();
+            }
+        }
+        return {open,close};
     }
     function collectBlobIds(project) {
         const ids = new Set();
@@ -304,6 +393,14 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
             try { const value = await work(tx); await done; return value; }
             catch (error) { try { tx.abort(); } catch (_) {} await done.catch(() => {}); throw error; }
         }
+        // A persisted development fence is respected even by non-opted-in
+        // instances of this version. No ordinary project can create one.
+        const fenceKey = id => 'cloud-write-fence-v1:' + id;
+        const authorityKey = id => 'cloud-authority-v1:' + id;
+        async function assertLocalWritable(tx,id) {
+            const prefs=tx.objectStore('preferences');
+            if(await request(prefs.get(fenceKey(id))) || await request(prefs.get(authorityKey(id))))throw adoptionError('CLOUD_LOCAL_WRITE_FENCED');
+        }
         const saveRecord = async (tx, record) => {
             await request(tx.objectStore('projects').put(record));
             await request(tx.objectStore('project_index').put(options.indexRowFor(record)));
@@ -316,7 +413,7 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
                 if (!project) return null;
                 // Legacy revision zero is a read token, never a backfill write.
                 if (project.storageRevision == null) project.storageRevision = 0;
-                if (settings.activate) await writeSession(tx, project, [], true);
+                if (settings.activate) { await assertLocalWritable(tx,id); await writeSession(tx, project, [], true); }
                 return project;
             });
             if (settings.activate) activeProjectId = project ? project.id : null;
@@ -353,6 +450,7 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
                 const active = !load && activeProjectId === record.id;
                 if (settings.createOnly) {
                     while (await request(projects.get(record.id))) record.id = uid('proj');
+                    await assertLocalWritable(tx,record.id);
                     record.storageRevision = 1; record.updatedAt = now();
                     await request(projects.add(record));
                     await request(tx.objectStore('project_index').put(options.indexRowFor(record)));
@@ -360,6 +458,7 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
                     if(lease)await removeLeaseRow(tx,lease,true);
                     return record;
                 }
+                await assertLocalWritable(tx,record.id);
                 const current = await request(projects.get(record.id));
                 const actualRevision = current ? revision(current.storageRevision) : null;
                 if (!current || expected == null || revision(expected) == null || actualRevision !== expected) {
@@ -391,7 +490,8 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
             return committed;
         }
         async function patchProject(id, mutate, settings = {}) {
-            return run(['projects', 'project_index'], 'readwrite', async tx => {
+            return run(['projects', 'project_index','preferences'], 'readwrite', async tx => {
+                await assertLocalWritable(tx,id);
                 const current = await request(tx.objectStore('projects').get(id));
                 if (!current) return {applied: false, project: null, reason: 'deleted'};
                 const previousStorageRevision = revision(current.storageRevision);
@@ -442,6 +542,7 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
                     const projects = tx.objectStore('projects');
                     const lease = await leaseRow(tx, handle);
                     if (lease.purpose !== 'cloud-import') throw new Error(uiT("サーバー取り込み用の原本保持が必要です。"));
+                    await assertLocalWritable(tx,id);
                     const current = await request(projects.get(id));
                     const actual = current ? revision(current.storageRevision) : null;
                     assertCurrent();
@@ -516,6 +617,7 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
                     if (lease && (lease.purpose !== 'cloud-import' || lease.projectId != null && lease.projectId !== id)) {
                         throw new Error('Alignment repair requires this project\'s cloud-import blob lease');
                     }
+                    await assertLocalWritable(tx,id);
                     const current = await request(projects.get(id));
                     const actual = current ? revision(current.storageRevision) : null;
                     assertCurrent();
@@ -726,9 +828,15 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
             });
         }
         async function renameBlob(id, filename) {
-            return run(['blobs'], 'readwrite', async tx => {
+            return run(['blobs','projects','preferences'], 'readwrite', async tx => {
                 const blobs = tx.objectStore('blobs'), record = await request(blobs.get(id));
                 if (!record) return false;
+                // One original can be shared by several local projects. A
+                // filename update must respect every referencing project's
+                // fence, even when the caller is editing an unfenced copy.
+                for (const project of await request(tx.objectStore('projects').getAll())) {
+                    if (collectBlobIds(project).has(id)) await assertLocalWritable(tx,project.id);
+                }
                 record.filename = String(filename); await request(blobs.put(record)); return true;
             });
         }
@@ -744,7 +852,8 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
             });
         }
         async function deleteProject(id, settings = {}) {
-            return run([...referenceStores, 'project_index', 'blobs'], 'readwrite', async tx => {
+            return run([...referenceStores, 'project_index', 'blobs','preferences'], 'readwrite', async tx => {
+                await assertLocalWritable(tx,id);
                 const project = await request(tx.objectStore('projects').get(id));
                 if (!project) return false;
                 if (settings.expectedRevision != null && revision(project.storageRevision) !== settings.expectedRevision) {
@@ -780,7 +889,235 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
         const putArchiveJob = job => run(['archive_jobs'], 'readwrite', tx => request(tx.objectStore('archive_jobs').put(clone(job))));
         const getArchiveJobs = () => run(['archive_jobs'], 'readonly', tx => request(tx.objectStore('archive_jobs').getAll()));
         const deleteArchiveJob = id => run(['archive_jobs'], 'readwrite', tx => request(tx.objectStore('archive_jobs').delete(id)));
+        // Development-only atomic baseline marker. It is not a cloud authority
+        // switch: the caller must verify the exact remote request under a live
+        // borrowed lease before calling, and must not clear the journal yet.
+        const adoptionEnabled = options.enableCloudAdoptionDevelopment === true;
+        const fenceEnabled = adoptionEnabled && options.enableCloudWriteFenceDevelopment === true;
+        const authorityEnabled = fenceEnabled && options.enableCloudAuthorityDevelopment === true;
+        const adoptionError = code => Object.assign(new Error(code), {code});
+        const cloudUuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
+        const markerKey = id => 'cloud-adoption-v1:' + id;
+        const markerIdentity = m => ({localId:m.localId,projectId:m.projectId,requestId:m.requestId,remoteRevision:m.remoteRevision,expectedStorageRevision:m.expectedStorageRevision,payloadSha256:m.payloadSha256});
+        function validMarker(m,id) {
+            return m && m.id===markerKey(id) && m.protocol===1 && m.kind==='cloud-adoption-development' && m.projectId===id &&
+                cloudUuid(m.projectId) && cloudUuid(m.requestId) && typeof m.localId==='string' && !!m.localId &&
+                Number.isSafeInteger(m.remoteRevision) && m.remoteRevision>0 && Number.isSafeInteger(m.expectedStorageRevision) &&
+                m.expectedStorageRevision>=0 && m.expectedStorageRevision<Number.MAX_SAFE_INTEGER &&
+                m.adoptedStorageRevision===m.expectedStorageRevision+1 && typeof m.payloadSha256==='string' &&
+                /^[0-9a-f]{64}$/.test(m.payloadSha256) && typeof m.committedAt==='string' && Number.isFinite(Date.parse(m.committedAt));
+        }
+        async function readCloudAdoptionMarker(projectId) {
+            if(!adoptionEnabled || !cloudUuid(projectId)) throw adoptionError('CLOUD_ADOPTION_DISABLED_OR_INPUT');
+            return run(['preferences','projects'],'readonly',async tx=>{
+                const marker=await request(tx.objectStore('preferences').get(markerKey(projectId)));
+                if(!marker)return null;
+                if(!validMarker(marker,projectId))throw adoptionError('CLOUD_ADOPTION_MARKER_INVALID');
+                const current=await request(tx.objectStore('projects').get(marker.localId));
+                return {marker,state:current && revision(current.storageRevision)===marker.adoptedStorageRevision && current.updatedAt===marker.committedAt?'baseline-present':'reconciliation-required'};
+            });
+        }
+        async function commitCloudAdoptionMarker({baseline,lease,projectId,requestId,remoteRevision,payloadSha256}={}) {
+            if(!adoptionEnabled || !plainObject(baseline) || typeof baseline.id!=='string' || !baseline.id ||
+                !Number.isSafeInteger(baseline.storageRevision) || baseline.storageRevision<0 || baseline.storageRevision>=Number.MAX_SAFE_INTEGER ||
+                !cloudUuid(projectId) || !cloudUuid(requestId) || !Number.isSafeInteger(remoteRevision) || remoteRevision<=0 ||
+                typeof payloadSha256!=='string' || !/^[0-9a-f]{64}$/.test(payloadSha256))throw adoptionError('CLOUD_ADOPTION_DISABLED_OR_INPUT');
+            const frozen=clone(baseline);
+            // Existing public/private authority, recipient copies and pending
+            // publication require a different, explicitly reviewed protocol.
+            const blocked=['shareInfo','cloudInfo','cloudProjectId','__share','__summary','__publishPending','__importFailures','pendingPublish','publishEditEpoch'];
+            if(blocked.some(k=>Object.prototype.hasOwnProperty.call(frozen,k)||Object.prototype.hasOwnProperty.call(frozen.meta||{},k)))
+                throw adoptionError('CLOUD_ADOPTION_EXISTING_AUTHORITY');
+            const identity={localId:frozen.id,projectId,requestId,remoteRevision,expectedStorageRevision:frozen.storageRevision,payloadSha256};
+            ownedLease(lease);
+            return run(['projects','project_index','preferences','blob_pins','blobs','project_recovery'],'readwrite',async tx=>{
+                const pin=await leaseRow(tx,lease);
+                if(pin.purpose!=='cloud-import'||pin.projectId!==frozen.id||!Array.isArray(pin.blobIds)||!Array.isArray(pin.ownedBlobIds)||pin.ownedBlobIds.length)
+                    throw adoptionError('CLOUD_ADOPTION_LEASE');
+                for(const id of collectBlobIds(frozen)){
+                    const record=await request(tx.objectStore('blobs').get(id));
+                    if(!pin.blobIds.includes(id)||!(record?.blob instanceof Blob)||record.blob.size<=0)throw adoptionError('CLOUD_ADOPTION_ORIGINAL');
+                }
+                const preferences=tx.objectStore('preferences');
+                const existing=await request(preferences.get(markerKey(projectId)));
+                const current=await request(tx.objectStore('projects').get(frozen.id));
+                if(!current)throw adoptionError('CLOUD_ADOPTION_BASELINE');
+                if(current.storageRevision==null)current.storageRevision=0;
+                if(existing){
+                    if(!validMarker(existing,projectId)||!sameValue(markerIdentity(existing),identity))throw adoptionError('CLOUD_ADOPTION_MARKER_CONFLICT');
+                    // A lost response may be retried only with the same original
+                    // baseline, same request and same committed local snapshot.
+                    const committed={...frozen,storageRevision:existing.adoptedStorageRevision,updatedAt:existing.committedAt};
+                    if(!sameValue(current,committed))throw adoptionError('CLOUD_ADOPTION_BASELINE');
+                    return existing;
+                }
+                if(!sameValue(current,frozen))throw adoptionError('CLOUD_ADOPTION_BASELINE');
+                const all=await request(preferences.getAll());
+                if(all.some(row=>typeof row.id==='string'&&row.id.startsWith('cloud-adoption-v1:')&&row.localId===frozen.id))
+                    throw adoptionError('CLOUD_ADOPTION_MARKER_CONFLICT');
+                const pins=await request(tx.objectStore('blob_pins').getAll());
+                const drafts=await request(tx.objectStore('project_recovery').getAll());
+                if(pins.some(row=>row.kind==='editing-session'&&row.projectId===frozen.id)||drafts.some(row=>row.projectId===frozen.id))
+                    throw adoptionError('CLOUD_ADOPTION_LOCAL_EDIT');
+                const committedAt=now();
+                const marker={id:markerKey(projectId),protocol:1,kind:'cloud-adoption-development',...identity,adoptedStorageRevision:frozen.storageRevision+1,committedAt};
+                if(!validMarker(marker,projectId))throw adoptionError('CLOUD_ADOPTION_MARKER_INVALID');
+                // Atomic CAS: only the revision and timestamp change in the
+                // project. The marker, index and revision commit together.
+                const record={...frozen,storageRevision:marker.adoptedStorageRevision,updatedAt:committedAt};
+                await saveRecord(tx,record);
+                await request(preferences.add(marker));
+                return marker;
+            });
+        }
+        // A fence is only a local interlock, never an authority transfer. It
+        // must not be installed by a production caller or used to clear pending.
+        // The caller is responsible for fresh remote verification before CAS.
+        async function commitCloudWriteFence({marker,baseline}={}) {
+            if(!fenceEnabled || !validMarker(marker,marker?.projectId) || !plainObject(baseline) ||
+               baseline.id!==marker.localId || baseline.storageRevision!==marker.adoptedStorageRevision ||
+               baseline.updatedAt!==marker.committedAt)throw adoptionError('CLOUD_FENCE_DISABLED_OR_INPUT');
+            const expected=clone(marker),frozen=clone(baseline);
+            return run(['preferences','projects','blob_pins','project_recovery','blobs'],'readwrite',async tx=>{
+                if(tx.db?.version!==VERSION)throw adoptionError('CLOUD_FENCE_VERSION_BARRIER');
+                const prefs=tx.objectStore('preferences'),stored=await request(prefs.get(markerKey(expected.projectId)));
+                if(!validMarker(stored,expected.projectId)||!sameValue(stored,expected))throw adoptionError('CLOUD_FENCE_MARKER_CHANGED');
+                const current=await request(tx.objectStore('projects').get(expected.localId));
+                if(!current||!sameValue(current,frozen))throw adoptionError('CLOUD_FENCE_BASELINE_CHANGED');
+                const pins=await request(tx.objectStore('blob_pins').getAll()),drafts=await request(tx.objectStore('project_recovery').getAll());
+                if(pins.some(p=>p.kind==='editing-session'&&p.projectId===expected.localId)||drafts.some(p=>p.projectId===expected.localId))
+                    throw adoptionError('CLOUD_FENCE_LOCAL_EDIT');
+                for(const id of collectBlobIds(current)){
+                    const original=await request(tx.objectStore('blobs').get(id));
+                    if(!(original?.blob instanceof Blob)||original.blob.size<=0)throw adoptionError('CLOUD_FENCE_ORIGINAL');
+                }
+                const key=fenceKey(expected.localId),existing=await request(prefs.get(key));
+                if(existing){
+                    if(existing.id!==key||existing.protocol!==1||existing.kind!=='cloud-write-fence-development'||!sameValue(existing.marker,expected)||!Number.isFinite(Date.parse(existing.createdAt)))
+                        throw adoptionError('CLOUD_FENCE_CONFLICT');
+                    return existing;
+                }
+                const fence={id:key,protocol:1,kind:'cloud-write-fence-development',marker:expected,createdAt:now()};
+                await request(prefs.add(fence));return fence;
+            });
+        }
+        async function readCloudWriteFence(localId) {
+            if(!fenceEnabled||typeof localId!=='string'||!localId)throw adoptionError('CLOUD_FENCE_DISABLED_OR_INPUT');
+            return run(['preferences'],'readonly',async tx=>{
+                const fence=await request(tx.objectStore('preferences').get(fenceKey(localId)));
+                return fence||null;
+            });
+        }
+        // A binding chooses the cloud identity as authority; verifiedRevision
+        // is historical, never a promise that the local cache is current.
+        // Keep the permanent fence and pending request. This primitive cannot
+        // validate a remote receipt or atomically transact with the journal.
+        const exactFields=(value,fields)=>plainObject(value) && Object.keys(value).sort().join(',')===fields.slice().sort().join(',');
+        const authorityFields=['id','protocol','kind','authority','projectId','localId','requestId','verifiedRevision','payloadSha256','localStorageRevision','marker','fence','receipt','dbVersion','writerProtocol','cachePolicy','committedAt'];
+        const markerFields=['id','protocol','kind','localId','projectId','requestId','remoteRevision','expectedStorageRevision','payloadSha256','adoptedStorageRevision','committedAt'];
+        function authorityMarker(value) {
+            return exactFields(value,markerFields) && validMarker(value,value.projectId) && value.remoteRevision===1;
+        }
+        function authorityFence(value,marker) {
+            return exactFields(value,['id','protocol','kind','marker','createdAt']) && value.id===fenceKey(marker.localId) &&
+                value.protocol===1 && value.kind==='cloud-write-fence-development' && sameValue(value.marker,marker) &&
+                typeof value.createdAt==='string' && Number.isFinite(Date.parse(value.createdAt));
+        }
+        function authorityReceipt(value,marker) {
+            return exactFields(value,['protocol','id','request_id','revision','updated_at']) && value.protocol===1 &&
+                value.id===marker.projectId && value.request_id===marker.requestId && value.revision===marker.remoteRevision &&
+                typeof value.updated_at==='string' && Number.isFinite(Date.parse(value.updated_at));
+        }
+        function validAuthority(value) {
+            return exactFields(value,authorityFields) && authorityMarker(value.marker) && authorityFence(value.fence,value.marker) &&
+                authorityReceipt(value.receipt,value.marker) && value.id===authorityKey(value.marker.localId) && value.protocol===1 &&
+                value.kind==='cloud-authority-development' && value.authority==='cloud' && value.projectId===value.marker.projectId &&
+                value.localId===value.marker.localId && value.requestId===value.marker.requestId && value.verifiedRevision===value.marker.remoteRevision &&
+                value.payloadSha256===value.marker.payloadSha256 && value.localStorageRevision===value.marker.adoptedStorageRevision &&
+                value.dbVersion===VERSION && value.writerProtocol===WRITER_PROTOCOL && value.cachePolicy==='revalidate-before-use' &&
+                typeof value.committedAt==='string' && Number.isFinite(Date.parse(value.committedAt));
+        }
+        function hasOtherAuthority(project) {
+            const fields=['shareInfo','cloudInfo','cloudProjectId','__share','__summary','__publishPending','__importFailures','pendingPublish','publishEditEpoch'];
+            return fields.some(key=>Object.prototype.hasOwnProperty.call(project,key)||Object.prototype.hasOwnProperty.call(project.meta||{},key));
+        }
+        async function assertAuthorityNoLocalEdit(tx,localId) {
+            const pins=await request(tx.objectStore('blob_pins').getAll()),drafts=await request(tx.objectStore('project_recovery').getAll());
+            if(pins.some(p=>p.kind==='editing-session'&&p.projectId===localId)||drafts.some(p=>p.projectId===localId))
+                throw adoptionError('CLOUD_AUTHORITY_LOCAL_EDIT');
+        }
+        async function authorityContext(tx,expected,baseline) {
+            if(tx.db?.version!==VERSION)throw adoptionError('CLOUD_AUTHORITY_VERSION_BARRIER');
+            const prefs=tx.objectStore('preferences');
+            const marker=await request(prefs.get(markerKey(expected.projectId))),fence=await request(prefs.get(fenceKey(expected.localId)));
+            if(!authorityMarker(marker)||!sameValue(marker,expected.marker))throw adoptionError('CLOUD_AUTHORITY_MARKER_CHANGED');
+            if(!authorityFence(fence,marker)||!sameValue(fence,expected.fence))throw adoptionError('CLOUD_AUTHORITY_FENCE_CHANGED');
+            const current=await request(tx.objectStore('projects').get(expected.localId));
+            if(!current||current.id!==expected.localId||current.storageRevision!==marker.adoptedStorageRevision||current.updatedAt!==marker.committedAt||
+                baseline && !sameValue(current,baseline))throw adoptionError('CLOUD_AUTHORITY_BASELINE_CHANGED');
+            if(hasOtherAuthority(current))throw adoptionError('CLOUD_AUTHORITY_EXISTING_AUTHORITY');
+            const rows=await request(prefs.getAll());
+            for(const row of rows){
+                if(typeof row.id!=='string'||!row.id.startsWith('cloud-authority-v1:'))continue;
+                if(!validAuthority(row))throw adoptionError('CLOUD_AUTHORITY_INVALID');
+                if(row.id!==expected.id&&(row.projectId===expected.projectId||row.localId===expected.localId))throw adoptionError('CLOUD_AUTHORITY_CONFLICT');
+            }
+            return current;
+        }
+        async function commitCloudAuthority({baseline,lease,marker,fence,receipt}={}) {
+            if(!authorityEnabled)throw adoptionError('CLOUD_AUTHORITY_DISABLED_OR_INPUT');
+            // Freeze caller-owned evidence before the first asynchronous read;
+            // the lease itself is an owner-bound handle and must not be cloned.
+            const frozen=clone(baseline),bound=clone(marker),interlock=clone(fence),received=clone(receipt),handle=lease;
+            if(!authorityMarker(bound)||!authorityFence(interlock,bound)||!authorityReceipt(received,bound)||!plainObject(frozen)||
+                frozen.id!==bound.localId||frozen.storageRevision!==bound.adoptedStorageRevision||frozen.updatedAt!==bound.committedAt)
+                throw adoptionError('CLOUD_AUTHORITY_DISABLED_OR_INPUT');
+            if(hasOtherAuthority(frozen))throw adoptionError('CLOUD_AUTHORITY_EXISTING_AUTHORITY');
+            ownedLease(handle);
+            const identity={id:authorityKey(bound.localId),protocol:1,kind:'cloud-authority-development',authority:'cloud',projectId:bound.projectId,
+                localId:bound.localId,requestId:bound.requestId,verifiedRevision:bound.remoteRevision,payloadSha256:bound.payloadSha256,
+                localStorageRevision:bound.adoptedStorageRevision,marker:bound,fence:interlock,receipt:received,dbVersion:VERSION,
+                writerProtocol:WRITER_PROTOCOL,cachePolicy:'revalidate-before-use'};
+            return run(['preferences','projects','blob_pins','project_recovery','blobs'],'readwrite',async tx=>{
+                const current=await authorityContext(tx,identity,frozen);
+                ownedLease(handle);
+                const pin=await leaseRow(tx,handle);
+                if(pin.purpose!=='cloud-import'||pin.projectId!==bound.localId||!Array.isArray(pin.blobIds)||!Array.isArray(pin.ownedBlobIds)||pin.ownedBlobIds.length)
+                    throw adoptionError('CLOUD_AUTHORITY_LEASE');
+                await assertAuthorityNoLocalEdit(tx,bound.localId);
+                for(const id of collectBlobIds(current)){
+                    const original=await request(tx.objectStore('blobs').get(id));
+                    if(!pin.blobIds.includes(id)||!(original?.blob instanceof Blob)||original.blob.size<=0)throw adoptionError('CLOUD_AUTHORITY_ORIGINAL');
+                }
+                const prefs=tx.objectStore('preferences'),existing=await request(prefs.get(identity.id));
+                ownedLease(handle);
+                if(existing){
+                    if(!validAuthority(existing)||!sameValue(existing,{...identity,committedAt:existing.committedAt}))throw adoptionError('CLOUD_AUTHORITY_CONFLICT');
+                    return existing;
+                }
+                const authority={...identity,committedAt:now()};
+                if(!validAuthority(authority))throw adoptionError('CLOUD_AUTHORITY_INVALID');
+                await request(prefs.add(authority));return authority;
+            });
+        }
+        async function readCloudAuthority(localId) {
+            if(!authorityEnabled||typeof localId!=='string'||!localId)throw adoptionError('CLOUD_AUTHORITY_DISABLED_OR_INPUT');
+            return run(['preferences','projects','blob_pins','project_recovery'],'readonly',async tx=>{
+                if(tx.db?.version!==VERSION)throw adoptionError('CLOUD_AUTHORITY_VERSION_BARRIER');
+                const authority=await request(tx.objectStore('preferences').get(authorityKey(localId)));
+                if(!authority)return null;
+                if(!validAuthority(authority)||authority.localId!==localId)throw adoptionError('CLOUD_AUTHORITY_INVALID');
+                const baseline=await authorityContext(tx,authority);
+                await assertAuthorityNoLocalEdit(tx,localId);
+                // Revision/time and durable evidence are checked atomically.
+                // The caller still has to rebuild/hash the scientific payload.
+                return {authority,baseline};
+            });
+        }
         return {getProject, releaseProject, putProject, patchProject, replaceProjectFromServer, repairProjectAlignment, recordPublishReceipt, recordPublishRejection, listRecoveries, restoreRecovery, discardRecovery,
+            ...(adoptionEnabled?{commitCloudAdoptionMarker,readCloudAdoptionMarker}:{}),
+            ...(fenceEnabled?{commitCloudWriteFence,readCloudWriteFence}:{}),
+            ...(authorityEnabled?{commitCloudAuthority,readCloudAuthority}:{}),
             getRecoveryEnabled,setRecoveryEnabled,
             deleteProject, putBlob, renameBlob, deleteBlob, pruneShareOrphans, pinBlobs, releaseBlobPins, putArchiveJob, getArchiveJobs, deleteArchiveJob,
             beginBlobLease,pinBlobLease,getBlobWithLease,finishBlobLease,reclaimInactiveBlobLeases};
@@ -958,5 +1295,5 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
             return refresh();
         }};
     }
-    return {VERSION, upgrade, create, collectBlobIds, mountRecoveryUi};
+    return {VERSION, WRITER_PROTOCOL, createDatabaseConnection, upgrade, create, collectBlobIds, mountRecoveryUi};
 });

@@ -36,6 +36,13 @@ jobs:
         env:
           DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:5432/share_test_ci
         run: node tests/publish_postgres_concurrency.cjs
+      - name: Reconstruct isolated application baseline without losing cloud history
+        env:
+          PGPASSWORD: fixture-only
+          DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:5432/share_test_ci_baseline
+        run: |
+          createdb -h 127.0.0.1 -U postgres share_test_ci_baseline
+          node tests/staging_baseline_postgres.cjs
   test:
     strategy:
       fail-fast: false
@@ -73,6 +80,8 @@ jobs:
       - name: Install browser for .exp editing workflows
         working-directory: tests
         run: npx playwright install --with-deps chromium
+      - name: Existing application staging connection and synthetic save
+        run: node tests/staging_app_browser_regression.cjs
       - name: Existing .exp browser workflows
         run: node tests/exp_editor_browser_regression.mjs
       - name: Project PowerPoint report browser workflow
@@ -125,6 +134,8 @@ jobs:
         run: node tests/mrm_project_lookup_browser_regression.cjs
       - name: Local persistence and recovery across browser tabs
         run: node tests/project_store_safety_browser_regression.cjs
+      - name: Database version barrier against old clients and mixed cached assets
+        run: node tests/project_database_connection_browser_regression.cjs
       - name: Atomic shared-version replacement and preserved local copies
         run: node tests/project_server_replace_browser_regression.cjs
       - name: Fetch latest shared sections into existing projects
@@ -141,6 +152,25 @@ jobs:
         run: node tests/manager_navigation_browser_regression.cjs
       - name: Preserve in-flight imports and shared-view originals across tabs
         run: node tests/blob_load_lease_browser_regression.cjs
+      - name: Cloud authority adoption and recovery across tabs and databases
+        run: node tests/cloud_authority_browser_regression.cjs
+      - name: Cloud pending resolution history across tabs and databases
+        run: node tests/cloud_pending_resolution_browser_regression.cjs
+      - name: Latest cloud candidate integrity without cache writes
+        run: node tests/cloud_latest_candidate_browser_regression.cjs
+      - name: Isolated cloud preview controls and verified read-only content
+        run: node tests/cloud_preview_browser_regression.cjs
+      - name: Synthetic cloud editing and interrupted save controls
+        run: node tests/cloud_workbench_browser_regression.cjs
+      - name: Update request history and active claim isolation
+        run: node tests/cloud_update_journal_browser_regression.cjs
+      - name: Immutable cloud base snapshots and offline verification
+        run: node tests/cloud_base_store_browser_regression.cjs
+
+      - name: Managed viewer-format draft edits and immutable originals
+        run: node tests/cloud_managed_editor_browser_regression.cjs
+      - name: Ordinary MSI viewer on isolated managed drafts
+        run: node tests/cloud_managed_viewer_browser_regression.cjs
       - name: Archive import ownership and crash recovery
         run: node tests/archive_browser_regression.cjs
       - name: Publish snapshots and local receipts in the real viewer

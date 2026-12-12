@@ -1,0 +1,58 @@
+'use strict';
+const assert=require('node:assert/strict'),Store=require('../project-store-safety.js'),memoryIdb=require('./helpers/memory-idb.cjs');
+const projectId='11111111-1111-4111-8111-111111111111',requestId='22222222-2222-4222-8222-222222222222';
+async function main(){
+ const m=memoryIdb();let seq=0;
+ const make=(enabled=false)=>Store.create({transaction:m.transaction,locks:null,uid:p=>p+'-'+(++seq),nowIso:()=> '2026-12-08T00:00:00Z',indexRowFor:p=>({id:p.id,storageRevision:p.storageRevision}),enableCloudAdoptionDevelopment:enabled,enableCloudWriteFenceDevelopment:enabled});
+ const dev=make(true),normal=make();
+ assert.equal(normal.commitCloudWriteFence,undefined);
+ await dev.putBlob({id:'raw',filename:'original.bin',blob:new Blob(['original'])});
+ const p=await dev.putProject({id:'local',displayName:'Synthetic',sections:[{id:'s',images:{HE:{blobId:'raw'}}}],rois:[]},{createOnly:true});
+ const lease=await dev.beginBlobLease({kind:'cloud-import',projectId:p.id});await dev.getBlobWithLease('raw',lease);
+ const marker=await dev.commitCloudAdoptionMarker({baseline:p,lease,projectId,requestId,remoteRevision:1,payloadSha256:'a'.repeat(64)});
+ await dev.finishBlobLease(lease,{discard:false});
+ const baseline=await dev.getProject(p.id),input={marker,baseline};
+ for(const version of [6,undefined,8]){
+  m.databaseVersion=version;m.operations.length=0;
+  await assert.rejects(dev.commitCloudWriteFence(input),{code:'CLOUD_FENCE_VERSION_BARRIER'});
+  assert.equal(m.operations.length,0,'A missing or wrong DB version is rejected before reading or changing the fence');
+ }
+ m.databaseVersion=7;
+ await assert.rejects(dev.commitCloudWriteFence({...input,marker:{...marker,payloadSha256:'b'.repeat(64)}}),{code:'CLOUD_FENCE_MARKER_CHANGED'});
+ await assert.rejects(dev.commitCloudWriteFence({...input,baseline:{...baseline,displayName:'not current'}}),{code:'CLOUD_FENCE_BASELINE_CHANGED'});
+ await normal.getProject(p.id,{activate:true});
+ await assert.rejects(dev.commitCloudWriteFence(input),{code:'CLOUD_FENCE_LOCAL_EDIT'});
+ await normal.releaseProject();
+ m.failNextCommit=true;await assert.rejects(dev.commitCloudWriteFence(input),{name:'QuotaExceededError'});
+ assert.equal(await dev.readCloudWriteFence(p.id),null);
+ m.operations.length=0;
+ const fence=await dev.commitCloudWriteFence(input);
+ assert.equal(fence.kind,'cloud-write-fence-development');
+ assert.ok(!m.operations.some(x=>['projects','project_index','blobs'].includes(x.store)&&['put','add','delete'].includes(x.op)));
+ assert.deepEqual(await make(true).readCloudWriteFence(p.id),fence);
+ assert.deepEqual(await dev.commitCloudWriteFence(input),fence);
+ assert.deepEqual(await normal.getProject(p.id),baseline);
+ const code={code:'CLOUD_LOCAL_WRITE_FENCED'};
+ await assert.rejects(normal.getProject(p.id,{activate:true}),code);
+ await assert.rejects(normal.putProject({...baseline,displayName:'edited'}),code);
+ let called=false;await assert.rejects(normal.patchProject(p.id,()=>{called=true;}),code);assert.equal(called,false);
+ await assert.rejects(normal.deleteProject(p.id),code);
+ const shared=await normal.putProject({id:'shared-local',displayName:'Local copy',sections:[{images:{HE:{blobId:'raw'}}}]},{createOnly:true});
+ await assert.rejects(normal.renameBlob('raw','changed.bin'),code);
+ assert.equal(m.stores.blobs.get('raw').filename,'original.bin');
+ assert.equal(await normal.deleteProject(shared.id),true);
+ assert.equal(await normal.deleteBlob('raw'),false);
+ assert.equal(await m.stores.blobs.get('raw').blob.text(),'original');
+ assert.deepEqual(await normal.getProject(p.id),baseline);
+ const other=await normal.putProject({id:'other',displayName:'Other',sections:[],rois:[]},{createOnly:true});
+ assert.equal((await normal.patchProject(other.id,p=>{p.displayName='Other edited';})).applied,true);
+ assert.equal(await normal.deleteProject(other.id),true);
+ await normal.putBlob({id:'local-raw',filename:'before.bin',blob:new Blob(['local original'])});
+ await normal.putProject({id:'local-only',sections:[{images:{HE:{blobId:'local-raw'}}}]},{createOnly:true});
+ assert.equal(await normal.renameBlob('local-raw','after.bin'),true);
+ assert.equal(m.stores.blobs.get('local-raw').filename,'after.bin');
+ assert.equal(await m.stores.blobs.get('local-raw').blob.text(),'local original');
+ assert.equal(await normal.renameBlob('missing','none.bin'),false);
+ console.log('Cloud write fence: PASS (verified DB version, atomic CAS, rollback, reload, normal instance and shared-filename rejection, Local only compatibility, no original mutation)');
+}
+main().catch(e=>{console.error(e);process.exitCode=1;});

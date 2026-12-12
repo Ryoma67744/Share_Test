@@ -78,7 +78,7 @@ async function main() {
   assert.equal(rpcCalls[0][0], 'register_from_result_batch');
   assert.equal(rpcCalls[0][1]._rows[0].project_local_id, 'local');
   // The auth bypass is tied to the offline flag and does not disable online gating.
-  assert.match(html, /if \(!shareSlug && !this\.offline\)/);
+  assert.match(html, /if \(!shareSlug && !this\.offline && globalThis\.CLOUD_MANAGED_ROUTE !== true\)/);
   core.window.DESI_OFFLINE = false;
   assert.equal(core.app._readShareSlug(), 'old-cloud');
   core.window.DESI_OFFLINE = true;

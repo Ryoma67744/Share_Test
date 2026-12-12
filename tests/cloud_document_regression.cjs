@@ -1,0 +1,32 @@
+'use strict';
+const assert=require('node:assert/strict'),{webcrypto}=require('node:crypto');
+const {buildManifest}=require('../viewer/cloud-integrity.js');
+const {serialize,validateDocument}=require('../viewer/cloud-document.js');
+const projectId='11111111-1111-4111-8111-111111111111',requestId='22222222-2222-4222-8222-222222222222';
+async function main(){
+ const project={id:'local',storageRevision:4,displayName:'Synthetic',meta:{msiRatios:{version:1},roiMedia:{items:[{id:'p',blobId:'photo',filename:'photo.png'}]}},anatomyPalette:{a:'#123456'},sections:[{id:'s',ordinal:1,meta:{alignment:{bySource:{x:{T_he_to_msi:[1,0,0,1,2,3]}}},spatialGroups:{version:1}},images:{HE:{blobId:'he',filename:'he.png'}},msiSeries:{ion:{blobId:'msi',sourceFileId:'f',mz:123.4}},msiFiles:{f:{blobId:'msi',kind:'parquet'}}}],rois:[{sectionId:'s',colorKey:'x',polyMsi:[[0,0],[1,0],[1,1]]}],roiHidden:{},memo:{freeNote:'test'},overlays:[]};
+ const referenceBindings=[{label:'s/images/HE',blobId:'he'},{label:'s/msiSeries/ion',blobId:'msi'},{label:'s/msiFiles/f',blobId:'msi'},{label:'roiMedia/p',blobId:'photo'}];
+ const manifest=await buildManifest({projectId,requestId,references:referenceBindings,readBlob:async id=>({id,blob:new Blob([id])}),subtle:webcrypto.subtle});
+ const input={project,projectId,manifest,referenceBindings,expectedStorageRevision:4};
+ const before=JSON.stringify(project),out=serialize(input);
+ assert.equal(JSON.stringify(project),before);assert.equal(out.assetPaths.length,3);
+ assert.ok(validateDocument({...out,projectId}));
+ const p=out.document.project;
+ assert.equal(p.sections[0].msiFiles.f.cloudAssetPath,p.sections[0].msiSeries.ion.cloudAssetPath);
+ assert.equal(p.sections[0].msiSeries.ion.mz,123.4);assert.deepEqual(p.sections[0].meta,project.sections[0].meta);
+ assert.deepEqual(p.rois,project.rois);assert.deepEqual(p.memo,project.memo);assert.ok(!JSON.stringify(p).includes('blobId'));assert.ok(!('id' in p));
+ assert.throws(()=>serialize({...input,expectedStorageRevision:3}),/CLOUD_DOCUMENT_BASELINE/);
+ assert.throws(()=>serialize({...input,project:{...project,shareInfo:{viewerPassword:'secret'}}}),/CLOUD_DOCUMENT_UNREVIEWED_FIELD/);
+ assert.throws(()=>serialize({...input,project:{...project,meta:{viewerPassword:'secret'}}}),/CLOUD_DOCUMENT_UNSAFE_FIELD/);
+ assert.throws(()=>serialize({...input,referenceBindings:referenceBindings.slice(1)}),/CLOUD_DOCUMENT_BINDINGS/);
+ const stale=structuredClone(project);stale.sections[0].images.HE.blobId='different';
+ assert.throws(()=>serialize({...input,project:stale}),/CLOUD_DOCUMENT_REFERENCE/);
+ const lazy=structuredClone(project);lazy.sections[0].images.HE.sourceUrl='https://example.invalid/';
+ assert.throws(()=>serialize({...input,project:lazy}),/CLOUD_DOCUMENT_UNRESOLVED_TRANSPORT/);
+ const broken=structuredClone(out);broken.document.project.sections[0].images.HE.cloudAssetPath=out.assetPaths.find(x=>x!==p.sections[0].images.HE.cloudAssetPath);
+ assert.throws(()=>validateDocument({...broken,projectId}),/CLOUD_DOCUMENT_REFERENCE/);
+ assert.throws(()=>validateDocument({...out,assetPaths:[],projectId}),/CLOUD_DOCUMENT_ASSET_SET/);
+ assert.throws(()=>serialize({...input,project:{...project,rois:[{sectionId:'missing'}]}}),/CLOUD_DOCUMENT_ROI_REFERENCE/);
+ console.log('Cloud document: PASS (explicit local schema, scientific metadata retention, manifest bindings, credential exclusion, invalid refs)');
+}
+main().catch(e=>{console.error(e);process.exitCode=1;});

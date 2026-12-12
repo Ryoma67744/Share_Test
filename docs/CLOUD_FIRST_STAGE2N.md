@@ -1,0 +1,7 @@
+# Stage 2N — integrated two-tab browser regression (development only)
+
+The existing blob load lease Chromium regression now also exercises the actual Stage 2M recovery/marker path with two tabs, real IndexedDB transactions and Web Locks. It creates a separate synthetic database and separate pending journal on the local test origin, explicitly opts the synthetic store into development-only marker recording, and loads the actual modules. The unchanged production wrapper still does not opt in. The remote reads are synthetic fixtures, not Supabase requests.
+
+The test checks an exact digest and marker across tabs, project revision, original reference, journal retention after commit and reload, rejection of an old baseline, reconciliation-required after a later edit, concurrent editing while the first tab waits on remote original verification, and a simulated lost response after durable commit with restart and marker readback. The last check retains all three originals and releases all borrowed leases. No runtime code changes, production configuration, actual cloud writes or journal deletion.
+
+This stage is test coverage, not automatic crash recovery or permission to clear the journal. A historical marker and matching digest alone do not prove a current full scientific baseline or remote freshness. The next stage must reconstruct and reverify the exact pending document against the marked baseline and remote bytes after restart, then establish a safe journal resolution protocol. Staging authentication/CORS/cache and large-file transfer remain unverified.
