@@ -73,12 +73,12 @@ jobs:
       - name: Install browser for .exp editing workflows
         working-directory: tests
         run: npx playwright install --with-deps chromium
-      - name: Method duplicate names and preserved MRM registration
-        run: node tests/method_display_names_browser_regression.cjs
       - name: Existing .exp browser workflows
         run: node tests/exp_editor_browser_regression.mjs
       - name: Project PowerPoint report browser workflow
         run: node tests/project_report_browser_regression.cjs
+      - name: Method duplicate names and preserved MRM registration
+        run: node tests/method_display_names_browser_regression.cjs
       - name: PowerPoint output groups and automatic comparison ranges
         run: node tests/project_report_groups_browser_regression.cjs
       - name: Sparse project report browser regression
