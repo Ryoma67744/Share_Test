@@ -158,7 +158,7 @@ The `Method (MRM)` table then shows the measured Precursor / Fragment / CE / CV,
 
 > **About the function type**: a `.raw` records "this acquisition is MRM" as a one-byte type code. The same MRM acquisition can carry extra flag bits in that byte depending on the acquisition mode, so it reads `41` rather than `9` (both seen on real instruments). The app compares only the type-code part, so either registers. If the type is still unexpected, a function whose **Precursor and Product are both present is treated as MRM-shaped and registered with a warning** rather than silently dropped.
 
-> **More than 32 channels**: one `.raw` function holds at most 32 channels. Acquire larger methods as several `.raw` files and **register them into the same section**. Grid mismatches and layer-name collisions are warned about but never block registration; a colliding layer is renamed automatically, so nothing already registered is overwritten.
+> **More than 32 channels**: one `.raw` function holds at most 32 channels. Acquire larger methods as several `.raw` files and **register them into the same section**. Grid mismatches and layer-name collisions are warned about but never block registration; duplicate names are distinguished by display labels such as `Foo (POS)` (§9-2). Previously registered layers are retained.
 
 ---
 
@@ -450,7 +450,11 @@ Legacy settings with additional smoothing migrate to a corresponding Median leve
 
 ### 9-2. Rename a compound (master only)
 
-**Double-click** the **Compound cell** in the Method (MRM) table to rename a compound's display name. Precursor / Fragment never change. CE / CV depend on where they came from:
+**Double-click** the **Compound cell** in the Method (MRM) table to rename a compound's display name. Precursor / Fragment never change.
+
+> **Distinguishing duplicate names**: When `.raw` data is added with a name already used in the same section, Method, the top compound title and Preview show labels such as `Foo (POS)`, `Foo (NEG)` and `Foo (POS, 2)`. The first `Foo` keeps its name. A number in parentheses identifies a name collision; it is not an acquisition count. Saved compound names and MRM library registration names stay the same, and you can still search by the original compound name. A compound originally named `Foo_POS` retains that name. Existing `.raw` registrations use these labels without re-importing.
+
+CE / CV depend on where they came from:
 
 - **Registered from a `.raw`** — these are the instrument's own values, so they **survive the rename** even if the new label looks like `_45_14`. (Only when they are blank — a `.raw` acquired without `_FUNCnnn.EE` — does the label fill them in.)
 - **Registered from xlsx / txt** — unchanged behaviour: they are **re-derived** from a trailing `_<CE>_<CV>` in the new label. On that route the label *is* where CE/CV come from, so renaming is how you correct them.

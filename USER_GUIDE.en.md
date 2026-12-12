@@ -314,7 +314,9 @@ Clicking a row:
 
 > **Keyboard navigation**: With focus inside the Method table, **↑/↓** move focus to the previous / next compound (Compound mode applies it to every section instantly, following the current sort order).
 
-> **Compound title format**: Each row title reads `<compound>_<precursor> > <product>` (e.g. `DHA-NEG_327.4 > 283.4`). The same format appears at the top of the screen in Compound mode. Compounds without precursor / product fall back to the bare name.
+> **Compound title format**: Each row title reads `<display name>_<precursor> > <product>` (e.g. `DHA-NEG_327.4 > 283.4`). The same format appears at the top of the screen in Compound mode. Compounds without precursor / product show only the display name.
+
+> **Distinguishing duplicate names**: When `.raw` data is added with a name already used in the same section, Method, the top compound title and Preview show labels such as `Foo (POS)`, `Foo (NEG)` and `Foo (POS, 2)`. The first `Foo` keeps its name. A number in parentheses identifies a name collision; it is not an acquisition count. Saved compound names and MRM library registration names stay the same, and you can still search by the original compound name. A compound originally named `Foo_POS` retains that name. Existing `.raw` registrations use these labels without re-importing.
 
 > **TIC (Total Ion Current)**: A synthetic per-source map that sums every MSI layer in that source can be exposed as `__TIC__` / `TIC_<filename>`. Sections with multiple sources can switch TIC per source.
 
