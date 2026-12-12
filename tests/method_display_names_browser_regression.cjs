@@ -146,9 +146,38 @@ async function main() {
         const key='MSI_Foo_'+n;__methodExtraKeys.push(key);
         section.msiSeries[key]={...section.msiSeries.MSI_Foo_2};
       }
-      _bumpMethodSeries();renderMethodTable();methodScrollRowIntoView('MSI_Foo_304');
+      _bumpMethodSeries();renderMethodTable();
     });
-    await page.waitForFunction(()=>document.querySelector('#method-rows tr[data-layer-key="MSI_Foo_304"]'));
+    // Let the new column layout and ResizeObserver row-height measurement
+    // settle before scrolling. A synchronous keyboard-navigation helper call
+    // immediately after inserting 205 rows can race that first layout pass.
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    const virtualState=()=>page.evaluate(()=>{
+      const box=document.getElementById('method-body');
+      return {active:_mv.active,total:_mv.keys.length,targetIndex:_mv.keys.indexOf('MSI_Foo_304'),
+        rows:document.querySelectorAll('#method-rows tr[data-layer-key]').length,
+        rowH:_mv.rowH,first:_mv.first,last:_mv.last,scrollTop:box.scrollTop,
+        scrollHeight:box.scrollHeight,clientHeight:box.clientHeight,
+        sectionId:_mv.sectionId,activeSectionId:App.activeSectionId,
+        open:document.getElementById('method-panel').open,
+        visibleKeys:Array.from(document.querySelectorAll('#method-rows tr[data-layer-key]'),row=>row.dataset.layerKey)};
+    });
+    const virtualBefore=await virtualState();
+    assert.ok(virtualBefore.active&&virtualBefore.total===208&&virtualBefore.targetIndex>=0,
+      'The full 208-row collection must enter virtualization: '+JSON.stringify(virtualBefore));
+    assert.ok(virtualBefore.rows<virtualBefore.total&&virtualBefore.open&&virtualBefore.clientHeight>0
+      &&virtualBefore.scrollHeight>virtualBefore.clientHeight,
+      'Virtual rows must be in a visible, scrollable Method panel: '+JSON.stringify(virtualBefore));
+    // Use the scroll container's normal event path, as dragging its scrollbar
+    // does, instead of forcing a private virtual render or shrinking the list.
+    await page.locator('#method-body').evaluate(box=>{
+      box.scrollTop=box.scrollHeight;box.dispatchEvent(new Event('scroll'));
+    });
+    try {
+      await page.waitForFunction(()=>document.querySelector('#method-rows tr[data-layer-key="MSI_Foo_304"]'));
+    } catch(error) {
+      throw new Error('The final virtualized RAW row did not appear: '+JSON.stringify(await virtualState()),{cause:error});
+    }
     assert.equal((await page.locator('#method-rows [data-compound-cell="MSI_Foo_304"]').textContent()).trim(),'Foo (POS, 304)');
     await page.evaluate(()=>{
       const section=App.panels.get(App.activeSectionId).section;
