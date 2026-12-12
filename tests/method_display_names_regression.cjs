@@ -193,9 +193,21 @@ async function testMethodAndLibrary() {
   assert.ok(calls.every(row=>!Object.hasOwn(row,'layerKey')));
   assert.deepEqual(panel.section,before,'Rendering, search, selection and outbound registration preserve measured state');
 }
+function testTooltipEscaping() {
+  const {context,panel,tbody}=methodContext();
+  const name='Original "quoted" & <compound>';
+  panel.section.msiSeries={MSI_Quoted:rawEntry(name,'+')};
+  context.renderMethodTable();
+  const markup=tbody.children[0].innerHTML;
+  const label=markup.match(/<span\b[^>]*class="method-compound-label"[^>]*>/);
+  assert.ok(label,'Compound labels must expose the complete name independently of ellipsis');
+  assert.ok(label[0].includes('title="Original &quot;quoted&quot; &amp; &lt;compound&gt;"'),
+    'Full-name tooltips must escape quotes and markup in native compound names');
+  assert.equal(panel.section.msiSeries.MSI_Quoted.compoundMeta.name,name);
+}
 
 async function main() {
-  testDisplayContract();testProjectConsensus();testImportReservation();await testMethodAndLibrary();
+  testDisplayContract();testProjectConsensus();testImportReservation();await testMethodAndLibrary();testTooltipEscaping();
   console.log('Method display names regression: PASS (allocation, native names, provenance guards, consensus, Method rows, search, selection, rename and canonical MRM payloads)');
 }
 if(require.main===module)main().catch(error=>{console.error(error.stack||error);process.exitCode=1;});

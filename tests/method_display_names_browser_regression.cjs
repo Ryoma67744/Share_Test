@@ -160,6 +160,7 @@ async function main() {
         scrollHeight:box.scrollHeight,clientHeight:box.clientHeight,
         sectionId:_mv.sectionId,activeSectionId:App.activeSectionId,
         open:document.getElementById('method-panel').open,
+        rowHeights:Array.from(document.querySelectorAll('#method-rows tr[data-layer-key]'),row=>row.getBoundingClientRect().height),
         visibleKeys:Array.from(document.querySelectorAll('#method-rows tr[data-layer-key]'),row=>row.dataset.layerKey)};
     });
     const virtualBefore=await virtualState();
@@ -168,6 +169,8 @@ async function main() {
     assert.ok(virtualBefore.rows<virtualBefore.total&&virtualBefore.open&&virtualBefore.clientHeight>0
       &&virtualBefore.scrollHeight>virtualBefore.clientHeight,
       'Virtual rows must be in a visible, scrollable Method panel: '+JSON.stringify(virtualBefore));
+    assert.ok(Math.max(...virtualBefore.rowHeights)-Math.min(...virtualBefore.rowHeights)<=1,
+      'The first virtual window must have a uniform row height: '+JSON.stringify(virtualBefore));
     // Use the scroll container's normal event path, as dragging its scrollbar
     // does, instead of forcing a private virtual render or shrinking the list.
     await page.locator('#method-body').evaluate(box=>{
@@ -179,7 +182,24 @@ async function main() {
       throw new Error('The final virtualized RAW row did not appear: '+JSON.stringify(await virtualState()),{cause:error});
     }
     assert.equal((await page.locator('#method-rows [data-compound-cell="MSI_Foo_304"]').textContent()).trim(),'Foo (POS, 304)');
-    await page.evaluate(()=>{
+    const virtualAfter=await virtualState();
+    assert.ok(Math.max(...virtualAfter.rowHeights)-Math.min(...virtualAfter.rowHeights)<=1
+      &&Math.abs(virtualAfter.rowH-virtualBefore.rowH)<=1,
+      'Long duplicate labels must keep the same virtual row height after scrolling: '+JSON.stringify({virtualBefore,virtualAfter}));
+    assert.equal(await page.locator('#method-rows [data-compound-cell="MSI_Foo_304"] .method-compound-label').getAttribute('title'),
+      'Foo (POS, 304)','An ellipsized label must retain its complete display name in the tooltip');
+    await page.locator('#method-rows tr[data-layer-key="MSI_Foo_304"]').click();
+    await page.waitForFunction(()=>App.focusCompoundKey==='MSI_Foo_304');
+    assert.equal(await page.evaluate(async()=>{
+      const panel=App.panels.get(App.activeSectionId);
+      if(!await panel.ensureMsiLayerLoaded(App.focusCompoundKey))throw new Error('The virtualized RAW source did not load');
+      return panel.section.msiSeries[App.focusCompoundKey].channel;
+    }),1,
+      'The last virtualized row must select its own source channel');
+    await page.evaluate(async()=>{
+      // Return to a real existing layer before deleting the temporary rows.
+      focusCompoundEverywhere('MSI_Foo_2');
+      for(const panel of App.panels.values())await panel.ensureMsiLayerLoaded('MSI_Foo_2');
       const section=App.panels.get(App.activeSectionId).section;
       for(const key of __methodExtraKeys)delete section.msiSeries[key];delete window.__methodExtraKeys;
       _bumpMethodSeries();renderMethodTable();

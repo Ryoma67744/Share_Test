@@ -356,6 +356,20 @@ body.splitting-v { cursor:row-resize !important; }
 .toast { background:#0f172a; color:#fff; padding:6px 14px; font-size:12px; border-radius:9999px; opacity:0.92; }
 #method-rows tr.method-row { cursor:pointer; }
 #method-rows tr.method-row:hover { background:#f1f5f9; }
+/* Virtual scrolling uses a single measured row height. Keep every cell on one
+   line so a later compound/identifier cannot silently change that geometry. */
+#method-table.method-virtual tr.method-row > td {
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+#method-table.method-virtual .method-compound-label {
+    display:inline-flex; align-items:center; vertical-align:middle; max-width:100%;
+}
+#method-table.method-virtual .method-compound-name {
+    flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis;
+}
+#method-table.method-virtual .method-compound-qualifier {
+    flex:0 0 auto; margin-left:0.35em;
+}
 /* Only the current Compound-mode focus row gets a persistent highlight.
    .active (= Free-mode visible layers) intentionally has no background
    so previously-clicked rows don't accumulate blue marks across the
@@ -13493,8 +13507,8 @@ function projectHasNonTargetSection(project) {
 //
 // `w` は **仮想スクロール中だけ** 使う列幅 (_methodApplyFixedLayout)。
 // table-layout:auto のままだと「いま入っている行」から幅が決まるので、
-// スクロールで行が入れ替わるたびに表が横に揺れる。割合指定にしてあるので
-// サイドバーを狭めても横スクロールにはならない。Compound は指定せず残り全部。
+// スクロールで行が入れ替わるたびに表が横に揺れる。Compound は指定せず残り全部。
+// MRM の識別子に必要な最小幅は _methodApplyFixedLayout で別途確保する。
 const METHOD_COLS_NONTARGET = [
     { key: 'compound', label: 'Compound', align: 'left',  sort: 'A↔Z' },
     { key: 'mz',       label: 'm/z',      align: 'right', sort: 'High↔Low', w: '14%' },
@@ -13600,14 +13614,16 @@ function _methodScrollBox() { return document.getElementById('method-body'); }
 
 // 仮想化中は列幅を固定する。table-layout:auto は「いま入っている行」から幅を
 // 決めるので、スクロールで行が入れ替わるたびに Compound 列が伸び縮みして
-// 表全体が揺れる。割合指定なので、サイドバーを狭めても横スクロールは出ない。
+// 表全体が揺れる。MRM は識別子の幅も確保し、狭いサイドバーでは横スクロールする。
 function _methodApplyFixedLayout(nonTarget, on) {
     const table = document.getElementById('method-table');
     if (!table) return;
+    table.classList.toggle('method-virtual', !!on);
     let cg = table.querySelector('colgroup[data-method-cols]');
     if (!on) {
         if (cg) cg.remove();
         table.style.tableLayout = '';
+        table.style.minWidth = '';
         return;
     }
     const cols = nonTarget ? METHOD_COLS_NONTARGET : METHOD_COLS_MRM;
@@ -13634,6 +13650,10 @@ function _methodApplyFixedLayout(nonTarget, on) {
     }
     if (cg.innerHTML !== html) cg.innerHTML = html;
     table.style.tableLayout = 'fixed';
+    // MRM has more numeric columns. Leave enough room for the full identifier;
+    // the existing overflow-auto container can scroll horizontally on a narrow
+    // sidebar. Small (non-virtual) tables keep their original automatic layout.
+    table.style.minWidth = nonTarget ? '' : '500px';
 }
 
 function _methodSpacerRow(px, nCols) {
@@ -13660,9 +13680,9 @@ function _methodVirtualRender(force) {
     const rowH = _mv.rowH || METHOD_ROW_H_FALLBACK;
     const viewH = box.clientHeight || 400;
     const top = Math.max(0, (box.scrollTop || 0) - headH);
-    const first = Math.max(0, Math.floor(top / rowH) - METHOD_OVERSCAN);
-    const last = Math.min(total, Math.ceil((top + viewH) / rowH) + METHOD_OVERSCAN);
-    if (!force && first === _mv.first && last === _mv.last) return;
+    const first = Math.min(Math.max(0, total - 1), Math.max(0, Math.floor(top / rowH) - METHOD_OVERSCAN));
+    const last = Math.min(total, Math.max(first + 1, Math.ceil((top + viewH) / rowH) + METHOD_OVERSCAN));
+    if (!force && _mv.measured && first === _mv.first && last === _mv.last) return;
     _mv.first = first; _mv.last = last;
 
     const frag = document.createDocumentFragment();
@@ -13777,13 +13797,15 @@ function renderMethodTable() {
     _methodRenderedSig = memo.sig;
     _bindMethodRowDelegation(tbody);
     const safe = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const safeAttr = (s) => safe(s).replace(/"/g, '&quot;');
 
     // 1 行を組む。全行を作る経路と仮想スクロールの経路で **同じ関数**を通すので、
     // 「スクロールすると行の見た目が変わる」が構造的に起こらない。
     const buildRow = (layerKey) => {
         const ent = panel.section.msiSeries[layerKey] || {};
         const meta = ent.compoundMeta || findCompoundMeta(project, layerKey) || {};
-        const compoundName = compoundDisplayInfo(layerKey, ent, meta).text;
+        const compoundInfo = compoundDisplayInfo(layerKey, ent, meta);
+        const compoundName = compoundInfo.text;
         const pre = (meta.precursor != null) ? Number(meta.precursor).toFixed(2) : '—';
         const pro = (meta.product   != null) ? Number(meta.product).toFixed(2)   : '—';
         const ce  = (meta.ce  != null) ? String(meta.ce) : '—';
@@ -13841,7 +13863,11 @@ function renderMethodTable() {
             '<td class="px-1 py-1 border-b border-gray-100 text-center" data-cell="marker">' +
                 '<button type="button" class="marker-swatch" aria-haspopup="dialog" style="' + markerSwatchStyle + '"></button>' +
             '</td>' +
-            '<td class="px-2 py-1 border-b border-gray-100 text-gray-700 font-mono text-[11px]" data-compound-cell="' + safe(layerKey) + "\" title=\"ダブルクリックで rename (master only)\" data-i18n-title=\"ダブルクリックで rename (master only)\">" + safe(compoundName) + evalBadge + diagBadge + archiveBadge + '</td>' +
+            '<td class="px-2 py-1 border-b border-gray-100 text-gray-700 font-mono text-[11px]" data-compound-cell="' + safeAttr(layerKey) + "\" title=\"ダブルクリックで rename (master only)\" data-i18n-title=\"ダブルクリックで rename (master only)\">" +
+                '<span class="method-compound-label" title="' + safeAttr(compoundName) + '">' +
+                    '<span class="method-compound-name">' + safe(compoundInfo.name) + '</span>' +
+                    (compoundInfo.qualifier ? ' <span class="method-compound-qualifier">(' + safe(compoundInfo.qualifier) + ')</span>' : '') +
+                '</span>' + evalBadge + diagBadge + archiveBadge + '</td>' +
             // ノンターゲットは m/z・アダクト・分子式 + 強度 (Mean/Max)。
             // MRM 固有の Fragment/CE/CV と、MRM ライブラリ登録用のチェックは出さない。
             (nonTarget
@@ -13858,7 +13884,7 @@ function renderMethodTable() {
                  '<td class="px-2 py-1 border-b border-gray-100 text-right text-gray-700">' + safe(rawMax) + '</td>' +
                  '<td class="px-1 py-1 border-b border-gray-100 text-center method-select-cell" data-cell="select">' +
                     '<input type="checkbox" class="method-select"' + (_methodSelected.has(layerKey) ? ' checked' : '') +
-                    ' data-layer-key="' + safe(layerKey) + "\" title=\"MRM管理へ登録\" data-i18n-title=\"MRM管理へ登録\">" +
+                    ' data-layer-key="' + safeAttr(layerKey) + "\" title=\"MRM管理へ登録\" data-i18n-title=\"MRM管理へ登録\">" +
                  '</td>'));
         tr.innerHTML = cellHtml;
         _setMarkerSwatchLabel(tr.querySelector('.marker-swatch'), markerColor);
