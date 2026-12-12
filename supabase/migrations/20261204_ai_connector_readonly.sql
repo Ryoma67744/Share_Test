@@ -29,7 +29,7 @@ revoke all on function public._ai_connector_allowed(text) from public, anon, aut
 
 create or replace function public.ai_connector_projects_ro(_read_pw text)
 returns jsonb language plpgsql stable security definer
-set search_path=pg_catalog, public, extensions as $
+set search_path=pg_catalog, public, extensions as $$
 declare allowed text[];
 begin
   -- Authenticate even when the project table is empty.
@@ -38,7 +38,7 @@ begin
     'display_name',p.display_name,'is_public',p.is_public,'updated_at',p.updated_at)
     order by p.updated_at desc,p.slug),'[]'::jsonb)
   from public.projects p where p.is_public and p.slug=any(allowed));
-end $;
+end $$;
 
 create or replace function public.ai_connector_project_ro(_read_pw text,_slug text)
 returns jsonb language plpgsql stable security definer
