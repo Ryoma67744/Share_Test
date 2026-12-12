@@ -15,7 +15,11 @@ function installDisplayHelpers(context) {
   // as the extracted viewer code. This is not a measured-layer-only stub.
   if(!context.window)context.window=context;
   vm.runInContext(ratioModelSource+'\n'+['isRatioDisplayKey','displayMsiEntry','displayMsiKeys'].map(standalone).join('\n')
+    +'\n'+['sanitizeCompoundName','rawCompoundCollisionInfo','compoundDisplayInfo',
+      'projectCompoundDisplayInfo','buildProjectCompoundDisplayMap'].map(standalone).join('\n')
     +'\n'+alignmentResolverSource,context);
+  if(typeof context.formatDisplayName!=='function')vm.runInContext(
+    ['splitCeCv','ratioSafeName','formatDisplayName'].map(standalone).join('\n'),context);
   if(typeof context.msiLayerSourceGeometry==='function')vm.runInContext(
     ['msiAxisInterpolate','msiLegacyRasterSize','msiLegacyRasterPointToDisplay','msiDisplayRasterPointToLegacy']
       .map(standalone).join('\n'),context);

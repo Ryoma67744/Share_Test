@@ -117,6 +117,8 @@ jobs:
         run: node tests/manager_mrm_i18n_browser_regression.cjs
       - name: Online manager and MRM language with isolated network fixtures
         run: node tests/manager_mrm_online_i18n_browser_regression.cjs
+      - name: Method duplicate names and preserved MRM registration
+        run: node tests/method_display_names_browser_regression.cjs
       - name: MRM bulk Memo input and persistence
         run: node tests/mrm_bulk_memo_browser_regression.cjs
       - name: MRM condition project lookup and row scopes

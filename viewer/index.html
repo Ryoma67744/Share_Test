@@ -1306,6 +1306,92 @@ function formatDisplayName(key) {
     return String(key).replace(/_/g, ' ');
 }
 
+// A .raw import can append an identifier to the layer key while preserving the
+// instrument's compound name. Recognise only that exact allocator output: a
+// native name ending in POS/NEG/a number is never stripped or rewritten.
+// Use the entry's own full name, not base (which can omit a CE/CV suffix), and
+// never infer an import history from another section's fallback metadata.
+function rawCompoundCollisionInfo(layerKey, entry) {
+    const meta = entry && entry.compoundMeta;
+    if (!meta || !(entry.kind === 'raw' || meta.fromRaw === true)
+        || typeof meta.name !== 'string' || !meta.name.trim()) return null;
+    const baseKey = 'MSI_' + sanitizeCompoundName(meta.name);
+    if (typeof layerKey !== 'string' || !layerKey.startsWith(baseKey + '_')) return null;
+    const suffix = layerKey.slice(baseKey.length + 1);
+    const polarity = meta.polarity === '+' ? 'POS' : meta.polarity === '-' ? 'NEG' : '';
+    if (suffix === 'POS' || suffix === 'NEG') {
+        if (new RegExp('(^|[_-])' + suffix + '([_-]|$)', 'i').test(meta.name)) return null;
+        return { baseKey, suffix, tag: suffix, serial: null, polarity };
+    }
+    if (/^[1-9]\d{0,2}$/.test(suffix) && Number(suffix) >= 2) {
+        return { baseKey, suffix, tag: '', serial: Number(suffix), polarity };
+    }
+    return null;
+}
+
+// Presentation only. Canonical names, source metadata and layer keys remain
+// unchanged; callers that export data or register an MRM must use those fields.
+function compoundDisplayInfo(layerKey, entry, fallbackMeta = null) {
+    const meta = entry && entry.compoundMeta || fallbackMeta || {};
+    const name = String(meta.base || meta.name || formatDisplayName(layerKey));
+    const collision = rawCompoundCollisionInfo(layerKey, entry);
+    let qualifier = '';
+    if (collision) {
+        if (collision.tag) {
+            qualifier = collision.polarity && collision.polarity !== collision.tag
+                ? 'ID: ' + collision.tag : collision.tag;
+        } else {
+            qualifier = (collision.polarity ? collision.polarity + ', ' : '') + collision.serial;
+        }
+    }
+    return { name, qualifier, text: name + (qualifier ? ' (' + qualifier + ')' : '') };
+}
+
+// A project-wide row can represent several sections. A numeric collision key
+// does not imply the same polarity in all of them, so enrich it only when every
+// matching entry supplies the same recorded polarity and collision identity.
+function projectCompoundDisplayInfo(project, layerKey, matchingEntries = null) {
+    const entries = matchingEntries || [];
+    if (!matchingEntries) {
+        for (const section of (project && project.sections) || []) {
+            const entry = (section.msiSeries || {})[layerKey];
+            if (entry) entries.push(entry);
+        }
+    }
+    const entry = entries.find(e => e.compoundMeta) || entries[0] || null;
+    const info = compoundDisplayInfo(layerKey, entry);
+    const collision = rawCompoundCollisionInfo(layerKey, entry);
+    if (!collision) return info;
+    const identities = entries.map(e => rawCompoundCollisionInfo(layerKey, e));
+    const sameIdentity = identities.every(c => c && c.baseKey === collision.baseKey && c.suffix === collision.suffix);
+    let qualifier;
+    if (collision.tag) {
+        qualifier = sameIdentity && identities.every(c => !c.polarity || c.polarity === collision.tag)
+            ? collision.tag : 'ID: ' + collision.tag;
+    } else {
+        const commonPolarity = sameIdentity && collision.polarity
+            && identities.every(c => c.polarity === collision.polarity) ? collision.polarity : '';
+        qualifier = (commonPolarity ? commonPolarity + ', ' : '') + collision.serial;
+    }
+    return { name: info.name, qualifier, text: info.name + ' (' + qualifier + ')' };
+}
+
+// Large project-wide lists aggregate once per render instead of scanning every
+// section again for each row. This is deliberately not a persistent name cache.
+function buildProjectCompoundDisplayMap(project) {
+    const entriesByKey = new Map();
+    for (const section of (project && project.sections) || []) {
+        for (const [key, entry] of Object.entries(section.msiSeries || {})) {
+            if (!entry) continue;
+            if (!entriesByKey.has(key)) entriesByKey.set(key, []);
+            entriesByKey.get(key).push(entry);
+        }
+    }
+    const labels = new Map();
+    for (const [key, entries] of entriesByKey) labels.set(key, projectCompoundDisplayInfo(project, key, entries));
+    return labels;
+}
+
 // Virtual display layers are never inserted into the measured msiSeries registry.
 function isRatioDisplayKey(key) {
     return typeof MsiRatioModel !== 'undefined' && !!window.MsiRatioRuntime
@@ -1627,7 +1713,7 @@ function buildCompoundTitle(focusKey, project, role) {
         if (wc && wc.msi_um_per_px && !pixelSize) pixelSize = wc.msi_um_per_px;
         if (meta && pixelSize) break;
     }
-    const base = (meta && meta.base) || formatDisplayName(focusKey);
+    const base = projectCompoundDisplayInfo(project, focusKey).text;
     if (role !== 'admin') {
         // Non-admin viewers / public-link recipients now see the MRM
         // transition next to the compound name to match the Precursor /
@@ -6537,6 +6623,22 @@ function rawLayerKeyFor(section, label, polarity) {
     return { key: base, renamedFrom: null };
 }
 
+// Preview selected channels in the same order as registration. Reserving keys
+// in a private registry also accounts for collisions within this one import.
+function buildRawImportPlan(section, picks) {
+    const reserved = Object.assign(Object.create(null), section && section.msiSeries || {});
+    return (picks || []).map(pick => {
+        const fn = pick.fn, ch = fn.channels[pick.channel];
+        const label = rawChannelLabel(fn, ch);
+        const { key, renamedFrom } = rawLayerKeyFor({ msiSeries: reserved }, label, fn.polarity);
+        reserved[key] = true;
+        const displayInfo = compoundDisplayInfo(key, {
+            kind: 'raw', compoundMeta: { name: label, base: label, polarity: fn.polarity, fromRaw: true },
+        });
+        return { fn, channel: pick.channel, label, key, renamedFrom, displayInfo };
+    });
+}
+
 // =============================================================
 // Parse Web Worker — offload heavy xlsx / txt / TIFF parsing off the main
 // thread so importing large files no longer freezes the UI. The worker
@@ -10102,7 +10204,7 @@ class SectionPanel {
             chip.className = 'layer-chip' + (this.visibleLayers.has(key) ? ' on' : '') + (isMsiKey ? ' msi' : '');
             const ent = displayMsiEntry(this.section, key);
             const meta = ent && ent.compoundMeta;
-            const fullLabel = (meta && meta.base) || formatDisplayName(key);
+            const fullLabel = compoundDisplayInfo(key, ent).text;
             // Show a colour dot. For MSI layers the marker colour wins (if set);
             // otherwise fall back to the per-compound palette.
             const markerColor = ent && ent.markerColor ? ent.markerColor : null;
@@ -10334,7 +10436,7 @@ class SectionPanel {
         if (!key || !this.imageSettings[key]) return { available: false };
         const ent = displayMsiEntry(this.section, key) || {};
         const meta = ent.compoundMeta;
-        const baseLabel = (meta && meta.base) || formatDisplayName(key);
+        const baseLabel = compoundDisplayInfo(key, ent).text;
         // Display window in raw units (per-section): default = the section's own
         // range, or the user's manual override. Drives the toolbar Range inputs.
         const win = App.getMsiWindow(key, ent.rawRange, ent.rawDispMax, ent.rawTrueMax, this.section);
@@ -10879,7 +10981,7 @@ class SectionPanel {
 
         const ent = displayMsiEntry(this.section, key) || (this.section.images || {})[key];
         const meta = ent && ent.compoundMeta;
-        const title = (meta && meta.base) || formatDisplayName(key);
+        const title = compoundDisplayInfo(key, ent).text;
         const head = document.createElement('div');
         head.style.cssText = 'font-weight:600;color:#0f172a;margin-bottom:4px;font-size:11px;';
         head.textContent = title;
@@ -11210,8 +11312,8 @@ class SectionPanel {
             cap.className = 'thumb-cap';
             const ent = displayMsiEntry(this.section, key);
             const meta = ent && ent.compoundMeta;
-            cap.textContent = (meta && meta.base) || formatDisplayName(key);
-            cap.title = formatDisplayName(key);
+            cap.textContent = compoundDisplayInfo(key, ent).text;
+            cap.title = cap.textContent;
             cell.appendChild(cap);
             if (isMsi) {
                 this.msiThumbRefs.set(key, im);
@@ -11975,7 +12077,7 @@ function collectGroupedCompoundOptions(project) {
                 groups.push(g);
             }
             const meta = ent && ent.compoundMeta;
-            const optLabel = (meta && meta.base) || formatDisplayName(layerKey);
+            const optLabel = compoundDisplayInfo(layerKey, ent).text;
             g.options.push({ key: layerKey, label: optLabel });
         }
     }
@@ -13305,8 +13407,16 @@ function filterMethodKeys(keys, getEntry, getMeta) {
         }
         if (!terms.length) return true;
         const mz = Number.isFinite(m.mz) ? String(m.mz) : '';
+        const display = compoundDisplayInfo(k, ent, m);
+        const collision = rawCompoundCollisionInfo(k, ent);
+        // Include the literal rendered label so copied parentheses are searchable.
+        // A project-wide numeric label can omit polarity when sections disagree;
+        // keep that neutral spelling searchable in each individual section too.
+        const displayAliases = [display.text];
+        if (collision && collision.serial != null) displayAliases.push(display.name + ' (' + collision.serial + ')');
+        if (collision && collision.tag) displayAliases.push(display.name + ' (ID: ' + collision.tag + ')');
         const hay = [m.name, m.base, m.adduct, m.formula, m.lipidClass, m.database,
-                     mz, k.replace(/^MSI_/, ''),
+                     mz, k.replace(/^MSI_/, ''), ...displayAliases,
                      Number.isFinite(m.precursor) ? String(m.precursor) : '',
                      Number.isFinite(m.product) ? String(m.product) : '']
             .filter(Boolean).join(' ').toLowerCase();
@@ -13673,7 +13783,7 @@ function renderMethodTable() {
     const buildRow = (layerKey) => {
         const ent = panel.section.msiSeries[layerKey] || {};
         const meta = ent.compoundMeta || findCompoundMeta(project, layerKey) || {};
-        const compoundName = meta.base || formatDisplayName(layerKey);
+        const compoundName = compoundDisplayInfo(layerKey, ent, meta).text;
         const pre = (meta.precursor != null) ? Number(meta.precursor).toFixed(2) : '—';
         const pro = (meta.product   != null) ? Number(meta.product).toFixed(2)   : '—';
         const ce  = (meta.ce  != null) ? String(meta.ce) : '—';
@@ -14980,11 +15090,11 @@ async function removeShareImage(sec, layerKey) {
 // Distinct MSI compound layers across the project, as [key, displayName].
 function _allMsiCompounds() {
     const map = new Map();
+    const displays = buildProjectCompoundDisplayMap(App.project);
     for (const s of ((App.project && App.project.sections) || [])) {
         for (const k of Object.keys(s.msiSeries || {})) {
             if (!/^MSI_/i.test(k) || map.has(k)) continue;
-            const meta = findCompoundMeta(App.project, k);
-            map.set(k, (meta && (meta.base || meta.name)) || formatDisplayName(k));
+            map.set(k, (displays.get(k) || projectCompoundDisplayInfo(App.project, k)).text);
         }
     }
     return Array.from(map.entries());
@@ -17918,6 +18028,48 @@ const Wizards = {
         let candidates = [];
         let state = null;
 
+        const selectedRawPicks = () => {
+            const picks = [];
+            if (!state) return picks;
+            for (const det of funcsEl.querySelectorAll('details[data-func]')) {
+                const fn = state.functions.find(f => f.number === Number(det.dataset.func));
+                if (!fn) continue;
+                det.querySelectorAll('[data-ch]').forEach(c => {
+                    if (c.checked && !c.disabled) picks.push({ fn, channel: Number(c.value) });
+                });
+            }
+            return picks;
+        };
+        const refreshRawImportPreview = () => {
+            if (!state) return;
+            const plan = buildRawImportPlan(panel.section, selectedRawPicks());
+            const planned = new Map(plan.map(pick => [pick.fn.number + ':' + pick.channel, pick]));
+            for (const det of funcsEl.querySelectorAll('details[data-func]')) {
+                const fn = state.functions.find(f => f.number === Number(det.dataset.func));
+                if (!fn) continue;
+                det.querySelectorAll('[data-raw-channel-label]').forEach(labelEl => {
+                    const channel = Number(labelEl.dataset.rawChannelLabel);
+                    const pick = planned.get(fn.number + ':' + channel);
+                    labelEl.textContent = pick ? pick.displayInfo.text : rawChannelLabel(fn, fn.channels[channel]);
+                });
+            }
+            const escapeWarning = text => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            const warnings = (state.baseWarnings || []).map(escapeWarning);
+            const collisions = plan.filter(pick => pick.renamedFrom);
+            for (const pick of collisions) {
+                warnings.push('⚠ ' + (globalThis.AppI18n
+                    ? AppI18n.html("同名データは「{0}」と表示します。", [pick.displayInfo.text])
+                    : escapeWarning('同名データは「' + pick.displayInfo.text + '」と表示します。')));
+            }
+            if (collisions.length) warnings.push(globalThis.AppI18n
+                ? AppI18n.html("括弧内は同名データの識別表示です。分子名は変更しません。")
+                : '括弧内は同名データの識別表示です。分子名は変更しません。');
+            warnEl.innerHTML = warnings.join('<br>');
+        };
+        funcsEl.addEventListener('change', ev => {
+            if (ev.target && ev.target.matches('[data-ch]')) refreshRawImportPreview();
+        });
+
         const reset = () => {
             errEl.textContent = ''; warnEl.textContent = ''; scanEl.textContent = '';
             funcsEl.style.display = 'none'; funcsEl.innerHTML = '';
@@ -18026,17 +18178,12 @@ const Wizards = {
                     }
                     const rows = f.channels.map((c) => {
                         const label = rawChannelLabel(f, c);
-                        const { key, renamedFrom } = rawLayerKeyFor(panel.section, label, f.polarity);
-                        if (renamedFrom) {
-                            warn.push('⚠ ' + renamedFrom + (globalThis.AppI18n ? AppI18n.t(" は既にあります。") : ' は既にあります。')
-                                + key + (globalThis.AppI18n ? AppI18n.t(" として登録します") : ' として登録します'));
-                        }
                         const num = (v, d) => (v == null ? '—' : Number(v).toFixed(d));
                         return '<label style="display:flex;align-items:center;gap:6px;font-size:11px;padding:2px 0;">'
                             + '<input type="checkbox" data-ch value="' + c.index + '"'
                             + (f.countsDisagree ? ' disabled' : ' checked') + '>'
                             + '<span style="width:22px;color:#64748b;">' + c.ordinal + '</span>'
-                            + '<span style="flex:1;' + (c.name ? '' : 'color:#b45309;') + '"'
+                            + '<span data-raw-channel-label="' + c.index + '" style="flex:1;' + (c.name ? '' : 'color:#b45309;') + '"'
                             + (c.name ? '' : " title=\"_FUNCnnn.CMP に化合物名がありません\" data-i18n-title=\"_FUNCnnn.CMP に化合物名がありません\"") + '>'
                             + String(label).replace(/</g, '&lt;') + '</span>'
                             + '<span style="color:#334155;width:110px;">' + num(c.precursor, 2)
@@ -18063,9 +18210,10 @@ const Wizards = {
                     b.closest('details').querySelectorAll('[data-ch]').forEach(c => {
                         if (!c.disabled) c.checked = b.dataset.all === '1';
                     });
+                    refreshRawImportPreview();
                 }));
-                warnEl.innerHTML = warn.map(t => String(t).replace(/</g, '&lt;')).join('<br>');
-                state = { bundle, meta, functions: usable };
+                state = { bundle, meta, functions: usable, baseWarnings: warn };
+                refreshRawImportPreview();
                 card.querySelector('[data-modal-ok]').disabled = false;
             } catch (e) {
                 console.error('.raw の読み込みに失敗', e);
@@ -18122,15 +18270,7 @@ const Wizards = {
         const ok = card.querySelector('[data-modal-ok]');
         ok.addEventListener('click', async () => {
             if (!state) { (globalThis.AppI18n ? AppI18n.setText(errEl, ".raw を選択してください。") : (errEl.textContent = '.raw を選択してください。')); return; }
-            const picks = [];
-            for (const det of funcsEl.querySelectorAll('details[data-func]')) {
-                const fnNo = Number(det.dataset.func);
-                const fn = state.functions.find(f => f.number === fnNo);
-                if (!fn) continue;
-                det.querySelectorAll('[data-ch]').forEach((c) => {
-                    if (c.checked && !c.disabled) picks.push({ fn, channel: Number(c.value) });
-                });
-            }
+            const picks = selectedRawPicks();
             if (!picks.length) { (globalThis.AppI18n ? AppI18n.setText(errEl, "チェックされたチャンネルがありません。") : (errEl.textContent = 'チェックされたチャンネルがありません。')); return; }
             ok.disabled = true;
             errEl.textContent = '';
@@ -18157,13 +18297,14 @@ const Wizards = {
                 const first = picks[0].fn;
                 let sharedBlobId = null;
                 let lastKey = null;
-                const renamed = [];
+                const distinguished = [];
                 for (const pick of picks) {
                     const fn = pick.fn;
                     const ch = fn.channels[pick.channel];
+                    // Re-evaluate against the current registry after each await.
+                    // With no intervening edits this exactly matches the dry run.
                     const label = rawChannelLabel(fn, ch);
                     const { key, renamedFrom } = rawLayerKeyFor(sec, label, fn.polarity);
-                    if (renamedFrom) renamed.push(renamedFrom + ' → ' + key);
                     const compoundMeta = {
                         name: label,
                         base: label,
@@ -18193,6 +18334,7 @@ const Wizards = {
                         func: fn.number,
                         channel: ch.index,
                     }, { sourceFileId, compoundMeta, sharedBlobId, deferBulkRefresh: true });
+                    if (renamedFrom) distinguished.push(compoundDisplayInfo(key, sec.msiSeries[key]).text);
                     if (!sharedBlobId) sharedBlobId = sec.msiSeries[key].blobId;
                     lastKey = key;
                 }
@@ -18244,7 +18386,7 @@ const Wizards = {
                 await panel.finishBulkAdd(lastKey);
                 card._close(true);
                 showToast((globalThis.AppI18n ? AppI18n.t("登録: {0} チャンネル ({1})", [(picks.length), (fmtBytesMB(file.size))]) : '登録: ' + picks.length + ' チャンネル (' + fmtBytesMB(file.size) + ')'));
-                if (renamed.length) showToast((globalThis.AppI18n ? AppI18n.t("名前が重複したため改名: {0}", [(renamed.join(', '))]) : '名前が重複したため改名: ' + renamed.join(', ')), 6000);
+                if (distinguished.length) showToast((globalThis.AppI18n ? AppI18n.t("同名データの表示: {0}", [distinguished.join(', ')]) : '同名データの表示: ' + distinguished.join(', ')), 6000);
             } catch (e) {
                 console.error('.raw の登録に失敗', e);
                 (globalThis.AppI18n ? AppI18n.setText(errEl, "登録に失敗しました: {0}", [((e && e.message) || e)]) : (errEl.textContent = '登録に失敗しました: ' + ((e && e.message) || e)));
@@ -21905,8 +22047,7 @@ const SharePreview = {
                 const ovScale = ov.matchBrightness ? overlayBrightnessScales(ov.layers).scale : null;
                 const rows = ov.layers.filter(l => l && l.key).map(l => {
                     // 名前の出し方は重ね合わせ登録モーダル (_allMsiCompounds) と同じ。
-                    const meta = findCompoundMeta(App.project, l.key);
-                    const nm = (meta && (meta.base || meta.name)) || formatDisplayName(l.key);
+                    const nm = projectCompoundDisplayInfo(App.project, l.key).text;
                     const raw = l.color || '#ffffff';
                     const shown = ovScale ? scaleColorLuminance(raw, ovScale[String(raw).toLowerCase()] || 1) : raw;
                     return '<div class="cb-item" title="' + esc(nm) + '">'
@@ -22007,13 +22148,14 @@ const SharePreview = {
             this._renderMethodHighlight(App.focusCompoundKey);
         };
 
+        const displays = buildProjectCompoundDisplayMap(project);
         const rows = this.compoundKeys.map(key => {
             let meta = null;
             for (const sec of project.sections) {
                 const ent = displayMsiEntry(sec, key);
                 if (ent && ent.compoundMeta) { meta = ent.compoundMeta; break; }
             }
-            const base = (meta && meta.base) || formatDisplayName(key);
+            const base = (displays.get(key) || projectCompoundDisplayInfo(project, key)).text;
             const safe = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
             const compoundTd = `<td class="compound-cell">${safe(base)}</td>`;
             const precursorTd = `<td>${meta && meta.precursor != null ? safe(meta.precursor) : '—'}</td>`;

@@ -117,9 +117,26 @@ function context(offline, includeOriginals = false) {
 async function equalOriginal(ctx, blobId, original) {
   assert.deepEqual(Buffer.from(await ctx.blobs.get(blobId).blob.arrayBuffer()), Buffer.from(await original.arrayBuffer()));
 }
+async function addRawCollisionFixture(ctx) {
+  const {syntheticRawArchive} = require('./method_display_names_regression.cjs');
+  const section = ctx.App.project.sections[0], originals = {};
+  for (const [id, polarity, scale] of [['raw-neg','-',1],['raw-pos','+',2]]) {
+    const blob = new Blob([await syntheticRawArchive({names:['Foo','Foo'],polarity,scale})], {type:'application/zip'});
+    originals[id] = blob;
+    ctx.blobs.set(id,{blob,mime:blob.type});
+    section.msiFiles[id] = {id,kind:'raw',blobId:id,filename:id+'.raw.zip'};
+  }
+  for (const [key,id,channel,polarity] of [['MSI_Foo','raw-neg',0,'-'],['MSI_Foo_POS','raw-pos',0,'+'],['MSI_Foo_2','raw-pos',1,'+']]) {
+    section.msiSeries[key] = {kind:'raw',func:1,channel,blobId:id,sourceFileId:id,filename:id+'.raw.zip',
+      sourceReference:id+'-source',bakeMode:'full',compoundMeta:{name:'Foo',base:'Foo',fromRaw:true,
+        polarity,precursor:channel?146.1:104,product:channel?87.1:87,ce:channel?35:22,cv:channel?15:10}};
+  }
+  return originals;
+}
 async function main() {
   for (const sourceOffline of [false, true]) {
     const source = context(sourceOffline, true);
+    const rawOriginals = await addRawCollisionFixture(source);
     const before = clone(source.App.project);
     await source.exportProjectAsZip();
     assert.deepEqual(source.alerts, []);
@@ -168,6 +185,19 @@ async function main() {
       assert.equal(section.msiFiles.source.blobId, section.msiSeries.MSI_A.blobId);
       await equalOriginal(target, section.images.HE.blobId, originals.he);
       await equalOriginal(target, section.msiSeries.MSI_A.blobId, originals.txt);
+      assert.deepEqual(Object.keys(section.msiSeries).sort(),Object.keys(before.sections[0].msiSeries).sort(),
+        'Display qualifiers cannot rename or merge saved layer keys');
+      for (const key of ['MSI_Foo','MSI_Foo_POS','MSI_Foo_2']) {
+        const expected=before.sections[0].msiSeries[key],actual=section.msiSeries[key];
+        assert.deepEqual(actual.compoundMeta,expected.compoundMeta,'Canonical RAW metadata survives every runtime pair');
+        assert.equal(actual.func,expected.func);assert.equal(actual.channel,expected.channel);
+        assert.equal(actual.sourceReference,expected.sourceReference);
+        await equalOriginal(target,actual.blobId,rawOriginals[expected.blobId]);
+      }
+      assert.notEqual(section.msiSeries.MSI_Foo.blobId,section.msiSeries.MSI_Foo_POS.blobId,
+        'The original and additional acquisitions remain separate');
+      assert.equal(section.msiSeries.MSI_Foo_POS.blobId,section.msiSeries.MSI_Foo_2.blobId,
+        'Channels from one acquisition retain their common original archive');
       const photo = restored.meta.roiMedia.items[0];
       assert.equal(photo.sectionId, section.id);
       assert.deepEqual(photo.roiSnapshot, { vertices, geometry });
@@ -282,7 +312,7 @@ async function main() {
     assert.equal(target.saved.shareInfo, undefined);
     assert.equal(target.saved.__publishPending, undefined);
   }
-  console.log('ZIP compatibility regression: PASS (4 mode pairs, common ROI/photo frame remapping, original bytes, overlay ownership, atomic concurrent recovery, rollback, legacy archives)');
+  console.log('ZIP compatibility regression: PASS (4 mode pairs, RAW duplicate-name keys/metadata/bytes, common ROI/photo frame remapping, original bytes, overlay ownership, atomic concurrent recovery, rollback, legacy archives)');
 }
 if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });
 module.exports = {context, MemoryZip, fixture};
