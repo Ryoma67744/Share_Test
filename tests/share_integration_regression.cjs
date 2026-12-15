@@ -35,6 +35,11 @@ async function main(){
     const remoteCopy=Integration.combine(local,remote,opts);
     assert.deepEqual(remoteCopy.sections[0].meta.registration,remote.sections[0].meta.registration);
     assert.deepEqual(remoteCopy.sections[1].meta.sectionLinks,remote.sections[1].meta.sectionLinks);
+    const conflict=copy(local),peer=copy(remote);
+    const link={version:2,refId:remote.sections[0].id,ids:['neg','pos'],keys:['A','B']};
+    conflict.sections[1].meta.sectionLinks=[link];
+    peer.sections[1].meta.sectionLinks=[{...link,keys:['C','D']}];
+    assert.throws(()=>Integration.combine(conflict,peer,opts),/切片間/);
     const changed=copy(local);changed.sections[0].meta.registration={version:1,enabled:true};
     assert.throws(()=>Integration.combine(changed,remote,opts),/共通座標/);
     const before=copy(local),cloud=copy(remote);

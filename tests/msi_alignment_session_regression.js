@@ -297,6 +297,26 @@ const stamp = input => Session.stableKey(input);
     }
 }
 
+// Two edited measurements must survive sequential, scoped saves.
+{
+    const store=Session.create({sectionId:'S'});
+    const neg=store.activate(context(),rawState());
+    store.update({offx:11});
+    const pos=store.activate(context({frame:frame({sourceRef:'pos'})}),rawState());
+    store.update({offx:20});
+    const selected=store.serialize({keys:new Set([pos.key])}).entries;
+    assert.deepEqual(selected.map(d=>d.key),[pos.key]);
+    store.acknowledge([pos.key],{pos:20});
+    assert.equal(store.isDirty(pos.key),false);
+    assert.equal(store.isDirty(neg.key),true);
+    assert.equal(store.serialize().entries[0].state.offx,11);
+    assert.deepEqual(store.original(),{pos:20});
+    store.activate(context(),rawState());
+    store.acknowledge([neg.key],{pos:20,neg:11});
+    assert.equal(store.isDirty(),false);
+    assert.equal(store.original().pos,20);
+}
+
 // Browser global is available without a module loader; the pure module itself
 // does not require browser APIs, IndexedDB, project state or network access.
 {
