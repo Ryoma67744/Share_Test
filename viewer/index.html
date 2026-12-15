@@ -6,7 +6,7 @@
 <script src="../app-i18n.js"></script>
 <script src="../app-i18n-common.js"></script>
 <script src="../app-i18n-storage.js"></script>
-<script src="../app-i18n-viewer.js?v=share-integration-1"></script>
+<script src="../app-i18n-viewer.js?v=registration-2"></script>
 <script src="../app-i18n-viewer-modules.js"></script>
 <script src="../project-store-safety.js?v=share-integration-1"></script>
 <script src="../project-navigation.js?v=unpublished-1"></script>
@@ -57,7 +57,7 @@
     <script defer src="project-archive-guide.js?v=20261204a"></script>
     <script defer src="shared-collection.js?v=20261204a"></script>
     <script defer src="shared-collection-app.js?v=20261127d"></script>
-    <script defer src="project-report-app.js?v=ppt-20261110-1"></script>
+    <script defer src="project-report-app.js?v=ppt-20261215-2"></script>
 <script>
   // Libraries not needed just to view are loaded on first use (jszip =
   // Export/Import, marked + dompurify = Help), so a recipient who only views
@@ -65,8 +65,8 @@
   window.LAZY_LIBS = {
     jszip:     "../vendor/jszip.min.js",
     pptxgen:   "../vendor/pptxgen.min.js",
-    projectReportData: "project-report-data.js?v=ppt-20261110-1",
-    projectReportDeck: "project-report-deck.js?v=ppt-20261110-1",
+    projectReportData: "project-report-data.js?v=ppt-20261215-2",
+    projectReportDeck: "project-report-deck.js?v=ppt-20261215-2",
     marked:    "../vendor/marked.min.js",
     dompurify: "../vendor/purify.min.js"
   };
@@ -1039,6 +1039,7 @@ body.offline-mode > div > header > div:first-child { flex:1 1 580px; }
                 <button class="tb-btn" id="tb-add-msi" title="Register MSI xlsx or txt as a layer">+ MSI</button>
                 <button class="tb-btn" id="tb-add-raw" title="Waters .raw (DESI-TQ-MSI) をフォルダごと登録" data-i18n-title="Waters .raw (DESI-TQ-MSI) をフォルダごと登録">+ .raw</button>
                 <button class="tb-btn" id="tb-align-heif" title="HE/IF を MSI と重ね合わせる (manual / landmark)" data-i18n-title="HE/IF を MSI と重ね合わせる (manual / landmark)">Align</button>
+                <button class="tb-btn" type="button" id="tb-coordinate" data-i18n="座標登録">座標登録</button>
                 <!-- 共有先だけに出す。master が登録した位置合わせと、共有先が合わせ直した
                      位置合わせ (share_alignments) を切り替える。CSS の既定は none。 -->
                 <span class="tb-group" id="tb-align-choice-group" title="HE/IF ⇔ MSI の位置合わせをどちらで見るか。master が登録したものは常に残ります" data-i18n-title="HE/IF ⇔ MSI の位置合わせをどちらで見るか。master が登録したものは常に残ります">
@@ -1232,10 +1233,14 @@ body.offline-mode > div > header > div:first-child { flex:1 1 580px; }
 <script src="section-visibility.js"></script>
 <script src="publish-safety.js?v=share-integration-1"></script>
 <script src="alignment-recovery.js?v=1"></script>
-<script src="share-integration.js?v=1"></script>
+<script src="share-integration.js?v=2"></script>
 <script src="alignment-transform.js"></script>
 <script src="alignment-session.js"></script>
 <script src="alignment-workspace.js"></script>
+<link rel="stylesheet" href="registration.css">
+<script src="registration.js"></script>
+<script src="registration-viewer.js"></script>
+<script src="registration-ui.js"></script>
 <script src="../offline/local-mrm.js"></script>
 <link rel="stylesheet" href="alignment-workspace.css">
 <script>
@@ -4543,6 +4548,10 @@ function roiContainsSourcePoint(poly,meta,geometry,x,y,section,entry) {
     return pointInPolygon(msiAxisInterpolate(g.x,x,false),msiAxisInterpolate(g.y,y,false),poly);
 }
 function analysisRoiSelection(section,poly,meta,geometry,entry) {
+    if(typeof RegistrationView!=='undefined'&&section.meta?.registration){
+        const mapped=RegistrationView.project(section,poly,meta,geometry,entry);
+        if(mapped)return mapped.unavailable?{unavailable:true,reason:'registration-review-required'}:mapped;
+    }
     if(meta&&meta.version==='msi-group-v1') {
         if(typeof MsiSpatialGroups==='undefined'||!MsiSpatialGroups.roiCompatible(meta,geometry,section,entry))
             return {poly,meta,geometry,unavailable:true,reason:'roi-group-mismatch'};
@@ -4577,6 +4586,10 @@ function roiPolygonForDisplay(roi,section,key,poly) {
     if (!Array.isArray(poly) || !poly.length) return null;
     const g=msiLayerSourceGeometry(section,key);if(!g)return null;
     const meta=msiRoiGeometryMeta(roi,section);
+    if(typeof RegistrationView!=='undefined'&&section.meta?.registration&&!/^MSI_RATIO_/.test(key)){
+        const mapped=RegistrationView.project(section,poly,meta,g,section.msiSeries?.[key]);
+        if(mapped)return mapped.unavailable?null:mapped.poly;
+    }
     if(!meta&&new Set(Object.values(section.msiSeries||{}).map(msiSourceReference)).size>1)return null;
     if(meta&&meta.version==='msi-group-v1') {
         const sourceKey=typeof App!=='undefined'&&App.ratioSourceKey&&/^MSI_RATIO_/.test(key)?App.ratioSourceKey(section,key):key;
@@ -9242,6 +9255,7 @@ class SectionPanel {
     // まだ 1 枚も読めていない状態でも「登録されている先頭」を返す必要がある
     // (msiRasterSize が ent.rasterW/H から寸法を復元できる)。
     _pickRefMsiKey() {
+        if(typeof RegistrationView!=='undefined'&&RegistrationView.anchor(this))return RegistrationView.anchor(this);
         if (typeof App !== 'undefined' && App && App.viewMode === 'compound'
             && App.focusCompoundKey
             && /^MSI_/i.test(App.focusCompoundKey)
@@ -9327,6 +9341,7 @@ class SectionPanel {
     // 切り替え) は、到達していないときだけ自分で描く。以前は無条件に
     // renderComposite を続けて呼んでいたので、1 回の切り替えで 2 回描いていた。
     setupCanvasSize() {
+        if(typeof RegistrationView!=='undefined')RegistrationView.refresh(this);
         const msiKey = this._pickRefMsiKey();
         const heKeys = Object.keys(this.imageSources).filter(k => /HE_STAIN|IF_STAIN/i.test(k));
         const heKey  = heKeys[0];
@@ -9404,6 +9419,7 @@ class SectionPanel {
                 width:Math.max(1,Math.ceil(logicalW*scale-1e-10)),height:Math.max(1,Math.ceil(logicalH*scale-1e-10)),
                 backingScale:scale,msiDisplay:physicalFrame};
         }
+        if(this._registration)RegistrationView.adjustBounds(this,frame,refSize);
         this._displayCanvasFrame = frame;
         w = frame.width; h = frame.height;
         // ★ 同じ寸法なら代入しない。canvas.width への代入は、値が変わらなくても
@@ -9644,6 +9660,8 @@ class SectionPanel {
         const alignmentManaged=Object.values((this.section.meta&&this.section.meta.alignment)||{})
             .some(r=>r&&(Object.keys(r.byFrame||{}).length||Object.keys(r.sharedByCoordinate||{}).length||Object.keys(r.byGroup||{}).length));
         const alignmentUnavailable=[];
+        const registered=typeof RegistrationView!=='undefined'&&RegistrationView.mode(this);
+        const omitted=[];
         let commonScaleState = 'ready';
 
         // In Compound mode the focus compound is the only MSI layer drawn,
@@ -9683,7 +9701,8 @@ class SectionPanel {
         // 遅延読み込み: 描くべきなのにまだ読み込んでいない MSI があれば、裏で読んで
         // 読み終わったら描き直す。今回の描画はそのまま (読めているものだけ) 進める
         // ので、レイヤー切替やスクロールがブロックされない。
-        this._ensureDrawableLoaded(layersToDraw);
+        this._ensureDrawableLoaded(registered&&this._registration
+            ? [...new Set([...layersToDraw,this._registration.ref.key])]:layersToDraw);
         // ③ ROI-only display: when enabled, MSI layers are clipped to the
         // active ROI's polygon for this section. Built in canvas coords with the
         // same mapping drawAllRois uses (flip handled by the surrounding
@@ -9731,6 +9750,7 @@ class SectionPanel {
             // it from isHeLike steers the drawing branch to the MSI-space
             // rotate-90 path below.
             const isHeLike = /HE_STAIN|IF_STAIN/i.test(key) && !isTicBackdrop;
+            if(registered&&isTicBackdrop)continue;
             const alignment = isHeLike ? resolveHeMsiAlignment(this.section,key,this._pickRefMsiKey(),this) : null;
             const T = alignment && alignment.T;
             const legacyCoordinatesUnavailable=isHeLike&&hasMsiRef&&!T&&!alignmentManaged
@@ -9846,7 +9866,9 @@ class SectionPanel {
                 ctx.transform(layerT[0][0], layerT[1][0], layerT[0][1], layerT[1][1], layerT[0][2], layerT[1][2]);
                 const physicalFrame=this._displayCanvasFrame&&this._displayCanvasFrame.msiDisplay;
                 const linearStrength=App.msiSmoothing==='linear'?(App.msiLinearStrength||10):undefined;
-                if(physicalFrame)drawMsiFrameSource(ctx,drawSource,physicalFrame,linearStrength);
+                if(registered) {
+                    if(!RegistrationView.paint(this,key,ctx,drawSource))omitted.push(formatDisplayName(key));
+                }else if(physicalFrame)drawMsiFrameSource(ctx,drawSource,physicalFrame,linearStrength);
                 else if(linearStrength)MsiSmoothing.drawImage(ctx,drawSource,linearStrength,0,0,ref.w,ref.h);
                 else ctx.drawImage(drawSource, 0, 0, ref.w, ref.h);
                 ctx.restore();
@@ -9881,6 +9903,7 @@ class SectionPanel {
         ctx.globalCompositeOperation = 'source-over';
         ctx.globalAlpha = 1.0;
         if(this._showAlignmentUnavailable)this._showAlignmentUnavailable(alignmentUnavailable);
+        if(typeof RegistrationView!=='undefined')RegistrationView.status(this,registered,omitted);
         if (this.dom.host && this.dom.host.appendChild) {
             if (!this.dom.commonScaleStatus && commonScaleState !== 'ready') {
                 const status = document.createElement('div');
@@ -12154,6 +12177,17 @@ async function extractRoiRawFromSection(panel, layerKey, polyMsi, roi, options={
     if(!meta&&refs.size>1)return {values:[],unavailable:true,reason:'legacy-roi-source-ambiguous'};
     const sourceKey=typeof App!=='undefined'&&App.ratioSourceKey&&/^MSI_RATIO_/.test(layerKey)?App.ratioSourceKey(section,layerKey):layerKey;
     const sourceEntry=(section.msiSeries||{})[sourceKey];
+    if(typeof RegistrationView!=='undefined'&&section.meta?.registration&&!/^MSI_RATIO_/.test(layerKey)){
+        const mapped=RegistrationView.project(section,polyMsi,meta,grid.sourceGeometry,sourceEntry);
+        if(mapped){
+            if(mapped.unavailable)return {values:[],unavailable:true,reason:'registration-review-required'};
+            const result=grid.handle&&typeof getMsiAnalysisService==='function'&&getMsiAnalysisService()
+                ? await getMsiAnalysisService().request('roi',{handle:grid.handle,selection:mapped,includeValues:options.includeValues!==false},
+                    {signal:options.signal,current:options.current,priority:options.priority})
+                : collectRoiSourceRows(grid,mapped.poly,mapped.meta,meta);
+            return {...result,registered:true,coverage:mapped.coverage};
+        }
+    }
     if(meta&&meta.version==='msi-group-v1') {
         if(/^MSI_RATIO_/.test(layerKey)&&(typeof App==='undefined'||!App.ratioRoiCompatible||!App.ratioRoiCompatible(section,layerKey,meta)))return {values:[],unavailable:true,reason:'roi-group-mismatch'};
         if(typeof MsiSpatialGroups==='undefined'||!MsiSpatialGroups.roiCompatible(meta,grid.sourceGeometry,section,sourceEntry))return {values:[],unavailable:true,reason:'roi-group-mismatch'};
@@ -12181,20 +12215,21 @@ async function extractRoiRawFromSection(panel, layerKey, polyMsi, roi, options={
 // The identical numeric loop is serialized into the analysis Worker. Validation
 // of project/group membership stays on the UI side and runs once per ROI.
 function collectRoiSourceRows(grid,polyMsi,membershipMeta,meta) {
-    const out=[],rowIds=[],coords=new Set();let unlocatedRows=0;
+    const out=[],rowIds=[],coords=new Set();let unlocatedRows=0,nPoints=0;
     // No display setting (including Otsu) is consulted in this loop.
     for(const row of grid.rows) {
         if(!Number.isFinite(row.x)||!Number.isFinite(row.y)){unlocatedRows++;continue;}
         const inside=roiContainsSourcePoint(polyMsi,membershipMeta,grid.sourceGeometry,row.x,row.y);
         if(inside===null)return {values:[],unavailable:true,reason:'roi-geometry-unavailable'};
         if(!inside)continue;
+        nPoints++;
         const cell=row.sourceCells&&row.sourceCells.v;
         if(cell&&(cell.status==='unsafe-integer'||cell.status==='unsupported-decimal'||cell.status==='unsupported-type'))
             return {values:[],unavailable:true,reason:'unsupported-source-precision'};
         if(!Number.isFinite(row.v))continue;
         out.push(row.v);rowIds.push(row.rowId);coords.add(row.x+'|'+row.y);
     }
-    return {values:out,rowIds,nUniqueCoordinates:coords.size,unlocatedRows,unavailable:false,
+    return {values:out,rowIds,nPoints,nUniqueCoordinates:coords.size,unlocatedRows,unavailable:false,
         quantVersion:'msi-source-rows-v1',geometryVersion:meta?meta.version:'legacy-raster-v0',
         legacyMembership:meta?null:{sourceRef:grid.sourceGeometry.sourceRef,rowIds:rowIds.slice(),version:'legacy-raster-v0'}};
 }
@@ -16180,6 +16215,7 @@ const Wizards = {
     // ===========================================================================
     async openAlignmentModal(panel) {
         if (!panel || !panel.section) return null;
+        const request=arguments[1]||{};
         const realSec = panel.section;
         const clone = MsiAlignmentSession.clone;
         const transforms = MsiAlignmentTransform;
@@ -16189,6 +16225,12 @@ const Wizards = {
         const baseShareToken = App.shareMode && App.shareMode.token;
         const baseShareVersion = typeof getShareAlignmentVersion === 'function' ? getShareAlignmentVersion(realSec) : null;
         const baseAlignment = captureSectionAlignment(realSec);
+        if(request.key && sec.msiSeries?.[request.key] && sec.images[request.he]) {
+            sec.meta.alignmentMsiKey=request.key;
+            sec.meta.alignmentHeKey=request.he;
+            sec.meta.alignmentSourceMode=sec.msiSeries[request.key].sourceFileId||'__individual__';
+            sec.meta.perSourceAlign=true;
+        }
         const session = MsiAlignmentSession.create({ sectionId: sec.id, initialAlignment: baseAlignment });
         let closed = false, saving = false, imagesReady = false;
         let selectionGeneration = 0, thumbGeneration = 0, autoGeneration = 0;
@@ -16735,6 +16777,7 @@ const Wizards = {
             else if (!fitMessage) setFitMessage(state.fitMode === 'automatic'
                 ? tr('自動更新：3組以上の対応点がそろうと再計算します。') : tr('手動調整中：対応点で再計算すると自動更新に戻ります。'));
         };
+        let locked='free';
         const manualAnchor = () => {
             const n = Math.min(state.landmarks.he.length,state.landmarks.msi.length);
             if (n) return state.landmarks.he.slice(0,n).reduce((sum,p)=>[sum[0]+p[0]/n,sum[1]+p[1]/n],[0,0]);
@@ -16743,6 +16786,7 @@ const Wizards = {
             return [raw.naturalWidth/2,raw.naturalHeight/2];
         };
         const editManually = (key,value) => {
+            if(locked!=='free'&&key!=='offx'&&key!=='offy'&&!(key==='rotate_deg'&&locked==='rigid')){syncUiFromState();return;}
             if (!imagesReady || saving || !stillOpen()) return;
             try {
                 const base = manualGesture && manualGesture.key === key ? manualGesture.state : state;
@@ -16932,7 +16976,7 @@ const Wizards = {
                     &&!alignmentGroupRecord(sec.meta.alignment[nextLayer]||{},frame)
                     &&(previousState.seedVerified||session.isDirty(previousDraft.key));
                 const createCommon=options&&options.createCommon&&nextMode==='__all__'
-                    &&previousDraft&&previousDraft.context.scope==='source'&&nextLayer===previousState.layerKey
+                    &&previousDraft&&['source','group'].includes(previousDraft.context.scope)&&nextLayer===previousState.layerKey
                     &&frame.confirmed&&previousFrame&&previousFrame.confirmed
                     &&(!existingCommon||alignmentRecordProblem(existingCommon,frame,context.imageIdentity,true))
                     &&(previousState.seedVerified||session.isDirty(previousDraft.key))
@@ -17283,7 +17327,15 @@ const Wizards = {
         const fitLandmarks = () => {
             // Commit the matrix, scalar controls and mode as one revision. A
             // failed fit leaves both the previous valid matrix and points intact.
-            const next=transforms.fit(state.landmarks,state);
+            let next=transforms.fit(state.landmarks,state);
+            if(locked!=='free') {
+                const base=currentMatrix(), pts=state.landmarks;
+                const pairs=pts.he.map((p,i)=>[MsiRegistration.point(base,...p),pts.msi[i]]);
+                const fit=MsiRegistration.fit(pairs,locked);
+                if(!fit)throw new Error(RegistrationView.say('対応点を離して指定してください','Choose distinct points'));
+                const matrix=MsiRegistration.product(fit.T,base);
+                next=transforms.upgrade({...state,T_he_to_msi:matrix,fitMode:'automatic'},'landmarks');
+            }
             Object.assign(state,next,{seedWarning:null,seedVerified:true});
             manualGesture=null;setFitMessage('');syncUiFromState();updatePreview();
         };
@@ -17784,6 +17836,11 @@ const Wizards = {
         cleanups.push(()=>card.removeEventListener('keydown',onEscape));
         saveBtn.addEventListener('click', async () => {
             if (!imagesReady || !stillOpen() || saving) return;
+            captureCurrent();
+            if(typeof RegistrationUI!=='undefined'){
+                const common=new Set(session.serialize().entries.filter(e=>e.context.scope==='shared').map(e=>e.context.layerKey));
+                for(const layer of common)if(!RegistrationUI.confirmAll(sec,layer))return;
+            }
             saving = true; setLoading(!imagesReady);
             try {
                 const {payload, editedLocations} = buildSavePayload();
@@ -17878,6 +17935,16 @@ const Wizards = {
                 onClose:()=>card._close(null)
             });
             await changeSelection(state.layerKey,state.msiKey,state.sourceMode);
+            if(stillOpen()&&typeof RegistrationUI!=='undefined'){
+                RegistrationUI.controls({card,state,request,setLock:value=>{locked=value;},isReady:()=>imagesReady&&!saving,
+                    copy:record=>{
+                        if(!activeFrame?.confirmed||activeDraft?.context?.scope!=='source'||!imagesReady||saving)return false;
+                        const copy=transforms.upgrade({...clone(record),landmarks:{he:[],msi:[]},autoAligned:null,fitMode:'manual'},'manual');
+                        Object.assign(state,MsiAlignmentSession.alignmentState(copy),{seedVerified:true});
+                        manualGesture=null;captureCurrent();session.forceCommit();
+                        syncUiFromState();renderLandmarks();updatePreview();return true;
+                    },section:sec,panel});
+            }
         } catch (error) {
             card._close(null);
             showToast((globalThis.AppI18n ? AppI18n.t("位置合わせ画面を開けませんでした: {0}", [(error.message || error)]) : '位置合わせ画面を開けませんでした: '+(error.message || error)),8000);
@@ -19126,14 +19193,17 @@ function buildOneCsvTable(group, roiPairs, project, otsuMode) {
     if (roiPairs.length) {
         const sourceGeometry = createMsiSourceGeometry(ref.positions, ref.repr || {}, ref.cols);
         const resolvedPairs = [];
-        for (const pair of roiPairs) {
-            const reason = pair.unresolved || (roiPairs.statusFor
+        for (const original of roiPairs) {
+            const projected=typeof RegistrationView!=='undefined'&&roiPairs.section?.meta?.registration
+                ?RegistrationView.project(roiPairs.section,original.poly,original.geometry,sourceGeometry,ref.repr):null;
+            const pair=projected&&!projected.unavailable?{...original,poly:projected.poly,geometry:projected.meta}:original;
+            const reason = projected?.unavailable?'registration-review-required':pair.unresolved || (roiPairs.statusFor
                 ? group.map(member=>roiPairs.statusFor(pair,member)).find(Boolean)
                 : pair.geometry?.version==='msi-group-v1' ? 'roi-group-context-unavailable'
                 : (!pair.geometry&&sourceGeometry.legacy.confirmed===false ? sourceGeometry.legacy.reason : null)
                     || (pair.geometry && (!msiValidRoiGeometry(pair.geometry)
                         || pair.geometry.sourceRef !== sourceGeometry.sourceRef) ? 'roi-source-geometry-unavailable' : null)) || null;
-            metadata.roiAssignments.push({ name: pair.name, status: reason ? 'unresolved' : 'resolved', reason });
+            metadata.roiAssignments.push({ name: pair.name, ...(projected&&!reason?{registrationCoverage:projected.coverage}:{}), status: reason ? 'unresolved' : 'resolved', reason });
             if (!reason) resolvedPairs.push(pair.geometry && pair.geometry.version==='msi-group-v1'
                 ? {...pair,geometry:{...pair.geometry,version:'msi-source-v1',sourceRef:sourceGeometry.sourceRef}} : pair);
         }
@@ -19221,6 +19291,8 @@ async function buildSampleCsvGroups(sec, project, otsuMode, snapshotStorage) {
         // A single ROI label column must describe every source in the table.
         // Equal coordinate rows cannot merge an individual ROI's scope away.
         member.roiScope=JSON.stringify(roiPairs.map(pair=>roiPairs.statusFor(pair,member)));
+        if((sec.meta?.registration?.enabled||sec.meta?.registration?.approved?.length)&&roiPairs.length)
+            member.roiScope+=JSON.stringify(member.entries.map(x=>MsiSpatialGroups.memberKey(x.ent)));
         const compatible = groups.find(group => group[0].roiScope===member.roiScope&&msiCsvRowOrder(group[0].matrix, member.matrix));
         if (compatible) compatible.push(member); else groups.push([member]);
     }
@@ -19640,6 +19712,9 @@ async function tryAppendUserRoiColumns(srcBlob, section, msiEnt, project) {
             ? createMsiSourceGeometry(parseXlsxToRows(buf,msiEnt),msiEnt)
             : createMsiSourceGeometry(positions.filter(Boolean), msiEnt);
         const sourcePairs=roiPairs.flatMap(pair=>{
+            if(typeof RegistrationView!=='undefined'&&section?.meta?.registration){
+                pair=RegistrationView.pair(section,pair,sourceGeometry,msiEnt);if(!pair)return [];
+            }
             if(pair.geometry?.version!=='msi-group-v1')return [pair];
             return typeof MsiSpatialGroups!=='undefined'&&MsiSpatialGroups.roiCompatible(pair.geometry,sourceGeometry,section,msiEnt)
                 ? [{...pair,geometry:{...pair.geometry,version:'msi-source-v1',sourceRef:sourceGeometry.sourceRef}}] : [];
@@ -19783,6 +19858,9 @@ function appendRoisToAnalyteLines(linesAll, parsed, roiPairs) {
     }
     const sourceGeometry = roiPairs.sourceGeometry || createMsiSourceGeometry(positions.filter(Boolean), roiPairs.sourceDef || {});
     const sourcePairs=roiPairs.flatMap(pair=>{
+        if(typeof RegistrationView!=='undefined'&&roiPairs.section?.meta?.registration){
+            pair=RegistrationView.pair(roiPairs.section,pair,sourceGeometry,roiPairs.sourceDef);if(!pair)return [];
+        }
         if(pair.geometry?.version!=='msi-group-v1')return [pair];
         return typeof MsiSpatialGroups!=='undefined'&&MsiSpatialGroups.roiCompatible(pair.geometry,sourceGeometry,roiPairs.section,roiPairs.sourceDef)
             ? [{...pair,geometry:{...pair.geometry,version:'msi-source-v1',sourceRef:sourceGeometry.sourceRef}}] : [];
@@ -19858,6 +19936,9 @@ function appendRoisToGenericLines(linesAll, roiPairs) {
     }
     const sourceGeometry = roiPairs.sourceGeometry || createMsiSourceGeometry(positions.filter(Boolean), roiPairs.sourceDef || {});
     const sourcePairs=roiPairs.flatMap(pair=>{
+        if(typeof RegistrationView!=='undefined'&&roiPairs.section?.meta?.registration){
+            pair=RegistrationView.pair(roiPairs.section,pair,sourceGeometry,roiPairs.sourceDef);if(!pair)return [];
+        }
         if(pair.geometry?.version!=='msi-group-v1')return [pair];
         return typeof MsiSpatialGroups!=='undefined'&&MsiSpatialGroups.roiCompatible(pair.geometry,sourceGeometry,roiPairs.section,roiPairs.sourceDef)
             ? [{...pair,geometry:{...pair.geometry,version:'msi-source-v1',sourceRef:sourceGeometry.sourceRef}}] : [];
@@ -23500,6 +23581,9 @@ async function importZipFile(file, options = {}) {
             newProject.sections.push(newSec);
         }
     }
+    for(const sec of newProject.sections)if(Array.isArray(sec.meta?.sectionLinks)){
+        sec.meta.sectionLinks=sec.meta.sectionLinks.map(link=>({...link,refId:sectionsBySrcId[link.refId]||link.refId}));
+    }
     if (Array.isArray(projDoc.sectionOrder)) {
         const order = projDoc.sectionOrder.map(srcId => sectionsBySrcId[srcId]).filter(Boolean);
         newProject.sections.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
@@ -23614,6 +23698,7 @@ const Toolbar = {
         this.addMsiBtn = document.getElementById('tb-add-msi');
         this.addRawBtn = document.getElementById('tb-add-raw');
         this.alignHeIfBtn = document.getElementById('tb-align-heif');
+        document.getElementById('tb-coordinate')?.addEventListener('click',()=>RegistrationUI.open(this.activePanel()));
         this.alignChoiceSel = document.getElementById('tb-align-choice');
         this.alignShareDelBtn = document.getElementById('tb-align-share-del');
         this.delBtn = document.getElementById('tb-del-section');
@@ -25443,6 +25528,10 @@ const App = {
                 {bakeMode:request.ent.bakeMode, percentile:MSI_DEFAULT_DISPLAY_PERCENTILE});
             const predicates=polygons.map(({roi})=>{
                 let meta=msiRoiGeometryMeta(roi,section);
+                if(typeof RegistrationView!=='undefined'&&section.meta?.registration&&!/^MSI_RATIO_/.test(key)){
+                    const mapped=RegistrationView.project(section,roi.polysBySection[section.id],meta,grid?.sourceGeometry,sourceEntry);
+                    if(mapped)return mapped.unavailable?()=>null:row=>roiContainsSourcePoint(mapped.poly,mapped.meta,grid.sourceGeometry,row.x,row.y);
+                }
                 if(meta&&meta.version==='msi-group-v1') {
                     if(typeof MsiSpatialGroups==='undefined'||!MsiSpatialGroups.roiCompatible(meta,grid&&grid.sourceGeometry,section,sourceEntry))return ()=>null;
                     meta={...meta,version:'msi-source-v1',sourceRef:grid.sourceGeometry.sourceRef};
