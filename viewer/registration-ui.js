@@ -318,7 +318,7 @@ const RegistrationUI=(()=>{
         const escape=x=>csvEscape(typeof x==='string'&&/^\s*[=+@-]/.test(x)?"'"+x:String(x??''));
         download(new Blob(['\uFEFF'+rows.map(r=>r.map(escape).join(',')).join('\r\n')],{type:'text/csv'}),'registered-roi.csv');
     }
-    function composite(canvas,imgs,mode,opacity,flip,moving,extra){
+    function composite(canvas,imgs,mode,opacity,flip,moving,extra,mono=[]){
         const ctx=canvas.getContext('2d'),W=canvas.width,H=canvas.height,base=fitImage(canvas,imgs[0]);
         ctx.clearRect(0,0,W,H);
         for(let side=0;side<=1;side++){
@@ -326,7 +326,7 @@ const RegistrationUI=(()=>{
             const temp=document.createElement('canvas');temp.width=W;temp.height=H;
             const layer=temp.getContext('2d',{willReadFrequently:true});
             apply(layer,base);
-            if(side)moving(layer,imgs[1]);else layer.drawImage(imgs[0],0,0);
+            AlignTools.drawLayer(layer,mono[side],()=>side?moving(layer,imgs[1]):layer.drawImage(imgs[0],0,0));
             if(mode==='mix'||mode==='edge'){
                 const pixels=layer.getImageData(0,0,W,H),data=pixels.data;
                 const gray=i=>Math.round((data[i]*.25+data[i+1]*.6+data[i+2]*.15)*data[i+3]/255);
@@ -368,7 +368,16 @@ const RegistrationUI=(()=>{
             mask.onchange=()=>{if(valid()){
                 const data=sources[i];data.setMask(mask.checked);load(true);
             }};
-            return {controls,mask,ranges};
+            const grey=line(pane);
+            const greyKeys=new Set();
+            const greyId=()=>JSON.stringify([i?section.id:fixed.id,selectors[i].value]);
+            const isGrey=()=>!sources[i].setMask&&greyKeys.has(greyId());
+            const updateGrey=AlignGallery.mono(grey,on=>{
+                if(!valid())return;
+                if(on)greyKeys.add(greyId());else greyKeys.delete(greyId());
+                updateGrey(on,selectors[i].value);paint();
+            });
+            return {controls,mask,ranges,grey,isGrey,updateGrey};
         });
         const sync=checkbox(selection,t('同じ分子に連動','Link matching ions'),false);
         const showBoth=button(selection,t('表示して読み込む','Show and load'),()=>{
@@ -459,7 +468,7 @@ const RegistrationUI=(()=>{
             canvases.forEach((canvas,i)=>{
                 const ctx=canvas.getContext('2d');ctx.clearRect(0,0,canvas.width,canvas.height);
                 const T=views[i]||(views[i]=fitImage(canvas,images[i]));
-                ctx.save();apply(ctx,T);ctx.drawImage(images[i],0,0);ctx.restore();
+                AlignTools.drawLayer(ctx,fields[i].isGrey(),()=>{apply(ctx,T);ctx.drawImage(images[i],0,0);});
                 const dots=pairs.map(r=>r[1-i]);if(!i&&pending)dots.push(pending);
                 canvas.dataset.next=String(i===Number(!!pending));
                 dots.forEach((p,j)=>{
@@ -477,18 +486,21 @@ const RegistrationUI=(()=>{
             out.getContext('2d').clearRect(0,0,out.width,out.height);
             if(!fit)return;
             commit.disabled=!!pending;png.disabled=false;
-            const draw=blink=>composite(out,images,style.value,alpha.value/100,blink,(ctx,img)=>{apply(ctx,fit.T);ctx.drawImage(img,0,0);});
+            const draw=blink=>composite(out,images,style.value,alpha.value/100,blink,(ctx,img)=>{apply(ctx,fit.T);ctx.drawImage(img,0,0);},null,fields.map(f=>f.isGrey()));
             let blink=false;draw(false);if(style.value==='blink')tick(()=>draw(blink=!blink));
         }
         function color(i){
             const data=sources[i],f=fields[i],key=selectors[i].value;
             f.controls.hidden=!data.setMask;
+            f.grey.hidden=!!data.setMask;
+            f.updateGrey(f.isGrey(),key);
             if(!data.setMask){images[i]=data.img;return;}
             f.mask.checked=data.on;
             const win=f.ranges.select(JSON.stringify([i?section.id:fixed.id,key]),data.img,data.ras,data.raw,data.initial,data.tic);
             images[i]=C.color(data,win);
         }
         function load(keep=false){
+            for(const f of fields)f.picker.refresh();
             if(current())body.querySelector('.reg-warning').textContent='';
             const n=++seq;tick();images=null;
             if(!keep){
@@ -541,7 +553,18 @@ const RegistrationUI=(()=>{
                 node('b',lines[i],(i?t('右・移動 ','Moving '):t('左・固定 ','Fixed '))+sectionName(s));
                 const opts=C.options(s);
                 const el=choice(lines[i],opts,swap?.keys[i]||prior?.keys?.[i],i?t('移動画像','Moving image'):t('固定画像','Reference image'));
-                lines[i].append(AlignTools.search(el).box);
+                const field=fields[i];
+                field.picker?.destroy();
+                field.picker=AlignGallery.picker(el,{section:s,comparison:true,
+                    async thumbnail(key,visible){
+                        const active=()=>visible()&&current()&&selectors[i]===el;
+                        const data=await reader.read(i?panel:App.panels.get(s.id),key,active);
+                        if(!active()||!data)return;
+                        const win=field.ranges.peek(JSON.stringify([s.id,key]))||data.initial;
+                        return C.color(data,win);
+                    }
+                });
+                lines[i].append(field.picker.box);
                 el.onchange=()=>{
                     if(sync.checked&&s.msiSeries?.[el.value]){
                         const dest=i?fixed:section;
@@ -551,7 +574,9 @@ const RegistrationUI=(()=>{
                         else saved.textContent=t('反対側に一意に対応する分子がありません。','No unique match on the other side.');
                     }
                     const same=!!sources&&equal(signature(),identities);
-                    if(!same&&!leave()){selectors.forEach((sel,j)=>sel.value=last[j]);return;}
+                    if(!same&&!leave()){
+                        selectors.forEach((sel,j)=>{sel.value=last[j];fields[j].picker.refresh();});return;
+                    }
                     last=selectors.map(e=>e.value);load(same);
                 };
                 return el;

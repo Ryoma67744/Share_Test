@@ -1241,6 +1241,7 @@ body.offline-mode > div > header > div:first-child { flex:1 1 580px; }
 <script src="registration-viewer.js"></script>
 <script src="registration-ui.js"></script>
 <script src="align-tools.js"></script>
+<script src="align-gallery.js"></script>
 <script src="../offline/local-mrm.js"></script>
 <link rel="stylesheet" href="alignment-workspace.css">
 <link rel="stylesheet" href="registration.css">
@@ -8660,6 +8661,8 @@ class SectionPanel {
             for (const k of this.visibleLayers) keep.add(k);
         }
         if (this.activeMsiKey) keep.add(this.activeMsiKey);
+        // Browsing a long list must not evict the selected Align raster.
+        if (this._alignReference) keep.add(this._alignReference);
         for (const key of [...this._msiLru]) {
             if (this._msiLru.size <= MSI_LAYER_CACHE_MAX) break;
             if (keep.has(key)) continue;
@@ -17019,6 +17022,7 @@ const Wizards = {
                     activeDraft.frameKey=MsiAlignmentSession.frameKey(previousFrame);
                 }
                 activeFrame = frame;
+                if(guided)panel._alignReference=referenceKey;
                 // A restored draft replaces every field. Optional fields such
                 // as basis/T must not leak from the previous image and mark an
                 // untouched default alignment as a new edit on Save.
@@ -17070,6 +17074,7 @@ const Wizards = {
                     layerSel.value = state.layerKey;
                     if (sourceSel) sourceSel.value = state.sourceMode || '';
                     msiSel.value = state.msiKey || '';
+                    guide?.refresh(error.message || String(error));
                 }
             }
         };
@@ -17145,10 +17150,10 @@ const Wizards = {
         // what the user sees on the main canvas. Combines renderComposite's
         // versioned MSI canvas basis + .viewer-rot CSS rotate(vt.rot - 90°),
         // including each layer's own rotation and the current section mirror.
-        const sectionTransform = (kind) => {
+        const sectionTransform = (kind, key=alignmentMsiKey()) => {
             const effectiveKind=kind==='he'&&state.renderContract===transforms.RENDER_CONTRACT?'msi':kind||'msi';
             const matrix=sectionLayerViewLinear(sec,effectiveKind);
-            const key=alignmentMsiKey(),size=panel.msiRasterSize(key)||panel.getMsiRefSize();
+            const size=panel.msiRasterSize(key)||panel.getMsiRefSize();
             const frame=size&&sectionMsiPhysicalFrame(sec,key,size.w,size.h,matrix);
             return {matrix:frame?frame.matrix:matrix,frame};
         };
@@ -17190,9 +17195,9 @@ const Wizards = {
         // evict an earlier channel while later originals are still loading.
         const syntheticTicCache = new Map();
         const computeSyntheticTicForKey = key => syntheticTicCache.get(key)?.image || null;
-        const prepareSyntheticTic = async (key, generation) => {
+        const prepareSyntheticTic = async (key, generation, wanted=()=>true) => {
             const members = ticKeysToCompounds.get(key);
-            const current = () => stillOpen() && generation === selectionGeneration;
+            const current = () => stillOpen() && generation === selectionGeneration && wanted();
             const ensureMember = async member => {
                 if (panel.ensureMsiLayerLoaded && await panel.ensureMsiLayerLoaded(member) === false)
                     throw new Error(tr('画像を読み込めませんでした。別の分子を選択して再試行してください。'));
@@ -17268,6 +17273,32 @@ const Wizards = {
                 for (let i = 0; i < combined.keep.length; i++) combined.keep[i] |= grid.keep[i];
             }
             return combined;
+        };
+
+        // Share the renderer and source coordinates with the landmark pane.
+        // Previewing a channel never calls changeSelection or activates a draft.
+        const galleryThumbnail = async (key, visible) => {
+            const generation=selectionGeneration;
+            const current=()=>visible()&&stillOpen()&&generation===selectionGeneration;
+            const tic=isTicKey(key),entry=sec.msiSeries[key]||{};
+            if(tic)await prepareSyntheticTic(key,generation,visible);
+            else if(!await panel.ensureMsiLayerLoaded(key,{retry:false,priority:30}))return;
+            if(!current())return;
+            const img=tic?computeSyntheticTicForKey(key):panel.imageSources[key];
+            if(!await waitForImg(img)||!current())return;
+            if(!tic&&App.roiOnlyMode)await App.ensureRoiDisplayRange(sec,key);
+            if(!current())return;
+            const win=guide.win.peek(key)||(tic?null:App.getMsiWindow(key,entry.rawRange,entry.rawDispMax,entry.rawTrueMax,sec));
+            const keep=useAlignmentOtsu?await alignmentKeepFor(key,img.naturalWidth,img.naturalHeight,current):null;
+            if(!current())return;
+            const colored=paintMsiToColored(img,entry.rawRange||null,win,tic?null:key,keep);
+            if(!colored)return;
+            const {matrix,frame}=sectionTransform('msi',frameKeyForSelection(key));
+            const bounds=frame?.bounds||displayBakeGeometry(colored.width,colored.height,matrix);
+            const scale=Math.min(1,300/bounds.width,240/bounds.height);
+            const smooth=App.msiSmoothing==='linear'?(App.msiLinearStrength||10):false;
+            return frame?bakeMsiImageWithFrame(colored,frame,scale,smooth):
+                bakeImageWithSectionTransform(colored,matrix,null,null,smooth,scale);
         };
 
         // ---- Thumbnails for landmark picking --------------------------------
@@ -17887,7 +17918,7 @@ const Wizards = {
         card._close = val => {
             if (closed || (saving && val !== 'saved')) return;
             if (guide && val !== 'saved' && !guide.canLeave()) return;
-            if (guide) guide.destroy();
+            if (guide) { guide.destroy();delete panel._alignReference; }
             closed = true; ++selectionGeneration; ++thumbGeneration; ++autoGeneration;
             if (rafId) cancelAnimationFrame(rafId);
             for (const cleanup of cleanups.splice(0)) { try { cleanup(); } catch (_) {} }
@@ -18006,7 +18037,7 @@ const Wizards = {
             if(typeof guide!=="undefined"&&guide){
                 const raw=isTicKey(state.msiKey)?computeSyntheticTicForKey(state.msiKey):panel.imageSources[state.msiKey];
                 if(!display||!raw)return;
-                AlignTools.overlay(ctx,source,display,width,height,T,msiLayerSourceGeometry(sec,key),guide.blink(),opacity);
+                AlignTools.overlay(ctx,source,display,width,height,T,msiLayerSourceGeometry(sec,key),guide.blink(),opacity,guide.monochrome());
                 return;
             }
             const geometry = msiDisplayGeometryChanged(sec,key) && msiLegacyRasterSize(sec,key)
@@ -18047,7 +18078,7 @@ const Wizards = {
                 onClose:()=>card._close(null)
             });
             if(guided){
-                guide=AlignGuide.mount({card,workspace,section:sec,panel,state,session,
+                guide=AlignGuide.mount({card,workspace,section:sec,panel,state,session,galleryThumbnail,
                     get:()=>({key:alignmentMsiKey(),ready:imagesReady&&!saving&&stillOpen(),saving,
                         T:currentMatrix(),draft:activeDraft,frame:activeFrame}),
                     change:changeSelection,limit:v=>{locked=v;},
