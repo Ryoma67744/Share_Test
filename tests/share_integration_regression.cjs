@@ -30,6 +30,13 @@ async function main(){
         sec.meta.client_id=sec.id;
         sec.images={};delete sec.meta.alignment;
     }
+    remote.sections[0].meta.registration={version:1,enabled:false};
+    remote.sections[1].meta.sectionLinks=[{refId:remote.sections[0].id,keys:['A','B'],version:1}];
+    const remoteCopy=Integration.combine(local,remote,opts);
+    assert.deepEqual(remoteCopy.sections[0].meta.registration,remote.sections[0].meta.registration);
+    assert.deepEqual(remoteCopy.sections[1].meta.sectionLinks,remote.sections[1].meta.sectionLinks);
+    const changed=copy(local);changed.sections[0].meta.registration={version:1,enabled:true};
+    assert.throws(()=>Integration.combine(changed,remote,opts),/共通座標/);
     const before=copy(local),cloud=copy(remote);
     const diff=Integration.inspect(remote,local.sections);
     assert.equal(diff.layers,2);assert.equal(diff.frames,2);

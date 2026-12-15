@@ -16,7 +16,7 @@
     const _uiAttr = (node, name, source, params) => { if (globalThis.AppI18n) globalThis.AppI18n.setAttribute(node, name, source, params); else node.setAttribute(name, _uiT(source, params)); return node; };
     const _uiTextNode = (doc, source, params) => _uiText(doc.createElement('span'), source, params);
 
-    const REPORT_REVISION = 'ppt-20261110-1';
+    const REPORT_REVISION = 'ppt-20261215-2';
     const WIDTH = 13.333333, HEIGHT = 7.5;
     const FONT = 'Yu Gothic';
     // Same reference boostmap ramp as ProjectReportData. These are scientific

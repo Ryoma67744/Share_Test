@@ -17,7 +17,7 @@
     const _uiTextNode = (doc, source, params) => _uiText(doc.createElement('span'), source, params);
 
     // Keep these three report modules and their viewer URLs on one revision.
-    const REPORT_REVISION = 'ppt-20261110-1';
+    const REPORT_REVISION = 'ppt-20261215-2';
     function assertReportModules(data, deck) {
         if (!data || !deck || data.REPORT_REVISION !== REPORT_REVISION || deck.REPORT_REVISION !== REPORT_REVISION) {
             const error = new Error(_uiT("レポート機能が更新されました。ページを再読み込みしてから作成し直してください。"));
@@ -256,7 +256,10 @@
             // not opt the export into the viewer's separate ROI-only range.
             return style.ranges.whole && style.ranges.whole[scope];
         };
+        const registrationState = s => s.meta?.registration?.enabled
+            ? JSON.stringify([s.meta.registration,s.meta.alignment,s.images?.[s.meta.registration.he]]) : null;
         const sectionStates = inventory.map(section => ({ section, panel: app.panels.get(section.id), keys: msiKeys(section),
+            registration:registrationState(section),
             ratioTransform:copy(hooks.transform ? hooks.transform(section) : identity()),
             calibration: copy(section.meta && section.meta.world_coords), otsu:copy(section.meta && section.meta.otsu),
             referenceTransforms:hooks.referenceTransforms ? {...copy(hooks.referenceTransforms(section)),
@@ -370,7 +373,7 @@
             for (const guard of ratioGuards) guard();
             for (let i = 0; i < sectionStates.length; i++) {
                 const state = sectionStates[i];
-                if (project.sections[i] !== state.section || current.panels.get(state.section.id) !== state.panel
+                if (registrationState(state.section)!==state.registration || project.sections[i] !== state.section || current.panels.get(state.section.id) !== state.panel
                     || state.panel && (state.panel._destroyed || state.panel.section !== state.section || state.panel.project !== project)
                     || JSON.stringify(msiKeys(state.section)) !== JSON.stringify(state.keys)) throw staleError();
             }
@@ -423,6 +426,8 @@
                             registeredPitch:job.pixelPitch,orientation:job.transform,aspectMode:displaySettings.aspectMode});
                         result.transform = result.frame.matrix;
                         result.pixelPitch = result.frame.calibrated ? result.frame.displayPitch : null;
+                        if(job.state.registration)Object.assign(result,RegistrationView.report(section,panel,
+                            job.key,job.transform,job.pixelPitch,displaySettings.aspectMode));
                     }
                     if (displayStyle) {
                         const candidate = Array.isArray(job.rawRange) ? job.rawRange : job.entry.rawRange;

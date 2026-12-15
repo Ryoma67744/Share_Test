@@ -16,7 +16,7 @@
     const _uiAttr = (node, name, source, params) => { if (globalThis.AppI18n) globalThis.AppI18n.setAttribute(node, name, source, params); else node.setAttribute(name, _uiT(source, params)); return node; };
     const _uiTextNode = (doc, source, params) => _uiText(doc.createElement('span'), source, params);
 
-  const REPORT_REVISION = 'ppt-20261110-1';
+  const REPORT_REVISION = 'ppt-20261215-2';
 
   // Report colour clipping is a display operation. Quantitative table values
   // are supplied by the application's original-measurement statistics, never
@@ -242,7 +242,11 @@
     const pixels = ctx.createImageData(g.width, g.height), rgba = pixels.data;
     const m = g.matrix, det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
     const style=o.displayStyle,win=o.displayWindow;
-    const bounds=o.frame && o.frame.sampleBounds || {x:0,y:0,width:raster.W,height:raster.H};
+    const registration=o.registration;
+    const projection=registration && MsiRegistration.between(MsiRegistration.plane(registration.from,registration.fromT),
+      MsiRegistration.plane(registration.to,registration.toT));
+    if(registration && !projection)throw new Error('Invalid measurement registration');
+    const bounds=!projection && o.frame && o.frame.sampleBounds || {x:0,y:0,width:raster.W,height:raster.H};
     const strength=style && style.smoothing==='median' ? MsiSmoothing.normalizeLevel(style.smoothingStrength) : 0;
     const linearWeight=style && style.smoothing==='linear' ? MsiSmoothing.normalizeLevel(style.linearStrength,10)/10 : 0;
     let smoothed=null;
@@ -278,8 +282,9 @@
       const py = g.top + (y + 0.5 - g.padY) / g.scale - m[1][2];
       for (let x = 0; x < g.width; x++) {
         const px = g.left + (x + 0.5 - g.padX) / g.scale - m[0][2];
-        const sx = (m[1][1] * px - m[0][1] * py) / det;
-        const sy = (-m[1][0] * px + m[0][0] * py) / det;
+        let sx = (m[1][1] * px - m[0][1] * py) / det;
+        let sy = (-m[1][0] * px + m[0][0] * py) / det;
+        if(projection)[sx,sy]=projection.map(sx,sy);
         if (sx < bounds.x || sy < bounds.y || sx >= bounds.x+bounds.width || sy >= bounds.y+bounds.height) continue;
         let color;
         if(style && style.smoothing==='linear') {
@@ -504,7 +509,7 @@
           || !Number.isFinite(displayWindow.max) || !(displayWindow.max>displayWindow.min)))
           throw new Error(_uiT("表示スタイルの強度範囲を確認できません。"));
         const image = state.count ? await render(entry.raster, scope ? scope.max : upper, {
-          createCanvas: o.createCanvas, transform: entry.transform, frame:entry.frame, pixelPitch: entry.pixelPitch, assertCurrent,
+          createCanvas: o.createCanvas, transform: entry.transform, frame:entry.frame, registration:entry.registration, pixelPitch: entry.pixelPitch, assertCurrent,
           displayStyle, displayWindow, keepGrid:entry.keepGrid,
           nearestUpscale: o.nearestUpscale !== false
         }) : null;

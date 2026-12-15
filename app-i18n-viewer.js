@@ -1,6 +1,7 @@
 /* Viewer UI messages. Source names, numeric formats and persisted values are not translated. */
 (function(global){
   if(global.AppI18n)global.AppI18n.register("viewer", {
+  "座標登録": "Registration",
   "統合・上書きを選択": "Choose merge or replace",
   "上書き前の共有版を保存し、このPCの内容に置き換えますか？": "Archive the current shared version and replace it with this PC’s copy?",
   "現在の編集は別コピーとして残し、このPCを共有版で置換しますか？": "Save your edits as a separate copy and replace this PC’s copy with the shared version?",

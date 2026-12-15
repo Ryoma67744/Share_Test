@@ -141,6 +141,17 @@
             mergeAssets(t,src,refs);
             mergeRegistry(t,src);
             mergeTransforms(t,src,imageIdentity);
+            if(src.meta?.registration){
+                if(t.meta.registration && !same(t.meta.registration,src.meta.registration))
+                    fail('共通座標の設定が競合しています。',id);
+                t.meta.registration=copy(src.meta.registration);
+            }
+            for(const link of src.meta?.sectionLinks||[]){
+                const links=t.meta.sectionLinks||(t.meta.sectionLinks=[]);
+                const existing=links.find(r=>r.refId===link.refId&&same(r.keys,link.keys));
+                if(existing&&!same(existing,link))fail('切片間の位置合わせが競合しています。',id);
+                if(!existing)links.push(copy(link));
+            }
             if(src.meta?.layerDisplay)t.meta.layerDisplay={...copy(src.meta.layerDisplay),...t.meta.layerDisplay};
         }
         result.sections.forEach((s,i)=>s.ordinal=i+1);
