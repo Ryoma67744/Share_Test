@@ -472,7 +472,7 @@
             delete card._msiAlignmentWorkspace;
             if (originalFocus && originalFocus.isConnected && typeof originalFocus.focus === 'function') originalFocus.focus({ preventScroll: true });
         }
-        const api = { refresh, requestComposite, getViewState, setViewState, acceptsPoint, destroy,
+        const api = { refresh, setMode, requestComposite, getViewState, setViewState, acceptsPoint, destroy,
             openDetails() { if (!destroyed) details.open = true; },
             setCompositeRenderer(fn) { renderer = fn; refresh(); },
             getContentRect(side) { return panes[side] ? panes[side].source.getBoundingClientRect() : null; },
