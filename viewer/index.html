@@ -1039,7 +1039,7 @@ body.offline-mode > div > header > div:first-child { flex:1 1 580px; }
                 <button class="tb-btn" id="tb-add-msi" title="Register MSI xlsx or txt as a layer">+ MSI</button>
                 <button class="tb-btn" id="tb-add-raw" title="Waters .raw (DESI-TQ-MSI) をフォルダごと登録" data-i18n-title="Waters .raw (DESI-TQ-MSI) をフォルダごと登録">+ .raw</button>
                 <button class="tb-btn" id="tb-align-heif" title="HE/IF を MSI と重ね合わせる (manual / landmark)" data-i18n-title="HE/IF を MSI と重ね合わせる (manual / landmark)">Align</button>
-                <button class="tb-btn" type="button" id="tb-coordinate" data-i18n="座標登録">座標登録</button>
+
                 <!-- 共有先だけに出す。master が登録した位置合わせと、共有先が合わせ直した
                      位置合わせ (share_alignments) を切り替える。CSS の既定は none。 -->
                 <span class="tb-group" id="tb-align-choice-group" title="HE/IF ⇔ MSI の位置合わせをどちらで見るか。master が登録したものは常に残ります" data-i18n-title="HE/IF ⇔ MSI の位置合わせをどちらで見るか。master が登録したものは常に残ります">
@@ -1237,12 +1237,13 @@ body.offline-mode > div > header > div:first-child { flex:1 1 580px; }
 <script src="alignment-transform.js"></script>
 <script src="alignment-session.js"></script>
 <script src="alignment-workspace.js"></script>
-<link rel="stylesheet" href="registration.css">
 <script src="registration.js"></script>
 <script src="registration-viewer.js"></script>
 <script src="registration-ui.js"></script>
+<script src="align-tools.js"></script>
 <script src="../offline/local-mrm.js"></script>
 <link rel="stylesheet" href="alignment-workspace.css">
+<link rel="stylesheet" href="registration.css">
 <script>
 "use strict";
 // A local project has no publication credentials or pending cloud work.
@@ -4411,7 +4412,7 @@ function resolveHeMsiAlignment(section, heKey, msiKey, panel, knownFrame) {
     if(grouped&&!(exact&&exact.scope==='source'))candidates.push({record:grouped,origin:'group',shared:false,priority:1});
     // Unversioned, valid individual records keep their existing precedence.
     // A newly saved common record can supersede them with an explicit order.
-    const old=(layer.bySource||{})[frame.sourceFileId]||(!layer.byFrame&&!layer.sharedByCoordinate?layer:null);
+    const old=(layer.bySource||{})[frame.sourceFileId]||(Object.keys(layer).length&&!layer.byFrame&&!layer.sharedByCoordinate?layer:null);
     if(!exact&&!knownMismatch&&old&&alignmentLegacySeedIsCompatible(section,frame,old,panel)) {
         const T=old.T_he_to_msi||buildHeToMsiAffine(old);
         candidates.push({record:old,origin:'legacy',shared:false,priority:1,legacyT:T});
@@ -16223,8 +16224,11 @@ const Wizards = {
         const sec = Object.assign({}, realSec, { meta: clone(realSec.meta || {}), images: Object.assign({}, realSec.images || {}) });
         const baseProject = App.project;
         const baseShareToken = App.shareMode && App.shareMode.token;
-        const baseShareVersion = typeof getShareAlignmentVersion === 'function' ? getShareAlignmentVersion(realSec) : null;
-        const baseAlignment = captureSectionAlignment(realSec);
+        let baseShareVersion = typeof getShareAlignmentVersion === 'function' ? getShareAlignmentVersion(realSec) : null;
+        let baseAlignment = captureSectionAlignment(realSec);
+        const guided = !!request.guided;
+        let guide = null, display = null, selectionBatch = null;
+        const saveScope = () => guided ? {keys:new Set([activeDraft?.key])} : {};
         if(request.key && sec.msiSeries?.[request.key] && sec.images[request.he]) {
             sec.meta.alignmentMsiKey=request.key;
             sec.meta.alignmentHeKey=request.he;
@@ -16243,6 +16247,9 @@ const Wizards = {
         const heKeys = Object.keys(sec.images).filter(k => /HE_STAIN|IF_STAIN/i.test(k))
             .concat(Object.keys(sec.images).filter(k => !/HE_STAIN|IF_STAIN/i.test(k)
                                                      && !/^MSI_/i.test(k)));
+        if (guided && (!heKeys.length || !Object.keys(sec.msiSeries||{}).length)) {
+            return RegistrationUI.comparisonOnly(panel);
+        }
         if (!heKeys.length) {
             alert((globalThis.AppI18n ? AppI18n.t("HE / IF レイヤーが登録されていません。先に「+ HE/IF」で画像を追加してください。") : 'HE / IF レイヤーが登録されていません。先に「+ HE/IF」で画像を追加してください。'));
             return null;
@@ -16276,6 +16283,7 @@ const Wizards = {
         // user picks a per-source TIC for landmark calibration.
         const fidOf = (msiKey) => {
             if (!msiKey) return null;
+            if (guided && msiKey.startsWith('__TIC_MEMBER|'))return sec.msiSeries[ticKeysToCompounds.get(msiKey)?.[0]]?.sourceFileId||null;
             if (msiKey === '__TIC__') return null;
             if (typeof msiKey === 'string' && msiKey.startsWith('__TIC_SRC|')) {
                 return msiKey.slice('__TIC_SRC|'.length) || null;
@@ -16350,7 +16358,13 @@ const Wizards = {
         const realTicKey = allMsiKeys.find(k => /^MSI_TIC$/i.test(k));
         const persistedMsi = sec.meta.alignmentMsiKey;
         const preferredCompound = realTicKey || (allMsiKeys.includes(App.focusCompoundKey) ? App.focusCompoundKey : null);
-        state.msiKey = persistedMsi || preferredCompound || allMsiKeys[0] || null;
+        state.msiKey = (guided && !request.key && allMsiKeys.includes(App.focusCompoundKey) && App.focusCompoundKey)
+            || persistedMsi || preferredCompound || allMsiKeys[0] || null;
+        if(guided && !allMsiKeys.includes(state.msiKey))state.msiKey=preferredCompound||allMsiKeys[0];
+        if(guided && sec.msiSeries[state.msiKey]){
+            sec.meta.perSourceAlign=true;
+            sec.meta.alignmentSourceMode=fidOf(state.msiKey)||'__individual__';
+        }
 
         // Build the list of distinct source files used by this section's
         // MSI compounds. The Source dropdown lets the user pick one source
@@ -16435,12 +16449,23 @@ const Wizards = {
             return options;
         };
         const choicesForMode = mode => compoundsForMode(mode).concat(ticOptionsForMode(mode));
+        const memberOf=k=>MsiSpatialGroups.memberKey(sec.msiSeries[k]);
+        const displayOtsu=new Map();
+        const selectMember=(mode,key)=>{
+            const k=ticKeysToCompounds.get(key)?.[0]||key;
+            const member=memberOf(k);
+            const keys=compoundsForMode(mode).filter(m=>memberOf(m)===member);
+            const ticKey='__TIC_MEMBER|'+member;
+            if(keys.length&&!keys.includes(realTicKey))ticKeysToCompounds.set(ticKey,keys);
+            return ticKeysToCompounds.has(ticKey)?[ticKey,...keys]:keys;
+        };
         const filteredInit = choicesForMode(state.sourceMode);
         if (!filteredInit.includes(state.msiKey)) {
             state.msiKey = filteredInit.includes(preferredCompound) ? preferredCompound : filteredInit[0] || null;
         }
         const ticKeyLabel = key => {
             const fid = fidOf(key);
+            if(guided)return RegistrationView.say('TIC（合成・相対値）','TIC (composite, relative)');
             const scope = fid ? sourceLabels.get(fid) || fid : key === TIC_KEY_ALL && hasMultipleSources
                 ? (globalThis.AppI18n ? AppI18n.t("全ソース") : '全ソース') : null;
             if (scope) return globalThis.AppI18n ? AppI18n.t("TIC（表示強度の合成・{0}）", [scope]) : `TIC（表示強度の合成・${scope}）`;
@@ -16450,7 +16475,7 @@ const Wizards = {
         // ---- Modal HTML ------------------------------------------------------
         const layerOpts = heKeys.map(k => `<option value="${safe(k)}"${k===state.layerKey?' selected':''}>${safe(k)}</option>`).join('');
         const buildMsiOpts = mode => {
-            const keys = ticOptionsForMode(mode).concat(compoundsForMode(mode));
+            const keys = guided?selectMember(mode,state.msiKey):ticOptionsForMode(mode).concat(compoundsForMode(mode));
             return keys.map(key => `<option value="${safe(key)}"${key===state.msiKey?' selected':''}>${safe(isTicKey(key)?ticKeyLabel(key):formatDisplayName(key))}</option>`).join('')
                 || '<option value="" data-i18n="(MSI なし)">(MSI なし)</option>';
         };
@@ -16741,6 +16766,7 @@ const Wizards = {
             if (autoBox) { autoBox.style.display = 'none'; autoBox.innerHTML = ''; }
             heImg.dataset.tMatrix = JSON.stringify(currentMatrix());
             captureCurrent();
+            guide?.refresh();
             writeWorldCoords();
             if (rafId) cancelAnimationFrame(rafId);
             rafId = requestAnimationFrame(() => {
@@ -16846,7 +16872,7 @@ const Wizards = {
             if (!activeDraft) return;
             const revision=activeDraft.editRevision;
             session.capture(state, workspace && activeDraft.key === displayedDraftKey ? workspace.getViewState() : activeDraft.view);
-            if (activeDraft.editRevision !== revision) activeDraft.context.channel = state.msiKey;
+            if (activeDraft.editRevision !== revision) activeDraft.context.channel = guided?alignmentMsiKey():state.msiKey;
             if((activeDraft.context.scope==='shared'||activeDraft.context.scope==='group')&&activeFrame&&activeFrame.confirmed&&activeDraft.editRevision!==revision) {
                 activeDraft.context.frame=clone(activeFrame);
                 activeDraft.frameKey=MsiAlignmentSession.frameKey(activeFrame);
@@ -16927,6 +16953,7 @@ const Wizards = {
                 (targets ? (globalThis.AppI18n ? AppI18n.setText(applyGroupBtn, "同じ座標へ再適用 ({0} 件)", [(targets.targets.size)]) : (applyGroupBtn.textContent = `同じ座標へ再適用 (${targets.targets.size} 件)`)) : (globalThis.AppI18n ? AppI18n.setText(applyGroupBtn, "同じ座標へ再適用") : (applyGroupBtn.textContent = '同じ座標へ再適用')));
             }
             if (message) pickStatus.textContent = message;
+            guide?.refresh(message);
         };
         const changeSelection = async (nextLayer, nextKey, nextMode, options) => {
             if (!stillOpen() || saving) return;
@@ -16955,7 +16982,7 @@ const Wizards = {
                 const frame = alignmentFrameDescriptor(sec, referenceKey, panel);
                 if(!activeDraft&&!persistedSourceMode&&!perSourceAlign&&frame.spatialGroup&&!isTicKey(nextKey))
                     nextMode=groupMode(frame.spatialGroup.groupId);
-                const context = { layerKey:nextLayer, channel:nextKey, imageIdentity:alignmentImageIdentity(sec.images[nextLayer]),
+                const context = { layerKey:nextLayer, channel:guided?referenceKey:nextKey, imageIdentity:alignmentImageIdentity(sec.images[nextLayer]),
                     scope:nextMode === '__all__' ? 'shared' : isGroupMode(nextMode) ? 'group' : 'source', frame,
                     groupId:isGroupMode(nextMode)&&frame.spatialGroup?frame.spatialGroup.groupId:null,
                     groupFrameKey:isGroupMode(nextMode)&&frame.spatialGroup?frame.spatialGroup.frameKey:null,
@@ -17016,6 +17043,11 @@ const Wizards = {
                 pickHeBtn.style.background=state.pickMode==='he'?'#dbeafe':'';
                 pickMsiBtn.style.background=state.pickMode==='msi'?'#dbeafe':'';
                 requestedSelection = [nextLayer, nextKey, nextMode];
+                if (guided) {
+                    const member=memberOf(referenceKey);
+                    useAlignmentOtsu=displayOtsu.get(member)??!!App.otsuBgRemove;
+                    if(otsuEl)otsuEl.checked=useAlignmentOtsu;
+                }
                 await populateThumbs();
                 if (!stillOpen() || generation !== selectionGeneration) return;
                 const complete = !!(heImg.naturalWidth && msiImg.naturalWidth && heImg.dataset.ready==='true' && msiImg.dataset.ready==='true');
@@ -17046,6 +17078,7 @@ const Wizards = {
         if (otsuEl) otsuEl.addEventListener('change', () => {
             if (saving || !stillOpen()) return;
             useAlignmentOtsu = otsuEl.checked;
+            if(guided)displayOtsu.set(memberOf(alignmentMsiKey()),useAlignmentOtsu);
             if (requestedSelection) changeSelection(...requestedSelection);
         });
         if (sourceSel) sourceSel.addEventListener('change', () => {
@@ -17274,7 +17307,12 @@ const Wizards = {
             const ent = sec.msiSeries[key] || {};
             if (App.roiOnlyMode && !isTicKey(key)) await App.ensureRoiDisplayRange(sec, key);
             if (!current()) return;
-            const win = isTicKey(key) ? null : App.getMsiWindow(key, ent.rawRange || null, ent.rawDispMax, ent.rawTrueMax, sec);
+            let win = isTicKey(key) ? null : App.getMsiWindow(key, ent.rawRange || null, ent.rawDispMax, ent.rawTrueMax, sec);
+            if(guide){
+                const img=isTicKey(key)?computeSyntheticTicForKey(key):panel.imageSources[key];
+                if(!await waitForImg(img)||!current())return;
+                win=guide.win.select(key,img,panel.msiValueRasters?.get(key),ent.rawRange,win,isTicKey(key));
+            }
             const cacheKey = JSON.stringify([key, syntheticTicCache.get(key)?.signature, activeFrame && activeFrame.key, t.matrix, t.frame&&t.frame.bounds, win, App.msiSmoothing,
                 App.msiSmoothingStrength || 1, App.msiLinearStrength || 10,
                 typeof getActiveColormap === 'function' ? getActiveColormap() : null,
@@ -17297,10 +17335,10 @@ const Wizards = {
                 if (!baked) return;
                 const ready = new Image(); ready.src = baked.toDataURL('image/png');
                 if (!await waitForImg(ready) || !current()) return;
-                cached = {url:ready.src,rawW:colored.width,rawH:colored.height,scale,keep};
+                cached = {url:ready.src,rawW:colored.width,rawH:colored.height,scale,keep,colored:guided?colored:null};
                 coloredCache.set(cacheKey,cached);
                 // Bound session-local thumbnails; source grids retain their existing LRU.
-                if (coloredCache.size > 12) coloredCache.delete(coloredCache.keys().next().value);
+                if (coloredCache.size > (guided?3:12)) coloredCache.delete(coloredCache.keys().next().value);
             }
             if (!current()) return;
             msiImg.src = cached.url;
@@ -17308,6 +17346,7 @@ const Wizards = {
             stampThumbDataset(msiImg,cached.rawW,cached.rawH,t,cached.scale);
             if (!await waitForImg(msiImg) || !current()) return;
             displayedKeep = cached.keep;
+            display=cached.colored;
             msiImg.dataset.ready = 'true';
         };
         // Initial image load runs after all handlers and cleanup are installed.
@@ -17350,7 +17389,7 @@ const Wizards = {
             } else if(state.fitMode==='automatic') {
                 setFitMessage(tr('自動更新待ち：3組以上の対応点をそろえてください。現在の変換は保持されます。'));
             }
-            captureCurrent();renderLandmarks();
+            captureCurrent();renderLandmarks();guide?.refresh();
         };
         if(autoFitEl)autoFitEl.addEventListener('change',()=> {
             if(!imagesReady||saving||!stillOpen())return;
@@ -17364,6 +17403,7 @@ const Wizards = {
             const point=thumbClickToPixel(ev, heImg);
             if(!point||!point.every(Number.isFinite))return;
             state.landmarks.he.push(point);
+            if(guide)state.pickMode='msi';
             landmarksChanged();
         });
         msiImg.addEventListener('click', (ev) => {
@@ -17372,6 +17412,7 @@ const Wizards = {
             const point=thumbClickToPixel(ev, msiImg);
             if(!point||!point.every(Number.isFinite))return;
             state.landmarks.msi.push(point);
+            if(guide)state.pickMode='he';
             landmarksChanged();
         });
 
@@ -17572,7 +17613,8 @@ const Wizards = {
             const autoCurrent = () => stillOpen() && autoToken === autoGeneration;
             autoBtn.disabled = true;
             autoBox.style.display = '';
-            if(workspace && workspace.openDetails)workspace.openDetails();
+            if(guide)guide.proposal.showModal();
+            else if(workspace && workspace.openDetails)workspace.openDetails();
             autoBox.innerHTML = "<span style=\"color:#64748b;\" data-i18n=\"組織シルエットを抽出しています…\">組織シルエットを抽出しています…</span>";
             // Let the message paint before the synchronous solve blocks the thread.
             await new Promise(r => requestAnimationFrame(() => r()));
@@ -17589,7 +17631,10 @@ const Wizards = {
                     : (panel.imageSources && panel.imageSources[state.msiKey]);
                 await waitForImg(ticImg);
                 if (!autoCurrent()) return;
-                const displayMask = msiTissueMaskForAlign(sec, panel, state.msiKey, ticImg, displayedKeep);
+                const fitMask=guide&&!displayedKeep&&ticImg
+                    ?await alignmentKeepFor(state.msiKey,ticImg.naturalWidth,ticImg.naturalHeight,autoCurrent):displayedKeep;
+                if(!autoCurrent())return;
+                const displayMask = msiTissueMaskForAlign(sec, panel, state.msiKey, ticImg, fitMask);
                 const msiM = msiMaskInLegacyRaster(displayMask, sec, alignmentMsiKey(), ALIGN_DICE_MAX_EDGE);
                 if (!msiM) throw new Error((globalThis.AppI18n ? AppI18n.t("MSI から組織領域を抽出できませんでした (背景除去の閾値を確認してください)") : 'MSI から組織領域を抽出できませんでした (背景除去の閾値を確認してください)'));
                 // If both physical pitches are known the scale is not a free
@@ -17669,6 +17714,13 @@ const Wizards = {
                   + `<button type="button" class="btn" data-auto-cancel data-i18n="取消">取消</button>`
                   + `</div></div>`;
 
+                if(guide){
+                    AlignTools.compare(autoBox,heM,msiM,invertAffine(Tcur),invertAffine(Tauto));
+                    const info=document.createElement('p');
+                    info.textContent=state.layerKey+' / '+(sourceLabels.get(fidOf(state.msiKey))||alignmentMsiKey())+
+                        RegistrationView.say('　測定全体の組織マスクを使用','  Whole-measurement mask');
+                    autoBox.prepend(info);
+                }
                 const meta = {
                     method: 'silhouette-v1',
                     dice: auto.dice,
@@ -17681,6 +17733,7 @@ const Wizards = {
                 autoBox.querySelectorAll('[data-auto-apply]').forEach(btn => {
                     btn.addEventListener('click', () => {
                         if (!autoCurrent()) return;
+                        if(guide){guide.proposal.close();workspace.setMode('overlay');}
                         const which = btn.getAttribute('data-auto-apply');
                         if (which === 'hybrid' && hybrid) {
                             applyAlignState(hybrid, Object.assign({}, meta, { blended: true }));
@@ -17693,6 +17746,7 @@ const Wizards = {
                 });
                 const cancelAuto = autoBox.querySelector('[data-auto-cancel]');
                 if (cancelAuto) cancelAuto.addEventListener('click', () => {
+                    guide?.proposal.close();
                     autoBox.style.display = 'none';
                     autoBox.innerHTML = '';
                 });
@@ -17716,14 +17770,26 @@ const Wizards = {
             updatePreview();
         });
 
-        const buildSavePayload = () => {
+        const buildSavePayload = (batch) => {
             captureCurrent();
             const target = Object.assign({}, realSec, {meta:clone(realSec.meta || {})});
             applySectionAlignment(target, baseAlignment);
             target.meta.alignment = target.meta.alignment || {};
             target.meta.world_coords = target.meta.world_coords || {};
             const wc = target.meta.world_coords;
-            const serialized = session.serialize();
+            const serialized = session.serialize(saveScope());
+            if (guided && (!serialized.entries.length || !activeFrame?.confirmed || activeDraft.context.scope!=='source'))
+                throw new Error(RegistrationView.say('保存対象を確認してください','Check the selected measurement.'));
+            if(batch) {
+                const source = serialized.entries[0];
+                if (source.context.scope!=='source') throw new Error('Invalid copy scope');
+                for (const target of batch) {
+                    const record = transforms.upgrade({...clone(source.state),landmarks:{he:[],msi:[]},
+                        autoAligned:null},'manual');
+                    serialized.entries.push({...source,context:{...source.context,frame:target.frame,channel:target.key},
+                        state:record});
+                }
+            }
             const registeredFrames = serialized.entries.some(entry=>entry.context.scope==='shared'||entry.context.scope==='group')
                 ? allMsiKeys.map(key=>alignmentFrameDescriptor(sec,key,panel)) : [];
             for (const entry of serialized.entries) {
@@ -17798,7 +17864,7 @@ const Wizards = {
                 if(record.renderContract===transforms.RENDER_CONTRACT)target.meta.alignmentFrameVersion='msi-alignment-frame-v2';
                 else if(!target.meta.alignmentFrameVersion)target.meta.alignmentFrameVersion='msi-alignment-frame-v1';
             }
-            target.meta.alignmentMsiKey = state.msiKey;
+            target.meta.alignmentMsiKey = guided?alignmentMsiKey():state.msiKey;
             target.meta.alignmentSourceMode = state.sourceMode;
             target.meta.alignmentHeKey = state.layerKey;
             if (sec.meta.perSourceAlign != null) target.meta.perSourceAlign = sec.meta.perSourceAlign;
@@ -17820,6 +17886,8 @@ const Wizards = {
         const origClose = card._close;
         card._close = val => {
             if (closed || (saving && val !== 'saved')) return;
+            if (guide && val !== 'saved' && !guide.canLeave()) return;
+            if (guide) guide.destroy();
             closed = true; ++selectionGeneration; ++thumbGeneration; ++autoGeneration;
             if (rafId) cancelAnimationFrame(rafId);
             for (const cleanup of cleanups.splice(0)) { try { cleanup(); } catch (_) {} }
@@ -17830,20 +17898,43 @@ const Wizards = {
             origClose(val === 'saved' ? 'saved' : null);
         };
         const onEscape = ev => {
-            if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); card._close(null); }
+            if (ev.key === 'Escape') {
+                if(guide?.dismiss(ev))return;
+                ev.preventDefault(); ev.stopImmediatePropagation?.();ev.stopPropagation(); card._close(null);
+            }
         };
         card.addEventListener('keydown',onEscape);
         cleanups.push(()=>card.removeEventListener('keydown',onEscape));
         saveBtn.addEventListener('click', async () => {
             if (!imagesReady || !stillOpen() || saving) return;
             captureCurrent();
+            const batch=selectionBatch;
+            selectionBatch=null;
+            if(guided && (!activeDraft || !session.isDirty(activeDraft.key)) && !batch)return;
+            if(guided && batch)session.forceCommit();
             if(typeof RegistrationUI!=='undefined'){
-                const common=new Set(session.serialize().entries.filter(e=>e.context.scope==='shared').map(e=>e.context.layerKey));
+                const common=new Set(session.serialize(saveScope()).entries.filter(e=>e.context.scope==='shared').map(e=>e.context.layerKey));
                 for(const layer of common)if(!RegistrationUI.confirmAll(sec,layer))return;
             }
             saving = true; setLoading(!imagesReady);
             try {
-                const {payload, editedLocations} = buildSavePayload();
+                const {payload, editedLocations} = buildSavePayload(batch);
+                const validBase=()=>!guided||(
+                    MsiAlignmentSession.stableKey(captureSectionAlignment(realSec))===MsiAlignmentSession.stableKey(baseAlignment)&&
+                    liveImageAndSources());
+                const liveImageAndSources=()=>{
+                    const image=realSec.images?.[state.layerKey];
+                    if(!image||alignmentImageIdentity(image)!==activeDraft.context.imageIdentity)return false;
+                    return [{key:alignmentMsiKey(),frame:activeFrame},...(batch||[])].every(({key,frame})=>{
+                        const now=alignmentFrameDescriptor(sec,key,panel);
+                        return realSec.msiSeries?.[key]&&now.confirmed&&now.key===frame.key&&
+                            MsiSpatialGroups.memberKey(realSec.msiSeries[key])===memberOf(key);
+                    });
+                };
+                const assertBase=()=>{
+                    if(!validBase())throw new Error(RegistrationView.say('編集中に補正が更新されました。再読み込みしてください。','Alignment changed. Reload first.'));
+                };
+                assertBase();
                 if (shareAlign) {
                     if(Object.values(payload.alignment||{}).some(layer=>Object.keys(layer.byGroup||{}).length)) {
                         if(typeof ensureSpatialServerSupport!=='function')throw new Error((globalThis.AppI18n ? AppI18n.t("共通座標の保存機能を確認できません。画面を更新してください。") : '共通座標の保存機能を確認できません。画面を更新してください。'));
@@ -17862,6 +17953,8 @@ const Wizards = {
                     // A failed write never exposes draft settings to autosave/publish.
                     if (App._flushSave && await App._flushSave() === false) throw new Error((globalThis.AppI18n ? AppI18n.t("先の編集を保存できませんでした") : '先の編集を保存できませんでした'));
                     if (!stillOpen()) return;
+                    assertBase();
+                    const storageRevision=baseProject.storageRevision;
                     const savedSection = Object.assign({},realSec,{meta:clone(realSec.meta || {})});
                     applySectionAlignment(savedSection,payload);
                     if(sec.meta.spatialGroups)savedSection.meta.spatialGroups=clone(sec.meta.spatialGroups);
@@ -17870,6 +17963,9 @@ const Wizards = {
                     });
                     if (savedProject.shareInfo && savedProject.shareInfo.slug) savedProject.__publishPending = true;
                     await ProjectStorage.putProject(savedProject);
+                    if (guided && storageRevision!==baseProject.storageRevision)
+                        throw new Error(RegistrationView.say('保存中に更新されました。再読み込みしてください。','Project changed during save. Reload first.'));
+                    assertBase();
                     if (baseProject.storageRevision === savedProject.storageRevision - 1) baseProject.storageRevision = savedProject.storageRevision;
                     if (!stillOpen()) return;
                     applySectionAlignment(realSec,payload);
@@ -17882,7 +17978,17 @@ const Wizards = {
                     if(typeof Toolbar!=='undefined'&&Toolbar.refreshRotation)Toolbar.refreshRotation();
                 } catch (_) {}
                 try { panel.refreshSectionLabel && panel.refreshSectionLabel(); } catch (_) {}
-                card._close('saved');
+                if(!guided)card._close('saved');
+                else {
+                    baseAlignment=captureSectionAlignment(realSec);
+                    if (shareAlign) baseShareVersion=getShareAlignmentVersion(realSec);
+                    applySectionAlignment(sec,clone(baseAlignment));
+                    session.acknowledge([activeDraft.key],baseAlignment);
+                    state.seedVerified=true;
+                    activeDraft.state.seedVerified=true;
+                    if (!shareAlign)showToast(guide.savedMessage(batch));
+                    guide.refresh();
+                }
             } catch (error) {
                 if (stillOpen()) showToast((globalThis.AppI18n ? AppI18n.t("位置合わせを保存できませんでした。作業中の内容は保持されています: {0}", [(error.message || error)]) : '位置合わせを保存できませんでした。作業中の内容は保持されています: '+(error.message || error)),8000);
             } finally {
@@ -17897,6 +18003,12 @@ const Wizards = {
             if (!imagesReady || heImg.dataset.ready !== 'true' || msiImg.dataset.ready !== 'true') return;
             const source = panel.imageSources[state.layerKey], key = alignmentMsiKey(), T = currentMatrix();
             if (!source || !source.naturalWidth || !T) return;
+            if(typeof guide!=="undefined"&&guide){
+                const raw=isTicKey(state.msiKey)?computeSyntheticTicForKey(state.msiKey):panel.imageSources[state.msiKey];
+                if(!display||!raw)return;
+                AlignTools.overlay(ctx,source,display,width,height,T,msiLayerSourceGeometry(sec,key),guide.blink(),opacity);
+                return;
+            }
             const geometry = msiDisplayGeometryChanged(sec,key) && msiLegacyRasterSize(sec,key)
                 ? msiLayerSourceGeometry(sec,key) : null;
             const view = alignmentOverlayGeometry(source, T, sectionTransform('he').matrix, msiImg, geometry, width, height);
@@ -17934,8 +18046,50 @@ const Wizards = {
                 onViewChange:()=>{ if(stillOpen())renderLandmarks(); },
                 onClose:()=>card._close(null)
             });
+            if(guided){
+                guide=AlignGuide.mount({card,workspace,section:sec,panel,state,session,
+                    get:()=>({key:alignmentMsiKey(),ready:imagesReady&&!saving&&stillOpen(),saving,
+                        T:currentMatrix(),draft:activeDraft,frame:activeFrame}),
+                    change:changeSelection,limit:v=>{locked=v;},
+                    mark:()=>{state.pickMode=state.landmarks.he.length>state.landmarks.msi.length?'msi':'he';},
+                    undo:()=>{
+                        const {he,msi}=state.landmarks;
+                        if(he.length===msi.length){he.pop();msi.pop();}
+                        else (he.length>msi.length?he:msi).pop();
+                        state.pickMode='he';landmarksChanged();
+                    },
+                    apply:T=>{
+                        if(!imagesReady||saving||!stillOpen())return;
+                        Object.assign(state,transforms.upgrade({...state,T_he_to_msi:T},'manual'),{seedVerified:true});
+                        setFitMessage('');syncUiFromState();updatePreview();
+                    },
+                    copy:record=>{
+                        if(!imagesReady||saving||activeDraft?.context.scope!=='source')return;
+                        const c=transforms.upgrade({...clone(record),landmarks:{he:[],msi:[]}},'manual');
+                        Object.assign(state,MsiAlignmentSession.alignmentState(c),{seedVerified:true,pickMode:'none'});
+                        setFitMessage('');captureCurrent();session.forceCommit();
+                        syncUiFromState();renderLandmarks();updatePreview();
+                    },
+                    abortAuto:()=>{++autoGeneration;autoBox.replaceChildren();autoBtn.disabled=!imagesReady||saving;},
+                    commitBatch:batch=>{
+                        if(!imagesReady||saving||!batch.length)return;
+                        if(saveBtn.disabled){session.forceCommit();guide.refresh();}
+                        selectionBatch=batch;saveBtn.click();selectionBatch=null;
+                    },
+                    windowChanged:async()=>{
+                        if(!imagesReady||saving||!stillOpen())return;
+                        const gen=selectionGeneration;
+                        try{
+                            await populateThumbs();
+                            if(gen!==selectionGeneration||!stillOpen())return;
+                            workspace.refresh();workspace.requestComposite();renderLandmarks();
+                        }catch(err){if(stillOpen()&&gen===selectionGeneration)setLoading(true,err.message);}
+                    }
+                });
+            }
             await changeSelection(state.layerKey,state.msiKey,state.sourceMode);
-            if(stillOpen()&&typeof RegistrationUI!=='undefined'){
+            if(guide&&request.review)guide.show('measurement');
+            if(!guided&&stillOpen()&&typeof RegistrationUI!=='undefined'){
                 RegistrationUI.controls({card,state,request,setLock:value=>{locked=value;},isReady:()=>imagesReady&&!saving,
                     copy:record=>{
                         if(!activeFrame?.confirmed||activeDraft?.context?.scope!=='source'||!imagesReady||saving)return false;
@@ -23698,7 +23852,7 @@ const Toolbar = {
         this.addMsiBtn = document.getElementById('tb-add-msi');
         this.addRawBtn = document.getElementById('tb-add-raw');
         this.alignHeIfBtn = document.getElementById('tb-align-heif');
-        document.getElementById('tb-coordinate')?.addEventListener('click',()=>RegistrationUI.open(this.activePanel()));
+
         this.alignChoiceSel = document.getElementById('tb-align-choice');
         this.alignShareDelBtn = document.getElementById('tb-align-share-del');
         this.delBtn = document.getElementById('tb-del-section');
@@ -23723,7 +23877,7 @@ const Toolbar = {
             const p = this.activePanel(); if (p) Wizards.openRawWizard(p);
         });
         if (this.alignHeIfBtn) this.alignHeIfBtn.addEventListener('click', () => {
-            const p = this.activePanel(); if (p) Wizards.openAlignmentModal(p);
+            const p = this.activePanel(); if (p) RegistrationUI.open(p);
         });
         // 共有先: master が登録した位置合わせと、共有先が合わせ直した位置合わせを
         // 行き来する。どちらを見るかは**この端末の選択**なので localStorage。

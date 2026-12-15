@@ -148,7 +148,8 @@
             }
             for(const link of src.meta?.sectionLinks||[]){
                 const links=t.meta.sectionLinks||(t.meta.sectionLinks=[]);
-                const existing=links.find(r=>r.refId===link.refId&&same(r.keys,link.keys));
+                const existing=links.find(r=>r.refId===link.refId&&(same(r.keys,link.keys)||
+                    (r.version===2&&link.version===2&&Array.isArray(r.ids)&&same(r.ids,link.ids))));
                 if(existing&&!same(existing,link))fail('切片間の位置合わせが競合しています。',id);
                 if(!existing)links.push(copy(link));
             }

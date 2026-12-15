@@ -248,9 +248,30 @@
             for (const draft of this._drafts.values()) this._recordEdit(draft);
             return {version: 'msi-alignment-drafts-v1', sectionId: this.sectionId,
                 entries: this.entries({dirtyOnly: opts.dirtyOnly !== false})
+                    .filter(draft => !opts.keys || opts.keys.has(draft.key))
                     .sort((a, b) => a.editRevision - b.editRevision).map(draft => ({key: draft.key,
                     editRevision: draft.editRevision,
                     context: clone(draft.context), frameKey: draft.frameKey, state: alignmentState(draft.state)}))};
+        }
+        // Acknowledge only the write that completed. The next save must start
+        // from its payload, including the newly persisted sibling frames.
+        acknowledge(keys, payload) {
+            this._assertOpen();
+            this._initial = clone(payload);
+            const committed = new Set(keys);
+            for (const draft of this._drafts.values()) {
+                if (committed.has(draft.key)) {
+                    const signature = stableKey(alignmentState(draft.state));
+                    this._baselines.set(draft.key, signature);
+                    this._observed.set(draft.key, signature);
+                    this._forced.delete(draft.key);
+                } else if (!this.isDirty(draft.key)) {
+                    // A clean draft could now resolve a different inherited transform.
+                    this._drafts.delete(draft.key);
+                    this._baselines.delete(draft.key);
+                    this._observed.delete(draft.key);
+                }
+            }
         }
         original() { return clone(this._initial); }
         cancel() {

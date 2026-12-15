@@ -128,5 +128,25 @@
         const errors=pairs.map(([p,q])=>{const r=point(T,...p);return Math.hypot(r[0]-q[0],r[1]-q[1]);});
         return {T,errors,rmse:Math.sqrt(errors.reduce((s,e)=>s+e*e,0)/errors.length),max:Math.max(...errors)};
     }
-    return Object.freeze({identity,inverse,product,point,geometry,plane,between,footprint,coverage,fit});
+    // The final transform can include corrections made after fitting. Do
+    // not solve the landmarks again when loading a version 2 comparison.
+    function evaluate(T,pairs) {
+        if(!inverse(T)||!Array.isArray(pairs)||pairs.length>100||
+            !pairs.every(r=>Array.isArray(r)&&r.length===2&&r.every(p=>
+                Array.isArray(p)&&p.length===2&&p.every(Number.isFinite))))return null;
+        const errors=pairs.map(([p,q])=>{
+            const xy=point(T,...p);return Math.hypot(xy[0]-q[0],xy[1]-q[1]);
+        });
+        if(!errors.every(Number.isFinite))return null;
+        return {T,errors,rmse:errors.length?Math.hypot(...errors)/errors.length**.5:null,
+            max:errors.length?Math.max(...errors):null};
+    }
+    function restoreLink(link,ids,grids){
+        const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+        if(!link||!equal(link.ids,ids)||!Array.isArray(link.pairs)||link.pairs.length>100)return null;
+        if(link.version===1)return fit(link.pairs,link.mode,link.mirror);
+        if(link.version!==2||!equal(link.grids,grids)||link.basis!=='image-edges-v1')return null;
+        return evaluate(link.T,link.pairs);
+    }
+    return Object.freeze({identity,inverse,product,point,geometry,plane,between,footprint,coverage,fit,evaluate,restoreLink});
 });

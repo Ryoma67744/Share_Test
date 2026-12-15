@@ -3,6 +3,10 @@
 module.exports=async(page,assert)=>{
     await page.evaluate(async()=>{
         const p=App.panels.get(App.project.sections[0].id);
+        const photo=document.createElement('canvas');photo.width=80;photo.height=240;
+        const ctx=photo.getContext('2d');ctx.fillStyle='#ba2561';ctx.fillRect(36,0,9,240);
+        await p.addImageLayer('HE_STAIN_2',await new Promise(resolve=>photo.toBlob(resolve)),'image/png');
+        p.section.meta.alignmentHeKey='HE_STAIN';
         const rows=['x,y,signal'];
         for(let y=0;y<240;y++)for(let x=0;x<80;x++)rows.push([x,y,Math.abs(x-40)<5?90:2].join(','));
         const file=new File([rows.join('\n')+'\n'],'positive.csv',{type:'text/csv'});
@@ -13,19 +17,66 @@ module.exports=async(page,assert)=>{
             geometryBySection:{[s.id]:meta}});
         await App._flushSave();
     });
-    const open=()=>page.locator('#tb-coordinate').click();
-    const dialog=page.locator('.reg-dialog[open]');
-    await open();
-    assert.equal(await dialog.locator('tbody tr').count(),2);
-    await dialog.locator('tbody button').last().click();
-    await page.locator('.reg-controls').waitFor();
-    await page.locator('.reg-controls button').click();
-    assert.equal(await page.locator('.reg-controls select').first().inputValue(),'translation');
+    const open=async()=>{await page.locator('#tb-align-heif').click();};
+    const dialog=page.locator('.aw-review');
+    const close=()=>page.locator('.aw [data-modal-cancel]').click();
+    const ready=()=>page.waitForFunction(()=>document.querySelector('.aw [data-msi-img]')?.dataset.ready==='true');
+    const value=async(sel,v)=>page.locator(sel).evaluate((e,v)=>{e.value=v;e.dispatchEvent(new Event('input'));},v);
+    await open();await ready();
+    assert.equal(await page.locator('#tb-coordinate').count(),0);
+    assert.equal(await page.locator('.aw [data-measure]').count(),2);
+    const key=page.locator('[data-align-msi]'),windowMax='.aw-bar .aw-range input[type=number]:last-of-type';
+    const matrix=()=>page.locator('[data-he-img]').getAttribute('data-t-matrix');
+    const originalMatrix=await matrix();
+    const stored=()=>page.evaluate(()=>{
+        const s=App.project.sections[0],p=App.panels.get(s.id);
+        return ['MSI_A','MSI_C'].map(k=>p._resolveTHeToMsi('HE_STAIN',k));
+    });
+    const before=await stored();
+    await value(windowMax,55);await ready();
+    await page.locator('[data-align-otsu]').check();await ready();
+    await key.selectOption('MSI_B');await ready();
+    await key.selectOption({index:0});await ready();
+    assert.match(await key.inputValue(),/TIC/);
+    await key.selectOption('MSI_A');await ready();
+    assert.equal(await page.locator(windowMax).inputValue(),'55');
+    assert.equal(await matrix(),originalMatrix);
+    assert.ok(await page.locator('[data-save]').isDisabled(),'display changes alone cannot save');
+    const fromX=Number(await page.locator('[data-offx-num]').inputValue());
+    await value('[data-offx-num]',fromX+2);
+    const dirtyMatrix=await matrix();
+    await page.locator('.aw [data-measure=MSI_C]').click();await ready();
+    assert.ok(!await page.locator('[data-align-otsu]').isChecked());
+    const layer=page.locator('[data-align-layer]');
+    await layer.selectOption('HE_STAIN_2');await ready();
+    const originalCandidate=await matrix();
+    await page.locator('[data-auto-align]').click();
+    await page.locator('.aw-proposal .aw-candidates').waitFor();
+    assert.equal(await page.locator('.aw-candidates canvas').count(),2);
+    await page.keyboard.press('Escape');
+    assert.equal(await matrix(),originalCandidate,'Escape rejects the candidate only');
+    await layer.selectOption('HE_STAIN');await ready();
+    await page.locator('.aw [data-copy]').click();
+    assert.ok(await page.locator('.aw [data-auto-align]').isVisible());
     const x=page.locator('[data-offx-num]');
     const original=Number(await x.inputValue());
-    await x.evaluate((e,v)=>{e.value=v;e.dispatchEvent(new Event('input'));e.dispatchEvent(new Event('change'));},original+4);
+    await value('[data-offx-num]',original+4);
     await page.locator('[data-save]').click();
-    await dialog.waitFor();
+    await page.waitForFunction(()=>document.querySelector('.aw [data-measure=MSI_C] .done'));
+    const after=await stored();
+    assert.deepEqual(after[0],before[0],'target-only save leaves first measurement unchanged');
+    assert.notDeepEqual(after[1],before[1]);
+    await page.locator('.aw [data-measure=MSI_A]').click();await ready();
+    assert.equal(await matrix(),dirtyMatrix,'the other pending draft remains intact');
+    assert.ok(await page.locator('[data-align-otsu]').isChecked());
+    await value('[data-offx-num]',fromX);
+    if(await page.locator('[data-save]').isEnabled()){
+        await page.locator('[data-save]').click();
+        await page.waitForFunction(()=>document.querySelector('.aw [data-measure=MSI_A] .done'));
+    }
+    assert.deepEqual((await stored())[1],after[1],'later save preserves earlier target');
+    await page.locator('[data-review]').click();
+    assert.equal(await dialog.locator('tbody tr').count(),2);
     await dialog.locator('.reg-card input[type=checkbox]').first().check();
     // Identical grid metadata does not establish anatomical correspondence.
     // Before review only the source may receive labels in the archive.
@@ -35,9 +86,9 @@ module.exports=async(page,assert)=>{
         return tables.map(t=>t.csvText.split('example').length-1).sort((a,b)=>a-b);
     });
     assert.deepEqual(await labels(),[0,16]);
-    await open();await dialog.locator('.reg-rois input').check();
+    await page.locator('[data-review]').click();await dialog.locator('.reg-rois input').check();
     await dialog.locator('button.reg-ok').click();await dialog.waitFor({state:'hidden'});
-    assert.deepEqual(await labels(),[16,16]);
+    assert.deepEqual(await labels(),[16,16]);await close();
     const model=await page.evaluate(()=>{
         const p=App.panels.get(App.project.sections[0].id),m=p._registration;
         return [m?.rows.length,m?.all.get('MSI_C')?.map?.map(40,100),m?.ref.key];
@@ -69,16 +120,25 @@ module.exports=async(page,assert)=>{
         await p.addImageLayer('HE_STAIN',await new Promise(r=>c.toBlob(r)),'image/png');
         App.setActiveSection(s.id);await App._flushSave();return App.project.id;
     });
-    const compare=async()=>{await open();await dialog.locator('nav button').last().click();await dialog.locator('canvas[data-next=true]').waitFor();};
+    const compare=async()=>{await open();if(await page.locator('.aw').count())await page.locator('[data-tab=sections]').click();await dialog.locator('canvas[data-next=true]').waitFor();};
     await compare();
+    const channelLeft=dialog.locator('.reg-pane select').first();
+    await channelLeft.selectOption('MSI_A');
+    await dialog.locator('.reg-pane .aw-range').first().waitFor();
+    await channelLeft.selectOption('MSI_B');
+    await page.waitForFunction(()=>!document.querySelector('[data-cross-auto]').disabled);
+    await channelLeft.selectOption('HE_STAIN');
+    await page.waitForFunction(()=>!document.querySelector('[data-cross-auto]').disabled);
     for(const [x,y] of [[.48,.38],[.53,.57],[.49,.62]]){
         for(let i=0;i<2;i++){
-            const canvas=dialog.locator('.reg-panes canvas').nth(i);
+            const canvas=dialog.locator('.reg-panes canvas.reg-canvas').nth(i);
             const b=await canvas.boundingBox();
             await canvas.click({position:{x:b.width*(x+i*.02),y:b.height*y}});
         }
     }
     assert.match(await dialog.locator('.reg-aside b').last().innerText(),/RMSE/);
+    await value('.reg-aside .aw-offsets label:first-child input[type=number]',1);
+    const quality=await dialog.locator('.reg-aside b').last().innerText();
     await dialog.locator('button.reg-ok').click();await dialog.waitFor({state:'hidden'});
     assert.notEqual(await page.evaluate(()=>App._flushSave()),false);
     await page.waitForFunction(()=>!App.saveTimer&&!App._saveInflight);
@@ -90,7 +150,8 @@ module.exports=async(page,assert)=>{
         return [a.meta.registration.enabled,link.pairs.length,link.rmse,link.refId===a.id];
     });
     assert.ok(result[0]&&result[1]===3&&result[2]<2&&result[3],JSON.stringify(result));
-    await compare();assert.match(await dialog.locator('.reg-aside b').last().innerText(),/RMSE/);
-    await dialog.locator('header button').click();
+    await compare();
+    assert.equal(await dialog.locator('.reg-aside b').last().innerText(),quality,'manual correction survives reload');
+    await page.locator('dialog.reg-dialog>header button').click();
     console.log('PASS per-file correction and separate-section landmark registration survive reload');
 };

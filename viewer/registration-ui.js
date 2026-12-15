@@ -97,37 +97,46 @@ const RegistrationUI=(()=>{
         if(!img?.naturalWidth||panel._destroyed)throw new Error(t('画像を読み込めません。表示中の切片を確認してください。','Could not load the image. Check the visible sections.'));
         return img;
     }
-    function open(panel,start='measurement') {
+    function open(panel,start='edit'){
         if(!panel||!App.project){showToast(t('先に切片を選択してください','Choose a section first'));return;}
-        const project=App.project,d=node('dialog',document.body,null,'reg-dialog');
-        d.setAttribute('aria-label',t('座標登録','Registration'));
-        const head=node('header',d);node('h2',head,t('座標登録','Registration'));
-        const picking=node('b',head);
-        const pick=choice(head,project.sections.map(s=>[s.id,sectionName(s)]),panel.section.id,t('調整する切片','Moving section'));
-        button(head,t('閉じる','Close'),()=>d.close());
-        const nav=node('nav',d);
-        const tabs=[['measurement',t('同じ切片 ｜ 測定を合わせる','Same section · Align measurements')],
-            ['sections',t('別の切片 ｜ 対応点で合わせる','Different sections · Match landmarks')]];
-        let tab=start,generation=0,timer,dirty=false;
-        const leave=()=>!dirty||confirm(t('未保存の変更を破棄しますか？','Discard unsaved changes?'));
-        const buttons=tabs.map(([id,name])=>button(nav,name,()=>{if(tab!==id&&leave()){tab=id;render();}}));
+        return Wizards.openAlignmentModal(panel,{guided:true,review:start==='measurement'});
+    }
+    function comparisonOnly(panel){
+        const dlg=node('dialog',document.body,null,'reg-dialog');
+        const head=node('header',dlg);
+        node('h2',head,t('Align　別の切片を比較','Align · Compare sections'));
+        button(head,t('閉じる','Close'),()=>{if(ui.leave())dlg.close();});
+        const target=div(dlg,'reg-dialog aw-review');
+        note(dlg,t('同じ切片の位置合わせには HE / IF と MSI の両方を追加してください。','Add HE / IF and MSI for same-section alignment.'));
+        dlg.showModal();
+        const ui=embed(panel,'sections',target,()=>dlg.close());
+        dlg.oncancel=e=>{if(!ui.leave())e.preventDefault();};
+        return new Promise(resolve=>{dlg.onclose=()=>{ui.destroy();dlg.remove();resolve();};});
+    }
+    function embed(panel,tab,d,finish,adjust){
+        const project=App.project,head=node('header',d),picking=node('b',head);
+        const pick=choice(head,project.sections.map(s=>[s.id,sectionName(s)]),panel.section.id,t('動かす切片','Moving section'));
+        pick.hidden=tab!=='sections';
+        if(tab==='measurement')button(head,t('位置合わせに戻る','Back to alignment'),()=>{if(leave())finish();});
         const body=div(d,'reg-body');
-        let original=panel.section.id;
-        pick.onchange=()=>{if(!leave()){pick.value=original;return;}original=pick.value;render();};
+        let original=panel.section.id,generation=0,timer,dirty=false,live=true;
+        const leave=()=>!d.inert&&(!dirty||confirm(t('未保存の変更を破棄しますか？','Discard unsaved changes?')));
         const clear=()=>{generation++;clearInterval(timer);};
-        d.onclose=()=>{clear();d.remove();};
-        d.oncancel=e=>{if(d.inert||!leave())e.preventDefault();};
-        head.lastChild.addEventListener('click',e=>{if(!leave())e.stopImmediatePropagation();},true);
-        d.showModal();render();
-        function render(){
-            clear();dirty=false;
-            picking.textContent=tab==='sections'?t('動かす切片','Moving section'):t('対象の切片','Section');
+        pick.onchange=()=>{if(!leave()){pick.value=original;return;}original=pick.value;render();};
+        render();
+        return {leave,destroy(){live=false;clear();d.replaceChildren();}};
+        function render(swap){
+            clear();dirty=!!swap&&!swap.prior;
+            picking.textContent=tab==='sections'?t('右・動かす切片','Right · Moving section'):sectionName(panel.section);
             const n=generation,section=project.sections.find(s=>s.id===pick.value);
             panel=App.panels.get(pick.value);
-            const current=()=>d.open&&generation===n&&App.project===project&&project.sections.includes(section)&&panel===App.panels.get(pick.value);
-            buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(tab===tabs[i][0])));
+            const current=()=>live&&generation===n&&App.project===project&&project.sections.includes(section)&&panel===App.panels.get(pick.value);
             body.replaceChildren();
-            if(!panel||!section){note(body,t('対象の切片を表示してから開いてください。','Make this section visible first.'));return;}
+            if(!panel||!section){
+                button(body,t('表示して読み込む','Show and load'),()=>{
+                    App.sectionVisibility().change([pick.value],true);render();
+                });return;
+            }
             const message=div(body,'reg-warning');
             const error=e=>{if(current())message.textContent=e?.message||String(e);};
             const run=f=>async e=>{
@@ -155,14 +164,16 @@ const RegistrationUI=(()=>{
                 project.storageRevision=draft.storageRevision;
                 section.meta=copy.meta;dirty=false;App.queueSave(0);
                 panel.setupCanvasSize();panel.drawAllRois();App.renderAnalysis();
-                d.close();showToast(t('座標設定を保存しました','Registration saved'));
+                d.inert=false;finish();showToast(t('設定を保存しました','Saved'));
             }
-            const env={body,project,panel,section,current,error,run,save,writable,dialog:d,changed:()=>dirty=true,leave:()=>{if(!leave())return false;dirty=false;return true;},
+            const env={body,project,panel,section,current,error,run,save,writable,adjust,swap,reverse:data=>{
+                    original=pick.value=data.moving;render(data);
+                },changed:()=>dirty=true,leave:()=>{if(!leave())return false;dirty=false;return true;},
                 tick:fn=>{clearInterval(timer);if(fn)timer=setInterval(fn,600);}};
             if(tab==='sections')comparison(env);else measurements(env);
         }
     }
-    function measurements({body,project,panel,section:s,current,error,run,save,writable,dialog,changed,tick,leave}){
+    function measurements({body,project,panel,section:s,current,error,run,save,writable,adjust,changed,tick,leave}){
         const prior=V.prefs(s),keys=V.keys(s);
         div(body,'reg-step',t('1　HEを選ぶ　 →　 2　測定ごとに位置合わせ　 →　 3　重なりを確認して保存','1   Choose HE     →     2   Align each measurement     →     3   Check and save'));
         const top=line(body);
@@ -212,11 +223,7 @@ const RegistrationUI=(()=>{
                 node('td',tr,q?decimal(q.rmse_px)+' px · '+q.n+t('組',' pairs'):t('未評価','Unrated'));
                 button(node('td',tr),t('調整','Adjust'),run(async()=>{
                     if(!leave())return;
-                    const opts={key:row.key,he:he.value,lock:'translation'};
-                    if(!row.plane)opts.lock='free';
-                    dialog.close();
-                    await Wizards.openAlignmentModal(panel,opts);
-                    if(App.project===project&&!panel._destroyed)open(panel);
+                    adjust(row.key,he.value);
                 }));
             }
             refresh();
@@ -337,25 +344,50 @@ const RegistrationUI=(()=>{
         }
         if(extra){ctx.save();apply(ctx,base);extra(ctx);ctx.restore();}
     }
-    function comparison({body,section,project,panel,save,current,run,error,writable,tick,changed,leave}){
-        const refs=project.sections.filter(s=>s!==section&&App.panels.has(s.id));
+    function comparison({body,section,project,panel,save,current,run,error,writable,tick,changed,leave,swap,reverse}){
+        const C=AlignComparisonImages,reader=C.create();
+        const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+        const refs=project.sections.filter(s=>s!==section);
         if(!refs.length){note(body,t('比較したい2切片を「表示切替」で表示してください。','Make two sections visible first.'));return;}
         const hint=div(body,'reg-step');
         const range=div(body,'reg-card'),selection=line(range);
         node('b',selection,t('固定する切片','Fixed section'));
         const links=Array.isArray(section.meta?.sectionLinks)?section.meta.sectionLinks:[];
         const matches=(l,s)=>l.refId===s.id||l.refId===MsiSpatialGroups.sectionKey(s);
-        const ref=choice(selection,refs.map(s=>[s.id,sectionName(s)]),refs.find(s=>links[0]&&matches(links[0],s))?.id,t('固定する切片','Fixed section'));
+        const ref=choice(selection,refs.map(s=>[s.id,sectionName(s)]),swap?.fixed||refs.find(s=>links[0]&&matches(links[0],s))?.id,t('固定する切片','Fixed section'));
         node('b',selection,t('動かす切片','Moving section')+' · '+sectionName(section));
         note(range,t('切片間の比較専用です。組織の対応点を左右で指定します。ROI・測定値・各切片のHE補正は変更されません。','Compare two sections with paired landmarks. This does not transfer ROIs or change raw data or HE alignment.'));
         const saved=note(range,'');
         const panes=div(body,'reg-panes'),left=div(panes,'reg-pane'),right=div(panes,'reg-pane');
         const lines=[line(left),line(right)];
         const canvases=[imageCanvas(left),imageCanvas(right)];
+        const fields=[left,right].map((pane,i)=>{
+            const controls=line(pane);
+            const mask=checkbox(controls,t('背景を非表示（Otsu）','Hide background (Otsu)'),false);
+            const ranges=AlignTools.range(controls,()=>{if(valid()){color(i);paint();}});
+            mask.onchange=()=>{if(valid()){
+                const data=sources[i];data.setMask(mask.checked);load(true);
+            }};
+            return {controls,mask,ranges};
+        });
+        const sync=checkbox(selection,t('同じ分子に連動','Link matching ions'),false);
+        const showBoth=button(selection,t('表示して読み込む','Show and load'),()=>{
+            App.sectionVisibility().change([section.id,fixed.id],true);select();
+        });
+        const exchange=button(selection,t('左右を入れ替え','Swap sides'),()=>{
+            if(!valid()||pending)return;
+            const keys=selectors.map(e=>e.value).reverse(),ids=identities.slice().reverse();
+            const prior=fixed.meta?.sectionLinks?.find(l=>matches(l,section)&&equal(l.ids,ids));
+            if(prior&&!confirm(t('逆方向にも保存済み設定があります。逆方向の保存値を開きますか？','A reverse pair is saved. Open that saved version?')))return;
+            if(prior&&!leave())return;
+            reverse({moving:fixed.id,fixed:section.id,keys:prior?.keys||keys,prior:!!prior,
+                mode:fitMode.value,mirror:mirror.checked,pairs:pairs.map(([a,b])=>[b,a]),T:fit&&R.inverse(fit.T)});
+        });
+        exchange.dataset.swap='';
         const row=line(body),fitMode=choice(row,transforms(),'similarity',t('補正方法','Model'));
         const mirror=checkbox(row,t('左右反転','Mirror'),false);
-        const undo=button(row,t('1点戻す','Undo'),()=>{if(pending)pending=null;else pairs.pop();changed();paint();});
-        button(row,t('点をクリア','Clear'),()=>{pairs=[];pending=null;changed();paint();});
+        const undo=button(row,t('1点戻す','Undo'),()=>{if(pending)pending=null;else pairs.pop();refit();});
+        button(row,t('点をクリア','Clear'),()=>{pairs=[];pending=null;refit();});
         button(row,t('全体表示','Fit'),()=>{views=[null,null];paint();});
         note(row,t('ホイールで拡大・ドラッグで移動','Wheel to zoom · drag to pan'));
         const result=div(body,'reg-card reg-result'),out=imageCanvas(result),aside=div(result,'reg-aside');
@@ -363,18 +395,57 @@ const RegistrationUI=(()=>{
         const alpha=node('input',aside);alpha.type='range';alpha.value=55;alpha.setAttribute('aria-label',t('透明度','Opacity'));
         node('b',aside,t('重ね合わせの確認','Review alignment'));
         const score=node('b',aside),residual=note(aside,''),help=note(aside,'');
+        const adjust=AlignTools.offsets(aside,()=>{
+            if(!valid())return;
+            base=base||fit?.T||R.identity();
+            final=R.product(adjust.delta(images[0].naturalWidth,images[0].naturalHeight),base);
+            method='manual';changed();paint();
+        });
+        button(aside,t('微調整を戻す','Undo fine adjustment'),()=>{
+            if(!valid()||!base)return;
+            final=base;base=null;adjust.reset();changed();paint();
+        });
+        const propose=button(selection,t('自動整合（シルエット）','Auto-align (silhouette)'),run(async()=>{
+            if(!valid())return;
+            const n=seq;
+            const [fixedMask,movingMask]=await Promise.all(sources.map(v=>v.mask()));
+            if(!valid()||seq!==n)return;
+            const result=fixedMask&&movingMask&&autoAlignSilhouette(movingMask,fixedMask);
+            if(!result)throw new Error(t('輪郭を抽出できません。対応点を指定してください。','No usable silhouette. Use landmarks.'));
+            const next=buildHeToMsiAffine(result.state);
+            const dlg=node('dialog',body,null,'aw-proposal');
+            AlignTools.compare(dlg,fixedMask,movingMask,fit?.T||R.identity(),next);
+            if(!result.reliableRotation)note(dlg,t('回転方向を別の目印でも確認してください。','Check the rotation against an independent feature.'));
+            const actions=line(dlg);
+            button(actions,t('元のままにする','Cancel'),()=>dlg.close());
+            button(actions,t('この候補を使う','Use candidate'),()=>{
+                if(valid()&&seq===n){
+                    final=next;method='silhouette';base=null;adjust.reset();changed();paint();
+                }
+                dlg.close();
+            },'reg-ok');
+            dlg.addEventListener('keydown',e=>{if(e.key==='Escape')e.stopPropagation();});
+            dlg.onclose=()=>dlg.remove();dlg.showModal();
+        }));
+        propose.dataset.crossAuto='';
         const foot=node('footer',body);
         const png=button(foot,'PNG',()=>out.toBlob(blob=>{if(blob)download(blob,'registration-preview.png');}));
         const commit=button(foot,t('この組み合わせを保存','Save this pair'),run(async()=>{
             if(!fit||pending||!valid())throw new Error(t('画像を再確認してください','Check images.'));
-            const record={version:1,refId:MsiSpatialGroups.sectionKey(fixed),keys:selectors.map(e=>e.value),ids:identities,
-                pairs,mode:fitMode.value,mirror:mirror.checked,T:fit.T,rmse:fit.rmse};
-            await save('sectionLinks',[record,...links.filter(l=>!(matches(l,fixed)&&JSON.stringify(l.keys)===JSON.stringify(record.keys)))]);
+            const record={version:2,basis:'image-edges-v1',refId:MsiSpatialGroups.sectionKey(fixed),
+                keys:selectors.map(e=>e.value),ids:identities,grids:sources.map(v=>v.grid),
+                pairs,method,mode:fitMode.value,mirror:mirror.checked,T:fit.T,rmse:fit.rmse};
+            await save('sectionLinks',[record,...links.filter(l=>!(matches(l,fixed)&&
+                (l.version===2?equal(l.ids,record.ids):equal(l.keys,record.keys))))]);
         }),'reg-ok');
         commit.hidden=!writable;
         let selectors=[],fixed,images,identities,pairs=[],pending=null,views=[],fit,seq=0;
-        const id=(s,k)=>s.images?.[k]?alignmentImageIdentity(s.images[k]):MsiSpatialGroups.memberKey(s.msiSeries?.[k]);
-        const signature=()=>selectors.map((v,i)=>id(i?section:fixed,v.value));
+        let final=null,base=null,method='landmarks',sources;
+        const signature=()=>selectors.map((v,i)=>C.id(i?section:fixed,v.value));
+        const refit=()=>{
+            final=base=null;method='landmarks';adjust.reset();changed();paint();
+        };
+        button(row,t('対応点で再計算','Fit from pairs'),refit);
         const valid=()=>current()&&images&&project.sections.includes(fixed)
             &&App.panels.get(fixed.id)?.section===fixed&&identities.every(Boolean)
             &&JSON.stringify(signature())===JSON.stringify(identities);
@@ -398,8 +469,8 @@ const RegistrationUI=(()=>{
                     ctx.fillStyle='white';ctx.font='bold 17px sans-serif';ctx.textAlign='center';ctx.fillText(j+1,x,y+6);
                 });
             });
-            fit=R.fit(pairs,m,mirror.checked);
-            score.textContent=fit?'RMSE '+decimal(fit.rmse)+' px  /  Max '+decimal(fit.max)+' px':m==='translation'?t('1組以上指定してください','Add at least one pair'):t('離れた2組以上を指定してください','Add at least two distinct pairs');
+            fit=final?R.evaluate(final,pairs):R.fit(pairs,m,mirror.checked);
+            score.textContent=fit&&fit.rmse==null?t('対応点による評価なし','No landmark residuals'):fit?'RMSE '+decimal(fit.rmse)+' px  /  Max '+decimal(fit.max)+' px':m==='translation'?t('1組以上指定してください','Add at least one pair'):t('離れた2組以上を指定してください','Add at least two distinct pairs');
             residual.textContent=fit?fit.errors.map((e,i)=>(i+1)+' · '+decimal(e)+' px').join('　'):'';
             help.textContent=fit&&pairs.length>=3?t('対応点での残差です。別の目印でも確認してください。','Fit residuals only. Verify against separate landmarks.'):
                 t('点数が少ないため、残差だけでは精度を判断できません。','Too few points to assess accuracy from residuals.');
@@ -409,38 +480,84 @@ const RegistrationUI=(()=>{
             const draw=blink=>composite(out,images,style.value,alpha.value/100,blink,(ctx,img)=>{apply(ctx,fit.T);ctx.drawImage(img,0,0);});
             let blink=false;draw(false);if(style.value==='blink')tick(()=>draw(blink=!blink));
         }
-        function load(){
+        function color(i){
+            const data=sources[i],f=fields[i],key=selectors[i].value;
+            f.controls.hidden=!data.setMask;
+            if(!data.setMask){images[i]=data.img;return;}
+            f.mask.checked=data.on;
+            const win=f.ranges.select(JSON.stringify([i?section.id:fixed.id,key]),data.img,data.ras,data.raw,data.initial,data.tic);
+            images[i]=C.color(data,win);
+        }
+        function load(keep=false){
             if(current())body.querySelector('.reg-warning').textContent='';
-            const n=++seq;tick();images=null;views=[null,null];pairs=[];pending=null;fit=null;
-            saved.textContent='';
+            const n=++seq;tick();images=null;
+            if(!keep){
+                views=[null,null];pairs=[];pending=null;fit=base=final=null;method='landmarks';adjust.reset();
+                saved.textContent='';
+            }
             hint.textContent=t('画像を読み込み中…','Loading images…');
             for(const c of [...canvases,out])c.getContext('2d').clearRect(0,0,c.width,c.height);
-            commit.disabled=png.disabled=true;score.textContent=residual.textContent=help.textContent='';
+            commit.disabled=png.disabled=exchange.disabled=propose.disabled=true;
+            score.textContent=residual.textContent=help.textContent='';
             identities=signature();
-            Promise.all(selectors.map((el,i)=>image(i?panel:App.panels.get(fixed.id),el.value))).then(imgs=>{
-                if(!current()||n!==seq)return;
-                images=imgs;fitMode.value='similarity';mirror.checked=false;
+            const active=()=>current()&&n===seq;
+            Promise.all(selectors.map((e,i)=>reader.read(i?panel:App.panels.get(fixed.id),e.value,active))).then(data=>{
+                if(!active())return;
+                const grids=data.map(v=>v.grid);
+                if(keep&&!equal(grids,sources.map(v=>v.grid)))throw new Error(t('座標が変わりました。再確認してください。','Grid changed. Recheck the pair.'));
+                sources=data;images=[];color(0);color(1);
                 if(!valid())throw new Error(t('画像の識別情報が変わりました。開き直してください。','Image identity changed. Reopen this comparison.'));
-                const prior=links.find(l=>l.version===1&&matches(l,fixed)&&JSON.stringify(l.keys)===JSON.stringify(selectors.map(v=>v.value))
-                    &&JSON.stringify(l.ids)===JSON.stringify(identities));
-                if(prior&&Array.isArray(prior.pairs)&&prior.pairs.length<=100&&R.fit(prior.pairs,prior.mode,prior.mirror)){
-                    pairs=structuredClone(prior.pairs);fitMode.value=prior.mode;mirror.checked=prior.mirror;
-                    saved.textContent=t('保存済みの対応点を復元しました。','Restored saved points.')+' '+pairs.length+t('組',' pairs');
+                if(!keep){
+                    fitMode.value='similarity';mirror.checked=false;
+                    const keys=selectors.map(v=>v.value);
+                    const prior=links.find(l=>matches(l,fixed)&&(l.version===2?equal(l.ids,identities):equal(l.keys,keys)));
+                    const restored=R.restoreLink(prior,identities,grids);
+                    if(swap&&!swap.prior&&equal(swap.keys,keys)){
+                        pairs=swap.pairs;final=swap.T;fitMode.value=swap.mode;mirror.checked=swap.mirror;method='inverse';
+                        saved.textContent=t('左右を入れ替えました。','Sides swapped.');
+                    }else if(restored){
+                        pairs=structuredClone(prior.pairs);fitMode.value=prior.mode;mirror.checked=prior.mirror;
+                        final=restored.T;method=prior.method||'landmarks';
+                        saved.textContent=t('保存済みの位置を復元しました。','Restored saved alignment.');
+                    }else if(prior||links.some(l=>matches(l,fixed)&&equal(l.keys,keys))){
+                        saved.textContent=t('要確認：画像または座標が異なるため復元しません。','Image or grid changed. Check the pair.');
+                    }
+                    swap=null;
                 }
-                paint();
-            }).catch(e=>{if(n===seq)error(e);});
+                exchange.disabled=propose.disabled=false;paint();
+            }).catch(e=>{if(active()){
+                images=null;hint.textContent=t('画像を読み込めません。選択を確認してください。','Check the selected image.');
+                error(e);
+            }});
         }
         function select(){
             fixed=refs.find(s=>s.id===ref.value);
             const prior=links.find(l=>matches(l,fixed));
+            const visible=App.sectionVisibility().ensure();
+            showBoth.hidden=visible.has(String(fixed.id))&&visible.has(String(section.id))&&App.panels.has(fixed.id);
+            let last;
             selectors=[fixed,section].map((s,i)=>{
                 lines[i].replaceChildren();
                 node('b',lines[i],(i?t('右・移動 ','Moving '):t('左・固定 ','Fixed '))+sectionName(s));
-                const opts=V.keys(s).map(k=>[k,filename(s,k)]).concat(Object.keys(s.msiSeries||{}).map(k=>[k,formatDisplayName(k)]));
-                const el=choice(lines[i],opts,prior?.keys?.[i],i?t('移動画像','Moving image'):t('固定画像','Reference image'));
-                let previous=el.value;
-                el.onchange=()=>{if(!leave()){el.value=previous;return;}previous=el.value;load();};return el;
+                const opts=C.options(s);
+                const el=choice(lines[i],opts,swap?.keys[i]||prior?.keys?.[i],i?t('移動画像','Moving image'):t('固定画像','Reference image'));
+                lines[i].append(AlignTools.search(el).box);
+                el.onchange=()=>{
+                    if(sync.checked&&s.msiSeries?.[el.value]){
+                        const dest=i?fixed:section;
+                        const equivalent=Object.keys(dest.msiSeries||{}).filter(k=>formatDisplayName(k)===formatDisplayName(el.value)&&
+                            C.id(dest,k)===C.id(dest,last[1-i]));
+                        if(equivalent.length===1)selectors[1-i].value=equivalent[0];
+                        else saved.textContent=t('反対側に一意に対応する分子がありません。','No unique match on the other side.');
+                    }
+                    const same=!!sources&&equal(signature(),identities);
+                    if(!same&&!leave()){selectors.forEach((sel,j)=>sel.value=last[j]);return;}
+                    last=selectors.map(e=>e.value);load(same);
+                };
+                return el;
             });
+            last=selectors.map(e=>e.value);
+            if(!showBoth.hidden){++seq;images=null;commit.disabled=true;return;}
             load();
         }
         canvases.forEach((canvas,i)=>{
@@ -469,11 +586,12 @@ const RegistrationUI=(()=>{
                 const pt=R.point(R.inverse(views[i]),...xy(e));
                 if(pt[0]<0||pt[1]<0||pt[0]>=images[i].naturalWidth||pt[1]>=images[i].naturalHeight)return;
                 if(!i)pending=pt;else{pairs.push([pt,pending]);pending=null;}
-                changed();paint();
+                if(!pending&&method==='landmarks')refit();
+                else {changed();paint();}
             };
         });
-        ref.onchange=()=>{if(!leave()){ref.value=fixed.id;return;}select();};fitMode.onchange=mirror.onchange=()=>{changed();paint();};
+        ref.onchange=()=>{if(!leave()){ref.value=fixed.id;return;}select();};fitMode.onchange=mirror.onchange=refit;
         style.onchange=alpha.oninput=paint;select();
     }
-    return {open,controls,confirmAll};
+    return {open,embed,comparisonOnly,controls,confirmAll};
 })();

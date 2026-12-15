@@ -190,7 +190,7 @@ const RegistrationView = (() => {
         let badge=panel.dom.registrationLabel;
         if(!badge){
             badge=document.createElement('button');badge.type='button';badge.className='reg-badge';
-            badge.onclick=()=>RegistrationUI.open(panel);
+            badge.onclick=()=>RegistrationUI.open(panel,'measurement');
             parent.appendChild(badge);panel.dom.registrationLabel=badge;
         }
         const model=panel._registration;
