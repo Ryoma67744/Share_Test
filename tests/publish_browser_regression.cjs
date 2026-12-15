@@ -356,6 +356,48 @@ async function main(){
   assert.ok((await page.evaluate(()=>overwriteFixture.unlocks)).every(read=>read.pw==='cached-overwrite-master'));
   assert.deepEqual(dialogs.slice(dialogStart).filter(dialog=>dialog.type==='prompt'&&!/共同研究者ROI/.test(dialog.message)),[],
    'Cached master credentials are reused without another password prompt');
+  assert.equal(replaced.request._confirmed_revision,9);
+  // Same retained section, local HE, remote-only source and a known failed
+  // intent. The comparison must publish a new ordinary request and replace
+  // the editor copy too. Use synthetic immutable paths and a real IDB lease.
+  await page.evaluate(()=>{
+   startPublishBrowserTask('merge-model',async()=>{
+    const f=overwriteFixture,slug='merge-sources',id=await f.prepare(slug,14);
+    const p=App.project,sec=p.sections[0],saved=f.docs[slug].sections[0];
+    sec.displayName=saved.display_name;p.rois=[];
+    const png=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7WQAAAAASUVORK5CYII='),c=>c.charCodeAt(0));
+    await ProjectStorage.putBlob({id:'local-tissue',mime:'image/png',blob:new Blob([png],{type:'image/png'})});
+    sec.images.HE_Stain={blobId:'local-tissue',filename:'tissue.png',mime:'image/png'};
+    const path=slug+'/publish-v2/from-remote/pos';
+    saved.storage_paths.msiFiles.pos={id:'pos',kind:'raw',filename:'test.raw.zip',path,mime:'application/zip'};
+    p.shareInfo.serverRevision=3;
+    p.shareInfo.pendingPublish={slug,jobId:'old-job',baseServerRevision:14,commitArgs:{_sections:[]}};
+    App.queueSave(60000);await App._flushSave();
+    SupabaseClient.publicUrl=()=>location.origin+'/version.js';
+    SupabaseClient.headObject=async()=>true;
+    SupabaseClient.uploadBlob=async(_bucket,key)=>{f.uploads.push(key);};
+    f.compare();return id;
+   });
+  });
+  const mergedId=await completedBrowserTask('merge-model');
+  await page.locator('[data-integrate-share]').waitFor();
+  assert.equal(await page.locator('[data-removal-summary]').count(),1);
+  await page.locator('[data-integrate-share]').click();
+  await page.waitForFunction(()=>overwriteFixture.done||document.querySelector('[data-share-url]'));
+  if(await page.evaluate(()=>overwriteFixture.done))throw new Error(JSON.stringify({message:'integration did not publish',dialogs:dialogs.slice(-2),problem:await page.evaluate(()=>overwriteFixture.error)}));
+  await closeSuccess();
+  const merge=await page.evaluate(async id=>({record:await ProjectStorage.getProject(id),latest:overwriteFixture.requests.at(-1),uploads:overwriteFixture.uploads}),mergedId);
+  assert.equal(merge.latest._confirmed_revision,undefined);
+  assert.equal(merge.latest._expected_revision,14);
+  assert.notEqual(merge.latest._request_id,'old-job');
+  assert.equal(merge.latest._sections[0].storagePaths.msiFiles.pos.path,'merge-sources/publish-v2/from-remote/pos');
+  assert.equal(merge.latest._sections[0].storagePaths.images.HE_Stain.filename,'tissue.png');
+  assert.equal(merge.uploads.length,1);
+  assert.equal(merge.record.shareInfo.serverRevision,15);
+  assert.ok(merge.record.sections[0].msiFiles.pos.blobId);
+  assert.equal(merge.record.shareInfo.pendingPublish,undefined);
+  assert.equal(merge.record.shareInfo.integrationReview,undefined);
+  assert.equal(merge.record.__publishPending,undefined);
   assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
   console.log('Publish browser regression: PASS (immutable snapshots, A/B switch, explicit overwrite, cancel/import, server and local conflicts, queued-publication edit guard, cached authentication, pending edits)');
  }finally{if(browser)await browser.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}

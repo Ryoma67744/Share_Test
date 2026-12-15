@@ -369,7 +369,7 @@ async function main(){
  assert.equal(Safety.summary({rois:[{polysBySection:{s1:[],s2:[]}}]}).rois,2);
  assert.equal(Safety.summary({rois:[{section_id:'s1'},{section_id:'s2'}]}).rois,2);
  const calls=[],comparisonProject={id:'comparison',sections:[],rois:[],shareInfo:{slug:'s'}},comparisonContext={inflight:false};
- const cmp=vm.createContext({PublishSafety:Safety,_publishChangeDetailsHtml:()=>'',App:{project:comparisonProject,_flushSave:async()=>{calls.push('flush');return true;}},_publishContext:()=>comparisonContext,showToast:()=>assert.fail('Unchanged comparison cannot be rejected'),
+ const cmp=vm.createContext({PublishSafety:Safety,ShareIntegration:require('../viewer/share-integration.js'),_removalSummary:()=>'summary',_changeText:key=>key,_publishChangeDetailsHtml:()=>'',App:{project:comparisonProject,_flushSave:async()=>{calls.push('flush');return true;}},_publishContext:()=>comparisonContext,showToast:()=>assert.fail('Unchanged comparison cannot be rejected'),
   SupabaseClient:{unlockProjectMaster:async()=>({token:'read'}),fetchProjectDoc:async()=>({publish_revision:1,sections:[{id:'s1'},{id:'s2'}]}),listRois:async(token,id)=>{calls.push(id);return [{section_id:id}];}},openModal:()=>Promise.resolve(false)});
  cmp.openModal._card={querySelector:()=>({addEventListener(){}})};const compareAt=html.indexOf('async function _comparePublishedProject(');vm.runInContext(html.slice(compareAt,html.indexOf('\n}',compareAt)+2),cmp);
  await cmp._comparePublishedProject(comparisonProject,'s','synthetic');assert.deepEqual(calls,['flush','s1','s2']);assert.equal(comparisonContext.inflight,false);checks+=4;

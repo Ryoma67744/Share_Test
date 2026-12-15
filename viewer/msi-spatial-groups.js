@@ -179,5 +179,5 @@
     }
 
     return Object.freeze({VERSION, FRAME, sectionKey, sourceReference, geometryKey, memberKey,
-        ensureGroup, resolveMembership, roiMeta, roiCompatible});
+        registry, ensureGroup, resolveMembership, roiMeta, roiCompatible});
 });
