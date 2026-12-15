@@ -15,7 +15,9 @@
 
 ## MSI の表示と自動整合
 
-- 表示分子を検索するか矢印で切り替えます。同じ測定内では対応点を保ちます。合成 TIC は表示用の相対強度です。
+- 「HEモノクロ」で固定画像の色を切り替えます。左右比較、重ね合わせ、交互表示に対応します。対応点、MSI の色、元画像、通常画面の設定は変わりません。モノクロ設定は Align を閉じると解除されます。
+- 「表示分子」の名前か「一覧」を押すと、選択中の測定に含まれる分子と TIC を「画像」「リスト」で確認できます。分子名、m/z、または前駆イオンとフラグメントの値を空白で区切って検索できます。画像を選ぶと一覧が閉じます。Esc で選択を変えずに戻ります。前後の分子には左右の矢印ボタンで移動できます。
+- 同じ測定内の分子を切り替えても対応点と位置合わせは保持されます。分子ごとに表示範囲が異なるため、画像の明るさだけで強度を比較できません。合成 TIC は表示用の相対強度です。64 分子以上の測定では、合成 TIC を選択した時点で合成します。
 - 「背景を非表示（Otsu）」は測定単位です。測定全体の組織マスクを使います。表示がオフでも自動整合時にはマスクを準備します。
 - Range はヒストグラムの両端のつまみまたは数値欄で変更します。↺ で初期範囲に戻ります。分子別の設定は作業中だけ保持し、元データや通常画面の設定には書き込みません。
 - 自動整合は候補を選んでもまだ下書きです。Dice は輪郭の一致度であり、内部構造の位置精度を保証しません。円形に近い組織や IF では対応点も使ってください。
@@ -26,7 +28,7 @@
 
 ## 別の切片を比較
 
-1. 左に固定する切片、右に動かす切片を選びます。各画像に HE / IF または MSI を指定します。MSI の表示分子、Range、背景は左右で変更できます。
+1. 左に固定する切片、右に動かす切片を選びます。各画像に HE / IF または MSI を指定します。HE / IF のモノクロ、MSI の分子一覧、Range、背景は左右で変更できます。
 2. 自動整合または対応点を使用します。移動は 1 組、回転・倍率を含む場合は離れた 2 組から計算できます。確認には広く分布する 3 組以上を勧めます。必要な場合だけ反転します。
 3. 重なりと残差（固定側 px）を確認し、必要なら微調整します。「この組み合わせを保存」で最終位置を保存します。PNG は比較画像を書き出します。逆方向で保存した情報は別設定です。
 
@@ -41,5 +43,7 @@
 ## English quick guide
 
 Open **Align**. In **Same section**, choose a shared HE / IF image, then a measurement. Align with the silhouette preview or click the fixed image followed by the matching point on MSI. Check at least three well-separated landmarks and independent features. Save the selected run. Use a saved transform as a starting point for the next measurement, then adjust translation, rotation and scale independently. Applying the same transform to additional runs replaces the selected corrections and clears their old points.
+
+Use **HE mono** to toggle the fixed image without changing the MSI colors or the source image. Click the selected ion or **Browse** to view images or a list for the current measurement. Search by name or m/z, select a tile to switch, or press Esc to cancel. Each ion has its own range. Composite TIC shows relative intensity and is built on selection for 64 or more ions. Monochrome settings last until you close Align. The two sides of a section comparison have independent controls.
 
 Switch ions or composite TIC and adjust the local display range or Otsu mask. No source intensity or quantitative row changes. Review projected ROIs before using native measurements for analysis. **Compare sections** saves a separate comparison, including any final manual adjustment, without transferring ROIs. New comparisons require this version or later. On a shared URL only the existing shared alignment workflow can save changes.

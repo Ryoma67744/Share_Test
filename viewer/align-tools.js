@@ -87,6 +87,7 @@ const AlignTools = (() => {
             if(!raf)raf=requestAnimationFrame(()=>{raf=0;onChange();});
         }
         return {
+            peek(id){return cache.get(id)?.win;},
             select(id,img,ras,raw,win,relative){
                 let entry=cache.get(id);
                 if(!entry){
@@ -157,32 +158,27 @@ const AlignTools = (() => {
         el('small',pair,t('桃色＝固定　水色＝移動　白＝重なり。組織内部も確認してください。','Pink = fixed, blue = moving, white = overlap. Check internal features too.'));
         parent.prepend(pair);
     }
-    function search(select){
-        const box=el('div',null,null,'aw-search');
-        const step=d=>{
-            const options=Array.from(select.options).filter(o=>!o.disabled&&!o.hidden);
-            const i=options.findIndex(o=>o.selected);
-            if(options.length){
-                select.value=options[i<0?0:(i+d+options.length)%options.length].value;
-                select.dispatchEvent(new Event('change',{bubbles:true}));
-            }
-        };
-        const prev=button(box,'‹',()=>step(-1));prev.setAttribute('aria-label',t('前の分子','Previous ion'));
-        box.append(select);
-        const next=button(box,'›',()=>step(1));next.setAttribute('aria-label',t('次の分子','Next ion'));
-        const q=el('input',box);q.type='search';q.placeholder=t('分子を検索','Find ion');q.setAttribute('aria-label',q.placeholder);
-        q.oninput=()=>{for(const o of select.options)o.hidden=!o.textContent.toLowerCase().includes(q.value.trim().toLowerCase());};
-        q.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();step(1);}};
-        return {box,refresh:q.oninput};
-    }
     // Fixed image is HE. Invert the authoritative HE→legacy transform
     // for display; sample non-uniform axes at the output pixel centres.
+    // The destination contains one layer only. Never filter landmarks,
+    // another overlaid image, or pixels used by the silhouette algorithm.
+    function drawLayer(ctx,grey,paint){
+        ctx.save();
+        if(grey&&'filter' in ctx)ctx.filter='grayscale(1)';
+        paint();
+        ctx.restore();
+        if(grey&&!('filter' in ctx)){
+            const data=ctx.getImageData(0,0,ctx.canvas.width,ctx.canvas.height),d=data.data;
+            for(let i=0;i<d.length;i+=4)d[i]=d[i+1]=d[i+2]=.2126*d[i]+.7152*d[i+1]+.0722*d[i+2];
+            ctx.putImageData(data,0,0);
+        }
+    }
     const buffers=new WeakMap();
-    function overlay(ctx,he,image,w,h,T,g,blink,opacity){
+    function overlay(ctx,he,image,w,h,T,g,blink,opacity,mono){
         const W=he.naturalWidth,H=he.naturalHeight,scale=Math.min(w/W,h/H);
         const x=(w-scale*W)/2,y=(h-scale*H)/2;
         ctx.save();
-        if(blink!==true)ctx.drawImage(he,x,y,scale*W,scale*H);
+        if(blink!==true)drawLayer(ctx,mono,()=>ctx.drawImage(he,x,y,scale*W,scale*H));
         if(blink===false){ctx.restore();return;}
         ctx.globalAlpha=blink===true?1:opacity;
         const plane=g&&R.plane(g,T),inv=R.inverse(T);
@@ -208,15 +204,15 @@ const AlignTools = (() => {
         }
         ctx.restore();
     }
-    return {el,button,search,range,offsets,compare,overlay};
+    return {el,button,range,offsets,compare,overlay,drawLayer};
 })();
 
 /* One workspace for source drafts and the two review panels. */
 const AlignGuide=(()=>{
-    const {el,button,search,range,offsets}=AlignTools;
+    const {el,button,range,offsets}=AlignTools;
     const V=RegistrationView,t=V.say,R=MsiRegistration;
     const name=s=>s.displayName||s.name||'Sec '+s.ordinal;
-    function mount({card,workspace,section:s,panel,state,session,get,change,copy,apply,commitBatch,mark,undo,windowChanged,abortAuto,limit}){
+    function mount({card,workspace,section:s,panel,state,session,get,change,copy,apply,commitBatch,mark,undo,windowChanged,abortAuto,limit,galleryThumbnail}){
         const q=sel=>card.querySelector(sel),sub=sel=>q('[data-'+sel+']');
         const head=q('.msi-align-header'),tools=q('.msi-align-toolbar'),foot=q('.msi-align-footer');
         const views=q('.msi-align-view-controls'),details=q('.msi-align-details-body');
@@ -273,7 +269,21 @@ const AlignGuide=(()=>{
         });
         const tip=el('div',tuning,t('左の画像を固定して右を動かします。','Keep the left image fixed and move the right.'),'aw-note');
         const original=head.firstElementChild;
-        const channel=search(msi);
+        const channel=AlignGallery.picker(msi,{section:s,thumbnail:galleryThumbnail});
+        const greyLayers=new Set();
+        const monochrome=()=>greyLayers.has(state.layerKey);
+        const setMono=value=>{
+            if(value)greyLayers.add(state.layerKey);
+            else greyLayers.delete(state.layerKey);
+            refreshMono();workspace.requestComposite();
+        };
+        const splitMono=AlignGallery.mono(q('.msi-align-pane-header'),setMono);
+        const overMono=AlignGallery.mono(q('.msi-align-composite'),setMono);
+        function refreshMono(){
+            const on=monochrome(),key=state.layerKey;
+            sub('he-img').classList.toggle('aw-grayscale',on);
+            splitMono(on,key);overMono(on,key);
+        }
         const bar=el('div',tools,null,'aw-bar');
         el('b',bar,t('表示分子','Ion'));bar.append(channel.box,sub('align-otsu').closest('label'));
         const win=range(bar,windowChanged);
@@ -333,8 +343,8 @@ const AlignGuide=(()=>{
                 show('edit');refresh();
             },(k,h)=>{show('edit');select(k,h);});
         }
-        function select(k,h=state.layerKey){
-            const file=s.msiSeries[k]?.sourceFileId;
+        function select(k,h=state.layerKey,reference=k){
+            const file=s.msiSeries[reference]?.sourceFileId;
             if(get().ready&&!file&&!k)return;
             change(h,k,file||'__individual__',{individual:true});
         }
@@ -378,6 +388,7 @@ const AlignGuide=(()=>{
         let listSig='',lastRows=[],currentName='';
         function refresh(message){
             const {ready,key,draft,T,saving,frame}=get();
+            refreshMono();channel.refresh();
             if(!draft||!T){
                 msg.textContent=message||t('読込中','Loading');
                 save.disabled=add.disabled=back.disabled=batchBtn.disabled=true;
@@ -389,7 +400,7 @@ const AlignGuide=(()=>{
             }
             const id=current(),dirty=session.entries({dirtyOnly:true});
             const changed=session.isDirty(draft.key);
-            if(ready)remembered.set(id,key);
+            if(ready)remembered.set(id,state.msiKey);
             const sig=JSON.stringify([state.layerKey,id,ready,saving,dirty.map(d=>d.key),s.meta.alignment?.[state.layerKey]?.editOrder]);
             if(listSig!==sig){
                 listSig=sig;lastRows=labels();
@@ -399,7 +410,7 @@ const AlignGuide=(()=>{
                 heading.textContent=t('調整する測定','Measurement')+'　'+lastRows.filter(r=>r.plane).length+' / '+lastRows.length;
                 for(const r of lastRows){
                     const selected=r===row;
-                    const b=button(list,'',()=>{if(!selected)select(remembered.get(r.id)||r.key);});
+                    const b=button(list,'',()=>{if(!selected)select(remembered.get(r.id)||r.key,state.layerKey,r.key);});
                     b.dataset.measure=r.key;b.disabled=saving;
                     b.setAttribute('aria-pressed',String(selected));
                     const label=el('strong',b,r.label);label.title=r.label;
@@ -453,12 +464,11 @@ const AlignGuide=(()=>{
             same.disabled=other.disabled=review.disabled=saving;
             review.hidden=lastRows.length<2;
             win.box.inert=!ready;
-            channel.refresh();
             if(ready)tip.textContent=changed?t('重ね合わせを確認して保存してください。','Check the overlay before saving.'):
                 t('調整すると重ね合わせに切り替わります。','Adjusting switches to overlay.');
         }
         show('edit');
-        return {refresh,win,show,proposal,blink:()=>blink,
+        return {refresh,win,show,proposal,monochrome,blink:()=>blink,
             savedMessage:batch=>batch?t('選択した補正を保存しました','Selected alignments saved'):currentName+t(' を保存しました',' saved'),
             canLeave(){
                 if(child&&!child.leave())return false;
@@ -473,7 +483,7 @@ const AlignGuide=(()=>{
                 if(proposal.open)closeAuto();else if(scope.open)scope.close();else show('edit');
                 return true;
             },
-            destroy(){stopBlink();win.destroy();child?.destroy();}
+            destroy(){stopBlink();channel.destroy();win.destroy();child?.destroy();}
         };
     }
     return {mount};

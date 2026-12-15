@@ -7,6 +7,7 @@ module.exports=async(page,assert)=>{
         const ctx=photo.getContext('2d');ctx.fillStyle='#ba2561';ctx.fillRect(36,0,9,240);
         await p.addImageLayer('HE_STAIN_2',await new Promise(resolve=>photo.toBlob(resolve)),'image/png');
         p.section.meta.alignmentHeKey='HE_STAIN';
+        p.section.msiSeries.MSI_B.compoundMeta={name:'Example marker',precursor:306.1,product:143};
         const rows=['x,y,signal'];
         for(let y=0;y<240;y++)for(let x=0;x<80;x++)rows.push([x,y,Math.abs(x-40)<5?90:2].join(','));
         const file=new File([rows.join('\n')+'\n'],'positive.csv',{type:'text/csv'});
@@ -33,12 +34,63 @@ module.exports=async(page,assert)=>{
         return ['MSI_A','MSI_C'].map(k=>p._resolveTHeToMsi('HE_STAIN',k));
     });
     const before=await stored();
+    const gallery=page.locator('dialog.aw-gallery'),browse=page.locator('.aw-bar .aw-browse');
+    const mono=page.locator('.aw [data-he-mono]:visible');
+    const filters=()=>page.evaluate(()=>['he','msi'].map(k=>getComputedStyle(document.querySelector('[data-'+k+'-img]')).filter));
+    const displaySettings=()=>page.evaluate(()=>{
+        const p=App.panels.get(App.project.sections[0].id);
+        return JSON.stringify([p.imageSettings.HE_STAIN,p.section.meta.alignment,App.focusCompoundKey,App.otsuBgRemove]);
+    });
+    const initialSettings=await displaySettings();
+    assert.equal(await gallery.count(),0);
+    assert.equal(await mono.getAttribute('aria-pressed'),'false');
+    await mono.click();
+    assert.deepEqual(await filters(),['grayscale(1)','none']);
+    const modes=page.locator('.aw .msi-align-view-controls > button');
+    await modes.nth(1).click();
+    const composite=page.locator('.aw .msi-align-composite canvas');
+    const colorCount=()=>composite.evaluate(c=>{
+        const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
+        let grey=0,colored=0;
+        for(let i=0;i<d.length;i+=4)if(d[i+3]>100){
+            if(d[i]>12&&Math.abs(d[i]-d[i+1])<2&&Math.abs(d[i+1]-d[i+2])<2)grey++;
+            if(d[i]>d[i+1]+30||d[i+1]>d[i]+30||d[i+2]>d[i]+30)colored++;
+        }
+        return [grey,colored];
+    });
+    const painted=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    await painted();
+    const [grey,msi]=await colorCount();
+    assert.ok(grey>10&&msi>10,'overlay keeps colored MSI on a grayscale HE');
+    await mono.click();await painted();
+    const [afterGrey,afterColor]=await colorCount();
+    assert.ok(afterGrey<grey&&afterColor>0,'changing back removes monochrome HE and restores color');
+    await mono.click();await modes.first().click();
+    await browse.click();
+    await gallery.locator('[data-ion="MSI_B"] canvas').waitFor();
+    await gallery.locator('[data-ion^="__TIC"] canvas').waitFor();
+    assert.equal(await gallery.locator('.ag-ion').count(),3);
+    assert.equal(await gallery.locator('[data-ion="MSI_C"]').count(),0);
+    await gallery.locator('.ag-layout button').last().click();
+    assert.equal(await gallery.getAttribute('data-layout'),'list');
+    await gallery.getByRole('searchbox').fill('306.10 143');
+    assert.equal(await gallery.locator('.ag-ion:visible').count(),1);
+    await page.keyboard.press('Escape');await gallery.waitFor({state:'detached'});
+    assert.equal(await key.inputValue(),'MSI_A');
+    assert.equal(await displaySettings(),initialSettings);
+    assert.equal(await matrix(),originalMatrix);
     await value(windowMax,55);await ready();
     await page.locator('[data-align-otsu]').check();await ready();
-    await key.selectOption('MSI_B');await ready();
-    await key.selectOption({index:0});await ready();
+    await browse.click();
+    await gallery.locator('.ag-layout button').first().click();
+    await gallery.getByRole('searchbox').fill('marker');
+    await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');await ready();
+    assert.equal(await key.inputValue(),'MSI_B');
+    await browse.click();await gallery.locator('[data-ion^="__TIC"]').click();await ready();
     assert.match(await key.inputValue(),/TIC/);
-    await key.selectOption('MSI_A');await ready();
+    await page.locator('.aw-bar .aw-search button').last().click();await ready();
+    assert.equal(await key.inputValue(),'MSI_A');
+    assert.deepEqual(await filters(),['grayscale(1)','none']);
     assert.equal(await page.locator(windowMax).inputValue(),'55');
     assert.equal(await matrix(),originalMatrix);
     assert.ok(await page.locator('[data-save]').isDisabled(),'display changes alone cannot save');
@@ -47,8 +99,13 @@ module.exports=async(page,assert)=>{
     const dirtyMatrix=await matrix();
     await page.locator('.aw [data-measure=MSI_C]').click();await ready();
     assert.ok(!await page.locator('[data-align-otsu]').isChecked());
+    await browse.click();
+    assert.equal(await gallery.locator('[data-ion="MSI_C"]').count(),1);
+    assert.equal(await gallery.locator('[data-ion="MSI_A"]').count(),0);
+    await gallery.locator('.ag-close').click();
     const layer=page.locator('[data-align-layer]');
     await layer.selectOption('HE_STAIN_2');await ready();
+    assert.deepEqual(await filters(),['none','none'],'mono is per HE image');
     const originalCandidate=await matrix();
     await page.locator('[data-auto-align]').click();
     await page.locator('.aw-proposal .aw-candidates').waitFor();
@@ -125,10 +182,17 @@ module.exports=async(page,assert)=>{
     const channelLeft=dialog.locator('.reg-pane select').first();
     await channelLeft.selectOption('MSI_A');
     await dialog.locator('.reg-pane .aw-range').first().waitFor();
-    await channelLeft.selectOption('MSI_B');
+    await dialog.locator('.reg-pane').first().locator('.aw-browse').click();
+    await gallery.locator('[data-ion="MSI_B"] canvas').waitFor();
+    await gallery.locator('[data-ion="MSI_B"]').click();
+    assert.equal(await channelLeft.inputValue(),'MSI_B');
     await page.waitForFunction(()=>!document.querySelector('[data-cross-auto]').disabled);
     await channelLeft.selectOption('HE_STAIN');
     await page.waitForFunction(()=>!document.querySelector('[data-cross-auto]').disabled);
+    const monoSides=dialog.locator('[data-he-mono]:visible');
+    await monoSides.first().click();
+    assert.equal(await monoSides.first().getAttribute('aria-pressed'),'true');
+    assert.equal(await monoSides.last().getAttribute('aria-pressed'),'false');
     for(const [x,y] of [[.48,.38],[.53,.57],[.49,.62]]){
         for(let i=0;i<2;i++){
             const canvas=dialog.locator('.reg-panes canvas.reg-canvas').nth(i);
