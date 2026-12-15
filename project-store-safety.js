@@ -420,6 +420,7 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
             }
             // Freeze all caller-controlled inputs before waiting for an IDB transaction.
             const record = clone(downloadedProject), expected = settings.expectedRevision;
+            const review = settings.reviewedChange ? clone(settings.reviewedChange) : null;
             const expectedServer = settings.expectedServerRevision;
             const checkServer = Object.prototype.hasOwnProperty.call(settings, 'expectedServerRevision');
             const handle = settings.lease || settings.blobLease;
@@ -447,7 +448,19 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
                     assertCurrent();
                     if (!current || actual !== expected) throw conflict(uiT("取得中に別のタブで更新または削除されています。取り込み直してください。"),
                         {projectId:id,expectedRevision:expected,actualRevision:actual});
-                    if (pending(current)) throw conflict(uiT("未公開の変更または公開結果の確認中の処理があるため、サーバー版を反映できません。"),
+                    if (review) {
+                        const job=current.shareInfo?.pendingPublish;
+                        if (!['integrate','take-server'].includes(review.mode) || review.id!==id ||
+                            review.slug!==incoming.slug || review.revision!==incoming.serverRevision ||
+                            review.epoch!==(current.publishEditEpoch||0) || review.pendingId!==(job?.jobId||null) ||
+                            (job && job.slug!==review.slug) || !checkServer)
+                            throw conflict('Stale integration review',{projectId:id});
+                        if (review.mode==='integrate') {
+                            record.__publishPending=true;
+                            record.publishEditEpoch=review.epoch+1;
+                            record.shareInfo.integrationReview={revision:review.revision,epoch:record.publishEditEpoch};
+                        }
+                    } else if (pending(current)) throw conflict(uiT("未公開の変更または公開結果の確認中の処理があるため、サーバー版を反映できません。"),
                         {projectId:id,reason:'publish-pending'});
                     const share = current.shareInfo;
                     if (!share?.slug || share.slug !== incoming.slug
@@ -585,6 +598,8 @@ function uiAttr(element, name, message) { const api=globalThis.AppI18n; if(api) 
                 for (const key of ['slug', 'serverRevision', 'url', 'isPublic', 'uploadedPaths', 'jobId', 'viewerPassword', 'adminPassword', 'blobPaths']) {
                     if (receipt[key] !== undefined) project.shareInfo[key] = clone(receipt[key]);
                 }
+                if (share.integrationReview && receipt.publishedEditEpoch>=share.integrationReview.epoch
+                    && receipt.baseServerRevision>=share.integrationReview.revision) delete project.shareInfo.integrationReview;
                 if (share.pendingPublish && share.pendingPublish.jobId === receipt.jobId) delete project.shareInfo.pendingPublish;
                 if (receipt.publishedAt) project.shareInfo.lastSyncedAt = receipt.publishedAt;
                 if (!project.shareInfo.publishedAt && receipt.publishedAt) project.shareInfo.publishedAt = receipt.publishedAt;

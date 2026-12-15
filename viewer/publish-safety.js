@@ -14,7 +14,7 @@
  const copy=value=>JSON.parse(JSON.stringify(value));
  const revision=value=>Number.isSafeInteger(value)&&value>=0;
  const error=(code,message)=>Object.assign(new Error(message),{code});
-  const isConflict=e=>!!e&&(e.code==='PT409'||e.code==='40001');
+  const isConflict=e=>!!e&&(e.code==='PT409'||e.code==='40001'||e.code==='SHARE_REVIEW_REQUIRED'||(e.code==='0A000'&&String(e.message).includes('spatial_contract_downgrade')));
  const serverAlignmentRejection=e=>e?.code==='0A000'&&String(e.message||'').includes('spatial_alignment_downgrade');
  const isAlignmentRejection=e=>e?.code==='ALIGNMENT_REPAIR_REQUIRED'||serverAlignmentRejection(e);
  const needsAlignmentRepair=pending=>pending?.lastFailure?.kind==='server-validation-rejected'
@@ -101,6 +101,10 @@
      // Its original receipt may be reconciled; an uncommitted intent is then
      // superseded by a new request bound to the explicitly approved revision.
      if(!overwrite&&!previousReceipt){
+       // A destructive choice is single-use. Reconcile a lost receipt, but
+       // never repeat an unconfirmed replacement from a background timer.
+       if(oldPending.commitArgs?._confirmed_revision!=null)
+         throw error('SHARE_REVIEW_REQUIRED',_uiT("前回の上書き結果を確認できません。共有版と比較してください。"));
        if(needsAlignmentRepair(oldPending))throw error('ALIGNMENT_REPAIR_REQUIRED',
          _uiT("公開版にある位置合わせが今回の保存内容から抜けています。")+'\n'
          +_uiT("未公開の変更を開いて、公開版との差分を確認してください。"));
@@ -209,7 +213,8 @@
          ...(snapshot.meta?.msiDisplay ? {msiDisplay:copy(snapshot.meta.msiDisplay)} : {}),
          ...(snapshot.meta?.msiRatios ? {msiRatios:copy(snapshot.meta.msiRatios)} : {}),
          otsuBgRemove:!!snapshot.meta?.otsuBgRemove,otsuStrength:Number.isFinite(snapshot.meta?.otsuStrength)?snapshot.meta.otsuStrength:0}};
-     const commitArgs={...args};delete commitArgs._publish_token;
+     if(overwrite)args._confirmed_revision=overwrite.revision;
+   const commitArgs={...args};delete commitArgs._publish_token;
      await hooks.intent({...intent,...assets,commitArgs});hooks.assertActive();
      let server;
      try{server=await commit(args);}catch(e){
