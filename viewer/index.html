@@ -19291,7 +19291,7 @@ async function buildSampleCsvGroups(sec, project, otsuMode, snapshotStorage) {
         // A single ROI label column must describe every source in the table.
         // Equal coordinate rows cannot merge an individual ROI's scope away.
         member.roiScope=JSON.stringify(roiPairs.map(pair=>roiPairs.statusFor(pair,member)));
-        if(sec.meta?.registration?.approved?.length&&roiPairs.length)
+        if((sec.meta?.registration?.enabled||sec.meta?.registration?.approved?.length)&&roiPairs.length)
             member.roiScope+=JSON.stringify(member.entries.map(x=>MsiSpatialGroups.memberKey(x.ent)));
         const compatible = groups.find(group => group[0].roiScope===member.roiScope&&msiCsvRowOrder(group[0].matrix, member.matrix));
         if (compatible) compatible.push(member); else groups.push([member]);

@@ -4,7 +4,7 @@ module.exports=async(page,assert)=>{
     await page.evaluate(async()=>{
         const p=App.panels.get(App.project.sections[0].id);
         const rows=['x,y,signal'];
-        for(let y=0;y<240;y++)for(let x=0;x<80;x++)rows.push([x+2,y,Math.abs(x-40)<5?90:2].join(','));
+        for(let y=0;y<240;y++)for(let x=0;x<80;x++)rows.push([x,y,Math.abs(x-40)<5?90:2].join(','));
         const file=new File([rows.join('\n')+'\n'],'positive.csv',{type:'text/csv'});
         await p.addMsiLayer('MSI_C',file,{kind:'txt',x:'x',y:'y',sep:',',bakeMode:'full',v:'signal'},{sourceFileId:'pos-distinct',deferBulkRefresh:true});
         await p.finishBulkAdd('MSI_C');App.setActiveSection(p.section.id);
@@ -27,8 +27,17 @@ module.exports=async(page,assert)=>{
     await page.locator('[data-save]').click();
     await dialog.waitFor();
     await dialog.locator('.reg-card input[type=checkbox]').first().check();
-    await dialog.locator('.reg-rois input').check();
+    // Identical grid metadata does not establish anatomical correspondence.
+    // Before review only the source may receive labels in the archive.
     await dialog.locator('button.reg-ok').click();await dialog.waitFor({state:'hidden'});
+    const labels=()=>page.evaluate(async()=>{
+        const tables=await buildSampleCsvGroups(App.project.sections[0],App.project);
+        return tables.map(t=>t.csvText.split('example').length-1).sort((a,b)=>a-b);
+    });
+    assert.deepEqual(await labels(),[0,16]);
+    await open();await dialog.locator('.reg-rois input').check();
+    await dialog.locator('button.reg-ok').click();await dialog.waitFor({state:'hidden'});
+    assert.deepEqual(await labels(),[16,16]);
     const model=await page.evaluate(()=>{
         const p=App.panels.get(App.project.sections[0].id),m=p._registration;
         return [m?.rows.length,m?.all.get('MSI_C')?.map?.map(40,100),m?.ref.key];
@@ -43,6 +52,14 @@ module.exports=async(page,assert)=>{
         return [value.registered,value.nPoints,Array.from(value.values),tile.frame.bounds.width];
     });
     assert.ok(raw[0]&&raw[1]===16&&raw[2].every(x=>x===90)&&raw[3]>80,JSON.stringify(raw));
+    await page.addScriptTag({url:new URL('project-report-data.js',page.url()).href});
+    const dims=await page.evaluate(async()=>{
+        const s=App.project.sections[0],p=App.panels.get(s.id);
+        const tile=RegistrationView.report(s,p,'MSI_C',null,{x:30,y:30},'physical');
+        const image=await ProjectReportData.render(p.msiValueRasters.get('MSI_C'),100,{...tile,nearestUpscale:false});
+        return [image.width,image.height];
+    });
+    assert.ok(Math.abs(dims[0]-88)<=1&&dims[1]===240,JSON.stringify(dims));
     const id=await page.evaluate(async()=>{
         App.project.rois=[]; // Clear the synthetic ROI before testing a separate section.
         await App.addSection();
@@ -63,6 +80,8 @@ module.exports=async(page,assert)=>{
     }
     assert.match(await dialog.locator('.reg-aside b').last().innerText(),/RMSE/);
     await dialog.locator('button.reg-ok').click();await dialog.waitFor({state:'hidden'});
+    assert.notEqual(await page.evaluate(()=>App._flushSave()),false);
+    await page.waitForFunction(()=>!App.saveTimer&&!App._saveInflight);
     await page.reload();
     await page.waitForFunction(id=>typeof App!=='undefined'&&App.project?.id===id&&App.panels.size===2,id);
     const result=await page.evaluate(()=>{

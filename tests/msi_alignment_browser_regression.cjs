@@ -354,7 +354,8 @@ async function main() {
         assert.deepEqual(await registrationAndOriginal(),persisted,'viewing a saved transform and cancelling a draft keeps the matrix and source intact');
         assert.deepEqual(external,[]);assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);assert.deepEqual(dialogs,[]);
         await require('./registration-browser.cjs')(page,assert);
-        assert.deepEqual(external,[]);assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);assert.equal(dialogs.length,1);
+        assert.deepEqual(external,[]);assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);assert.equal(dialogs.length,1,JSON.stringify(dialogs));
+        assert.match(dialogs[0],/コピー|Copy this transform/);
         console.log('PASS full HE corners in initial and registered views, pointer coordinates, zoom, Solve, Save/reload and unchanged source values');
         console.log(JSON.stringify({overlayPx:overlay,mainMsiPx:mainDistance,reloadedMsiPx:reloaded,rmseMsiPx:saved.residual}));
         await context.close();

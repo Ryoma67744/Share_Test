@@ -140,14 +140,17 @@ const RegistrationUI=(()=>{
             const before=JSON.stringify([section.meta?.registration,section.meta?.sectionLinks,section.meta?.alignment]);
             async function save(field,value){
                 if(!writable||!current())return;
+                d.inert=true;
+                try{await persist(field,value);}finally{d.inert=false;}
+            }
+            async function persist(field,value){
                 if(await App._flushSave()===false)throw new Error(t('保存に失敗しました','Save failed'));
                 const valid=()=>current()&&before===JSON.stringify([section.meta?.registration,section.meta?.sectionLinks,section.meta?.alignment]);
                 if(!valid())throw new Error(t('変更されました。開き直してください。','Changed. Reopen this dialog.'));
                 const copy={...section,meta:{...section.meta,[field]:value}},draft={...project,sections:project.sections.map(s=>s===section?copy:s)};
                 if(project.shareInfo?.slug)draft.__publishPending=true;
                 const rev=project.storageRevision;
-                d.inert=true;
-                try{await ProjectStorage.putProject(draft);}finally{d.inert=false;}
+                await ProjectStorage.putProject(draft);
                 if(!valid()||rev!==project.storageRevision)throw new Error(t('保存後に状態が変わりました。再読み込みしてください。','State changed. Reload.'));
                 project.storageRevision=draft.storageRevision;
                 section.meta=copy.meta;dirty=false;App.queueSave(0);
@@ -223,12 +226,15 @@ const RegistrationUI=(()=>{
             comparisonBox.replaceChildren();roiCard.replaceChildren();
             const candidates=rows.filter(r=>r!==ref&&r.plane);
             if(!model||!candidates.length){
+                display.disabled=alpha.disabled=true;
                 tick();seq++;canvas.getContext('2d').clearRect(0,0,canvas.width,canvas.height);
                 quality.textContent=t('2つの測定の位置合わせを保存すると、ここで比較できます。','Save two alignments to compare them here.');
                 return;
             }
+            display.disabled=alpha.disabled=false;
             const rowChoice=(label,row)=>{node('div',comparisonBox,label,'reg-note');return choice(comparisonBox,row.keys.map(k=>[k,formatDisplayName(k)]),row.key,label);};
             refKey=rowChoice(t('基準分子 · 緑','Reference · green'),ref);
+            note(comparisonBox,t('比較する測定','Moving measurement'));
             target=choice(comparisonBox,candidates.map((r,i)=>[String(i),r.label]),'0',t('比較測定','Moving source'));
             const change=()=>{
                 otherKey?.previousElementSibling?.remove();otherKey?.remove();
@@ -342,6 +348,7 @@ const RegistrationUI=(()=>{
         const ref=choice(selection,refs.map(s=>[s.id,sectionName(s)]),refs.find(s=>links[0]&&matches(links[0],s))?.id,t('固定する切片','Fixed section'));
         node('b',selection,t('動かす切片','Moving section')+' · '+sectionName(section));
         note(range,t('切片間の比較専用です。組織の対応点を左右で指定します。ROI・測定値・各切片のHE補正は変更されません。','Compare two sections with paired landmarks. This does not transfer ROIs or change raw data or HE alignment.'));
+        const saved=note(range,'');
         const panes=div(body,'reg-panes'),left=div(panes,'reg-pane'),right=div(panes,'reg-pane');
         const lines=[line(left),line(right)];
         const canvases=[imageCanvas(left),imageCanvas(right)];
@@ -368,7 +375,9 @@ const RegistrationUI=(()=>{
         let selectors=[],fixed,images,identities,pairs=[],pending=null,views=[],fit,seq=0;
         const id=(s,k)=>s.images?.[k]?alignmentImageIdentity(s.images[k]):MsiSpatialGroups.memberKey(s.msiSeries?.[k]);
         const signature=()=>selectors.map((v,i)=>id(i?section:fixed,v.value));
-        const valid=()=>current()&&images&&JSON.stringify(signature())===JSON.stringify(identities);
+        const valid=()=>current()&&images&&project.sections.includes(fixed)
+            &&App.panels.get(fixed.id)?.section===fixed&&identities.every(Boolean)
+            &&JSON.stringify(signature())===JSON.stringify(identities);
         function paint(){
             tick();commit.disabled=png.disabled=true;
             if(!valid())return;
@@ -403,6 +412,7 @@ const RegistrationUI=(()=>{
         function load(){
             if(current())body.querySelector('.reg-warning').textContent='';
             const n=++seq;tick();images=null;views=[null,null];pairs=[];pending=null;fit=null;
+            saved.textContent='';
             hint.textContent=t('画像を読み込み中…','Loading images…');
             for(const c of [...canvases,out])c.getContext('2d').clearRect(0,0,c.width,c.height);
             commit.disabled=png.disabled=true;score.textContent=residual.textContent=help.textContent='';
@@ -410,10 +420,12 @@ const RegistrationUI=(()=>{
             Promise.all(selectors.map((el,i)=>image(i?panel:App.panels.get(fixed.id),el.value))).then(imgs=>{
                 if(!current()||n!==seq)return;
                 images=imgs;fitMode.value='similarity';mirror.checked=false;
+                if(!valid())throw new Error(t('画像の識別情報が変わりました。開き直してください。','Image identity changed. Reopen this comparison.'));
                 const prior=links.find(l=>l.version===1&&matches(l,fixed)&&JSON.stringify(l.keys)===JSON.stringify(selectors.map(v=>v.value))
                     &&JSON.stringify(l.ids)===JSON.stringify(identities));
                 if(prior&&Array.isArray(prior.pairs)&&prior.pairs.length<=100&&R.fit(prior.pairs,prior.mode,prior.mirror)){
                     pairs=structuredClone(prior.pairs);fitMode.value=prior.mode;mirror.checked=prior.mirror;
+                    saved.textContent=t('保存済みの対応点を復元しました。','Restored saved points.')+' '+pairs.length+t('組',' pairs');
                 }
                 paint();
             }).catch(e=>{if(n===seq)error(e);});

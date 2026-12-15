@@ -40,7 +40,7 @@ const RegistrationView = (() => {
             row.map=R.between(row.plane,ref.plane);
             if(row.map)for(const k of row.keys)all.set(k,row);
         }
-        return {ref,rows,all,he:config.he,config};
+        return {ref,rows,all,he:config.he,config,section:s};
     }
     function mode(panel) {
         const s=panel.section;
@@ -71,7 +71,8 @@ const RegistrationView = (() => {
             panel._registration=null;return;
         }
         frame.width=Math.ceil(w*shrink-1e-8);frame.height=Math.ceil(h*shrink-1e-8);
-        frame.backingScale*=shrink;frame.baseW*=shrink;frame.baseH*=shrink;
+        if(frame.msiDisplay)frame.backingScale*=shrink;
+        frame.baseW*=shrink;frame.baseH*=shrink;
     }
     function warp(source,link) {
         // Inverse nearest-neighbour sampling on irregular legacy grids.
@@ -126,7 +127,7 @@ const RegistrationView = (() => {
     function report(s,panel,key,orientation,pitch,aspectMode) {
         const m=plan(s,panel),row=m?.all.get(key);
         if(!row||G.geometryKey(panel.msiValueRasters.get(key)?.sourceGeometry)!==G.geometryKey(row.g))
-            throw new Error(say('測定の位置合わせを再確認してください','Review measurement alignment'));
+            return null;
         const ref=m.ref;
         const frame=MsiDisplayGeometry.createFrame({width:ref.plane.w,height:ref.plane.h,
             sourceWidth:ref.g.legacy.W,sourceHeight:ref.g.legacy.H,registeredPitch:pitch,orientation,aspectMode});
@@ -151,6 +152,7 @@ const RegistrationView = (() => {
     function origin(model,meta){
         const r=model.rows.find(x=>x.plane&&G.sourceReference(x.ent)===meta?.sourceRef);
         if(!r||!meta?.displayGeometry||!meta.displayGeometry.x||!meta.displayGeometry.y)return null;
+        if(meta.version==='msi-group-v1'&&!G.roiCompatible(meta,r.g,model.section,r.ent))return null;
         const a=meta.displayGeometry,b=r.g.displayGeometry;
         return a.version===b.version&&a.W===b.W&&a.H===b.H&&['x','y'].every(k=>a[k].origin===b[k].origin&&a[k].step===b[k].step)
             && (meta.version==='msi-source-v1'||meta.version==='msi-group-v1'&&meta.groupId===r.groupId&&meta.frameKey===G.geometryKey(r.g))?r:null;

@@ -426,10 +426,14 @@
                             registeredPitch:job.pixelPitch,orientation:job.transform,aspectMode:displaySettings.aspectMode});
                         result.transform = result.frame.matrix;
                         result.pixelPitch = result.frame.calibrated ? result.frame.displayPitch : null;
-                        if(job.state.registration)Object.assign(result,RegistrationView.report(section,panel,
-                            job.key,job.transform,job.pixelPitch,displaySettings.aspectMode));
+                        if(job.state.registration){
+                            const tile=RegistrationView.report(section,panel,job.key,job.transform,job.pixelPitch,displaySettings.aspectMode);
+                            if(tile)Object.assign(result,tile);
+                            else result.missingReason=RegistrationView.say('測定の位置合わせを再確認してください','Review measurement alignment');
+                        }
                     }
-                    if (displayStyle) {
+                    if(result.missingReason)delete result.raster;
+                    if (displayStyle && result.raster) {
                         const candidate = Array.isArray(job.rawRange) ? job.rawRange : job.entry.rawRange;
                         const rr = Array.isArray(candidate) && candidate.length===2 && candidate.every(Number.isFinite) ? candidate : null;
                         result.displayAuto = {rawRange:rr,max:displayStyle.rangePolicy === 'maximum'
