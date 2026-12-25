@@ -387,7 +387,7 @@ async function main(){
  assert.equal((await a.getProject(renamed.id)).publishEditEpoch,2);
  // Production manager list keeps every local ID, never adopts a same-name slug.
  const html=fs.readFileSync(require.resolve('../index.html'),'utf8');
- const start=html.indexOf('async function buildRows()'),end=html.indexOf('\nfunction rowHtml',start);
+ const start=html.indexOf('async function buildRows('),end=html.indexOf('\nfunction rowHtml',start);
  const context=vm.createContext({window:{},Map,Set,ProjectStorage:{listSummaries:async()=>[
   {id:'pos',displayName:'Same',shareInfo:{slug:'same'}},{id:'both',displayName:'Same',shareInfo:{slug:'same'}},{id:'unlinked',displayName:'Same'}]},serverRowsCache:[{slug:'same',display_name:'Same'}]});
  vm.runInContext(html.slice(start,end),context);const rows=await context.buildRows();assert.equal(rows.length,3);assert.equal(rows.find(r=>r.local.id==='unlinked').kind,'local-only');

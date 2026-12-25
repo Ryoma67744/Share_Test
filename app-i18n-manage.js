@@ -259,7 +259,7 @@ AppI18n.register("manage", {
   "+ フォルダ": "+ Folder",
   "サーバから一覧取得": "Fetch server list",
   "ローカル (このブラウザ) と、サーバ (Supabase) の両方から一覧表示します": "Lists projects from both local browser storage and the server (Supabase).",
-  "データはこのブラウザに保存され、同じ Google アカウントでも他のPCへ自動同期されません。別のPCで使うには公開し、受け取るPCで共有版を取り込んでください。一覧取得だけではローカルの内容は更新されません。": "Data is stored in this browser. Using the same Google account does not sync it to other PCs. Publish a project and import its shared version on the receiving PC. Fetching the list alone does not update local contents.",
+  "未公開のデータはこのブラウザに保存され、同じ Google アカウントでも他のPCへ自動同期されません。公開済みの一覧は自動更新されます。初めてこのPCで編集する場合は Open (master) で取り込んでください。": "Unpublished data stays in this browser, even with the same Google account. The online list of published projects refreshes automatically. To start editing a published project on this PC, choose Open (master).",
   "並べ替え": "Sort by",
   "読み込み中…": "Loading…",
   "共有ページで一括ZIP": "Open shared ZIP downloads"

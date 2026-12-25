@@ -20,12 +20,12 @@ const VIEWER_FILES = [
   'roi-media-model.js', 'roi-media-msi.js', 'roi-media-service.js',
   'roi-media-viewer.css', 'roi-media-viewer.js', 'section-visibility.js',
   'project-archive.js', 'project-archive-guide.js', 'shared-collection.js', 'shared-collection-app.js',
-  'project-report-app.js', 'project-report-data.js', 'project-report-deck.js', 'publish-safety.js', 'share-integration.js', 'alignment-recovery.js', 'share-refresh.js',
+  'project-report-app.js', 'project-report-data.js', 'project-report-deck.js', 'publish-safety.js', 'share-integration.js', 'alignment-recovery.js', 'share-refresh.js', 'share-live.js',
 ].map(file => 'viewer/' + file);
 const MRM_FILES = ['exp-core.mjs', 'exp-editor.mjs', 'exp-editor.css', 'exp-library-import.mjs']
   .map(file => 'mrm/' + file);
 const COMMON_FILES = ['.nojekyll', 'index.html', 'mrm.html', 'version.js', 'runtime-config.js',
-  'help.html', 'help.js', 'help.css', 'app-runtime.js', 'app-i18n.js', 'app-i18n-common.js', 'project-store-safety.js', 'project-navigation.js', 'offline/offline.js', 'offline/local-mrm.js', 'vendor/SOURCES.json',
+  'help.html', 'help.js', 'help.css', 'app-runtime.js', 'cloud-sync.js', 'app-i18n.js', 'app-i18n-common.js', 'project-store-safety.js', 'project-navigation.js', 'offline/offline.js', 'offline/local-mrm.js', 'vendor/SOURCES.json',
   'docs/EXP_EDITOR.md', 'docs/LOCAL_STORAGE_UPGRADE.md', 'docs/ARCHIVE_COMPATIBILITY.md', 'docs/ARCHIVE_COMPATIBILITY.en.md', 'docs/VIEWER_LOADING.md', ...VIEWER_FILES, ...MRM_FILES];
 const OFFLINE_FILES = ['offline/server.cjs', 'offline/config.cjs', 'offline/make-manifest.cjs',
   'START_HERE.txt', 'DISTRIBUTION_NOTE.txt', 'OFFLINE_GUIDE.md'];

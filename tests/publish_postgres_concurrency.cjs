@@ -185,6 +185,7 @@ async function main(){
  assert.equal(await query("select publish_revision||':'||display_name from public.projects where slug='race';"),'3:Retried once');
  await verifyFolderShareConcurrency();
  await verifySelectedFolderShareConcurrency();
+ await require('./sync_notifications_postgres.cjs')(query,session,pw);
  console.log('PostgreSQL multi-connection publish safety: PASS (update/create races, concurrent retry, atomic failure)');
 }
 main().catch(error=>{console.error(error.message);process.exitCode=1;});

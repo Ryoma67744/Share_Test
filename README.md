@@ -138,3 +138,5 @@ Tailwind / SheetJS / UTIF / JSZip / supabase-js / marked / DOMPurifyなどは `v
 
 
 共有公開の更新では、公開版の競合検知・原本の上書き防止にDB移行が必要です。旧ローカル版は自動上書きせず、共有版を別コピーで比較します。[公開v2の適用手順](docs/PUBLISH_SAFETY_V2.md)を参照してください（本番SQL適用は別途承認が必要です）。
+
+オンライン版のPC間更新と導入手順は [公開済みデータのPC間更新](docs/CROSS_PC_SYNC.md) を参照してください。

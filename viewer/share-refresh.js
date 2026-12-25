@@ -70,7 +70,7 @@
         const info=project?.shareInfo;
         if(!info?.slug || !Number.isSafeInteger(info.serverRevision) || info.serverRevision<0 ||
            project.__publishPending || project.pendingPublish || info.pendingPublish ||
-           project.__importFailures || info.alignmentRepairReview) return 'blocked';
+           project.__importFailures || info.integrationReview || info.alignmentRepairReview) return 'blocked';
         if(!state || state.exists!==true || !Number.isSafeInteger(state.server_revision) ||
            state.server_revision<0) return 'unknown';
         if(state.server_revision<info.serverRevision)return 'older';
