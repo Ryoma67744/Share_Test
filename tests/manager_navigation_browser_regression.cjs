@@ -91,6 +91,7 @@ async function main(){
   // A slower obsolete read cannot overwrite a later rendering result.
   await page.evaluate(async()=>{window.realBuildRows=buildRows;window.pendingRows=[];buildRows=()=>new Promise(resolve=>pendingRows.push(resolve));window.oldRender=renderList();window.newRender=renderList();pendingRows[1]([{kind:'local-only',local:{id:'new-row',displayName:'Shared Newest',storageRevision:1}}]);await newRender;pendingRows[0]([{kind:'local-only',local:{id:'old-row',displayName:'Shared Obsolete',storageRevision:1}}]);await oldRender;buildRows=realBuildRows;});
   assert.equal(await page.locator('[data-local-id="new-row"]').count(),1);assert.equal(await page.locator('[data-local-id="old-row"]').count(),0);assert.deepEqual(await page.evaluate(()=>serverCalls),[]);assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
+  await require("./sync_profiles.cjs")(browser,origin,root);
   console.log('Manager new-tab browser regression: PASS (navigation, isolated share tab, import return, local-only refresh, UI preservation, async deferral, stale reads)');
  }finally{await browser?.close();await new Promise(r=>server.close(r));}
 }

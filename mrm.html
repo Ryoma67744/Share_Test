@@ -9,6 +9,7 @@
 <script src="app-i18n-mrm.js"></script>
 <link rel="stylesheet" href="help.css?v=2026-11-27.2">
 <script src="offline/offline.js"></script>
+<script src="cloud-sync.js"></script>
 <script defer src="help.js?v=2026-11-27.2"></script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -226,6 +227,7 @@ function uiH(source, params, namespace) { const api=globalThis.AppI18n; if(api)r
 // ===========================================================================
 const SupabaseClient = (() => {
     let client = null;
+    let foreground = 0, generation = 0;
     function _client() {
         if (window.DESI_OFFLINE === true) return null;
         if (client) return client;
@@ -234,20 +236,30 @@ const SupabaseClient = (() => {
         client = supabase.createClient(window.SUPABASE_URL, window.SUPABASE_ANON_KEY, { auth: { persistSession: false } });
         return client;
     }
-    async function rpc(name, args) {
+    async function rpc(name, args, backgroundSignal) {
         if (window.DESI_OFFLINE === true) return window.DesiLocalMrm.rpc(name, args || {});
         const c = _client();
         if (!c) throw new Error('supabase_not_configured');
-        const { data, error } = await c.rpc(name, args || {});
-        if (error) throw error;
-        return data;
+        // A foreground request (including a manual reload or .exp import) wins
+        // even when it starts AND finishes while the background read is pending.
+        if (!backgroundSignal) { foreground++; generation++; }
+        try {
+            const query = c.rpc(name, args || {});
+            const { data, error } = await (backgroundSignal ? query.abortSignal(backgroundSignal) : query);
+            if (error) throw error;
+            return data;
+        } finally {
+            if (!backgroundSignal) foreground--;
+        }
     }
     return {
         // configured always describes cloud access, as on the other pages.
         configured() { return !!_client(); },
+        syncClient() { return _client(); },
+        syncGeneration() { return foreground ? null : generation; },
         libraryAvailable() { return window.DESI_OFFLINE === true ? !!window.DesiLocalMrm : !!_client(); },
         verifyMasterPw(pw) { return rpc('verify_master_pw', { _pw: pw }); },
-        listMrmLibrary(pw) { return rpc('list_mrm_library', { _master_pw: pw }); },
+        listMrmLibrary(pw, signal) { return rpc('list_mrm_library', { _master_pw: pw }, signal); },
         // `shelf` ('main' | 'archive') is optional everywhere: passing null keeps
         // whichever shelf the compound is already on (see mrm_library.sql).
         upsertCompound(pw, name, tags, polarity, note, serialNo, checkLevel, shelf) {
@@ -293,7 +305,7 @@ const SupabaseClient = (() => {
         },
         listExpDocuments(pw) { return rpc('list_mrm_exp_documents', { _master_pw: pw }); },
         getExpDocument(pw, id) { return rpc('get_mrm_exp_document', { _master_pw: pw, _id: id }); },
-        listMrmSets(pw) { return rpc('list_mrm_sets', { _master_pw: pw }); },
+        listMrmSets(pw, signal) { return rpc('list_mrm_sets', { _master_pw: pw }, signal); },
         upsertMrmSet(pw, s) {
             return rpc('upsert_mrm_set', {
                 _master_pw: pw, _id: s.id || null, _name: s.name,
@@ -2802,6 +2814,76 @@ function expEditorServices() {
     });
 }
 
+// A remote edit must not silently change or remove a selected .exp channel.
+// The order also matters for export. Unrelated changes can still be shown.
+function selectedMethodSnapshot(rows) {
+    const result = [];
+    for (const c of rows) for (const tr of c.transitions || []) {
+        if (selectedTransitions.has(tr.id)) {
+            result.push([c.id, c.name, shelfOf(c), c.polarity, tr.id, tr.precursor, tr.product, tr.ce, tr.cv]);
+        }
+    }
+    return JSON.stringify(result);
+}
+
+function mrmRefreshBlocked() {
+    const active = document.activeElement;
+    return document.visibilityState === 'hidden' || _searchTimer ||
+        !!document.querySelector('.modal-backdrop, dialog[open], [aria-modal="true"]') ||
+        (_projPopover && _projPopover.style.display !== 'none') ||
+        active?.isContentEditable || active?.matches('input:not([type="checkbox"]), textarea, select');
+}
+
+function renderUpdatedLibrary(rows) {
+    const scroll = [window.scrollX, window.scrollY];
+    const panel = document.getElementById('sel-panel-body');
+    const panelY = panel?.scrollTop;
+    // A compound can occur under several tags. Preserve each disclosure separately.
+    const states = new Map();
+    const key = d => JSON.stringify([d.closest('.tag-group')?.dataset.tag,
+        d.querySelector('[data-action="edit-compound"]')?.dataset.id]);
+    for (const d of document.querySelectorAll('#lib details.cpd')) states.set(key(d), d.open);
+    library = rows;
+    renderLibrary();
+    for (const d of document.querySelectorAll('#lib details.cpd')) {
+        const id = key(d);
+        if (states.has(id)) d.open = states.get(id);
+    }
+    if (panel) panel.scrollTop = panelY;
+    window.scrollTo(...scroll);
+}
+
+async function refreshMrmFromServer() {
+    if (window.DESI_OFFLINE === true) return;
+    const pw = _readCachedMasterPw();
+    if (!pw || !SupabaseClient.configured()) return;
+    const generation = SupabaseClient.syncGeneration();
+    if (generation === null || mrmRefreshBlocked()) return false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+        const [rows, sets] = await Promise.all([
+            SupabaseClient.listMrmLibrary(pw, controller.signal),
+            SupabaseClient.listMrmSets(pw, controller.signal).catch(error => {
+                // Older installations may not yet provide the optional sets RPC.
+                if (error?.code === 'PGRST202') return null;
+                throw error;
+            }),
+        ]);
+        if (controller.signal.aborted || pw !== _readCachedMasterPw()) return;
+        if (generation !== SupabaseClient.syncGeneration() || mrmRefreshBlocked()) return false;
+        if (!Array.isArray(rows) || rows.some(c => !c?.id || (c.transitions != null && !Array.isArray(c.transitions)))) return;
+        if (Array.isArray(sets)) mrmSets = sets;
+        _projCache.clear();
+        if (JSON.stringify(library) === JSON.stringify(rows)) return;
+        if (selectedTransitions.size && selectedMethodSnapshot(library) !== selectedMethodSnapshot(rows)) return;
+        renderUpdatedLibrary(rows);
+    } finally {
+        clearTimeout(timer);
+        controller.abort();
+    }
+}
+
 async function init() {
     await requireMasterUnlock();
     if (window.DESI_OFFLINE === true) {
@@ -2887,6 +2969,14 @@ async function init() {
     updateExportBar();
     renderSelectedPanel();
     await loadLibrary();
+    if (window.DESI_OFFLINE !== true) {
+        window.DesiSync?.watch({
+            client: () => SupabaseClient.syncClient(),
+            password: _readCachedMasterPw,
+            scope: 'mrm',
+            refresh: refreshMrmFromServer,
+        });
+    }
 }
 
 document.addEventListener('DOMContentLoaded', () => { init().catch(e => { console.error(e); alert('init failed: ' + (e.message || e)); }); });

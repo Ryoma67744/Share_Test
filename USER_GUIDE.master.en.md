@@ -688,7 +688,7 @@ Pressing `Publish`:
 
 ### 11-1. Auto-publish on save
 
-After a project has been published with a known baseline revision, local saves attempt to **re-publish in the background**. This sends ROI, Memo, Align and name changes from this PC to the share. It does not automatically retrieve changes made on another PC.
+After a project has been published with a known baseline revision, local saves attempt to **re-publish in the background**. Sending normally starts one second after the last completed save. Other open editors for the same published project check the revision on notification and about every 15 seconds. Automatic import waits while edits, pending saves, conflicts or unknown revisions prevent safe replacement. It checks originals, ROIs and the revision before committing and keeps a separate copy of the previous version.
 
 Automatic publication stops if the shared revision conflicts or the baseline is unknown. Local saving alone does not resume it; explicitly compare the versions and republish.
 

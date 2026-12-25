@@ -6,12 +6,13 @@
 <script src="app-i18n.js"></script>
 <script src="app-i18n-common.js"></script>
 <script src="app-i18n-storage.js"></script>
-<script src="app-i18n-manage.js?v=20261128a"></script>
+<script src="app-i18n-manage.js?v=20261225a"></script>
 <link rel="stylesheet" href="help.css?v=2026-11-27.2">
 <script src="project-store-safety.js"></script>
 <script src="project-navigation.js?v=unpublished-1"></script>
 <script src="viewer/msi-display-settings.js"></script>
 <script src="offline/offline.js"></script>
+<script src="cloud-sync.js"></script>
 <script defer src="help.js?v=2026-11-27.2"></script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -97,7 +98,7 @@
       </div>
       <div id="storage-description" class="text-xs text-gray-500"><span data-i18n="ローカル (このブラウザ) と、サーバ (Supabase) の両方から一覧表示します">ローカル (このブラウザ) と、サーバ (Supabase) の両方から一覧表示します</span></div>
     </div>
-    <p id="sharing-description" class="text-xs text-gray-600 mt-2"><span data-i18n="データはこのブラウザに保存され、同じ Google アカウントでも他のPCへ自動同期されません。別のPCで使うには公開し、受け取るPCで共有版を取り込んでください。一覧取得だけではローカルの内容は更新されません。">データはこのブラウザに保存され、同じ Google アカウントでも他のPCへ自動同期されません。別のPCで使うには公開し、受け取るPCで共有版を取り込んでください。一覧取得だけではローカルの内容は更新されません。</span></p>
+    <p id="sharing-description" class="text-xs text-gray-600 mt-2"><span data-i18n="未公開のデータはこのブラウザに保存され、同じ Google アカウントでも他のPCへ自動同期されません。公開済みの一覧は自動更新されます。初めてこのPCで編集する場合は Open (master) で取り込んでください。">未公開のデータはこのブラウザに保存され、同じ Google アカウントでも他のPCへ自動同期されません。公開済みの一覧は自動更新されます。初めてこのPCで編集する場合は Open (master) で取り込んでください。</span></p>
     <div class="flex items-center gap-2 flex-wrap mt-3">
       <input id="proj-search" type="search" placeholder="プロジェクトを検索 (名前・装置・サンプル種・メモ・slug)" data-i18n-placeholder="プロジェクトを検索 (名前・装置・サンプル種・メモ・slug)"
              class="flex-1 min-w-[220px] text-sm border border-gray-300 rounded px-3 py-1.5" />
@@ -313,15 +314,17 @@ const SupabaseClient = (() => {
         client = supabase.createClient(window.SUPABASE_URL, window.SUPABASE_ANON_KEY, { auth: { persistSession: false } });
         return client;
     }
-    async function rpc(name, args) {
+    async function rpc(name, args, signal) {
         const c = _client();
         if (!c) throw new Error('supabase_not_configured');
-        const { data, error } = await c.rpc(name, args || {});
+        const query = c.rpc(name, args || {});
+        const { data, error } = await (signal ? query.abortSignal(signal) : query);
         if (error) throw error;
         return data;
     }
     return {
         configured() { return !!_client(); },
+        syncClient() { return _client(); },
         listProjects(ownerPw) { return rpc('list_projects', { _owner_password: ownerPw }); },
         // list_projects() runs one bcrypt PER PROJECT (the crypt() call sits
         // inside a correlated subquery), so 100 projects cost 25-40 s. v2
@@ -331,18 +334,25 @@ const SupabaseClient = (() => {
         listProjectsV2(masterPw) { return rpc('list_projects_v2', { _master_pw: masterPw }); },
         // Sharing needs the entire master-visible catalogue, not the cached or
         // per-project-password list. Exact counts also detect a server row cap.
-        listProjectsComplete(masterPw) {
+        async listProjectsComplete(masterPw, {signal, summaryOnly = false} = {}) {
             const c = _client();
             if (!c) throw new Error('supabase_not_configured');
-            return _fetchCompleteFolderProjectList((from, to) => c
-                .rpc('list_projects_v2', { _master_pw: masterPw }, { count: 'exact' })
-                .order('slug', { ascending: true }).range(from, to));
+            const rows = await _fetchCompleteFolderProjectList((from, to) => {
+                let query = c.rpc('list_projects_v2', { _master_pw: masterPw }, { count: 'exact' });
+                // Keep large measurement settings and ROI metadata out of recurring reads.
+                if (summaryOnly) query = query.select('slug,display_name,created_at,updated_at,memo:meta->memo');
+                query = query.order('slug', { ascending: true }).range(from, to);
+                return signal ? query.abortSignal(signal) : query;
+            });
+            return summaryOnly ? rows.map(({memo, ...row}) => ({
+                ...row, meta: {memo: memo ?? row.meta?.memo ?? null}
+            })) : rows;
         },
         verifyMasterPw(pw) { return rpc('verify_master_pw', { _pw: pw }); },
         changeMasterPw(cur, next) { return rpc('change_master_password', { _current_pw: cur, _new_pw: next }); },
         setProjectPasswordMaster(masterPw, slug, role, pw) { return rpc('set_project_password_master', { _master_pw: masterPw, _slug: slug, _role: role, _pw: pw }); },
         setAllAdminPw(masterPw, newPw) { return rpc('set_all_admin_passwords_master', { _master_pw: masterPw, _new_pw: newPw }); },
-        getWorkspaceTree(masterPw) { return rpc('get_workspace_tree', { _master_pw: masterPw }); },
+        getWorkspaceTree(masterPw, signal) { return rpc('get_workspace_tree', { _master_pw: masterPw }, signal); },
         setWorkspaceTree(masterPw, tree) { return rpc('set_workspace_tree', { _master_pw: masterPw, _tree: tree }); },
         publishFolderShareSelectedChecked(masterPw, folderId, expectedTree, tree, indexDoc, selectedProjectSlugs, password) {
             return rpc('publish_folder_share_selected_checked', { _master_pw: masterPw, _folder_id: folderId,
@@ -1909,7 +1919,7 @@ async function fetchServerProjectList(forcePrompt) {
     }
 }
 
-async function buildRows() {
+async function buildRows(catalogue) {
     // Summary rows only — this runs on every debounced search keystroke, and
     // the full records are several MB each for a non-target project. The
     // summary carries exactly the fields the list reads (including shareInfo).
@@ -1918,7 +1928,7 @@ async function buildRows() {
     if (window.DESI_OFFLINE === true) return local.map(lp => ({ kind: 'local-only', local: Object.assign({}, lp, { shareInfo: null }) }));
     // Every local ID is a separate preserved copy, even when slugs match.
     // Display-name similarity is not proof of shared project identity.
-    const serverBySlug = new Map((serverRowsCache || []).map(row => [row.slug, row]));
+    const serverBySlug = new Map((catalogue || serverRowsCache || []).map(row => [row.slug, row]));
     const linked = new Set();
     const rows = local.map(lp => {
         const slug = lp.shareInfo && lp.shareInfo.slug;
@@ -1990,8 +2000,8 @@ function rowHtml(r) {
         </div>`;
 }
 
-// Returning from a child tab refreshes local summaries without a server fetch or
-// tree publication. Edits/modals keep ownership of their current DOM until done.
+// Refresh local summaries on return even when cloud checks are unavailable.
+// Edits/modals keep ownership of their current DOM until done.
 let _managerActions = 0, _listRenderGeneration = 0, _listRendering = 0;
 let _lastListRows = '', _managerReturnPending = false, _managerReturnTimer = 0;
 function runManagerAction(work) {
@@ -2024,12 +2034,47 @@ function setupManagerReturnRefresh() {
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') request(); });
 }
 
+// Notifications never supply project data. Re-read both authenticated views
+// and stage the new list before changing either cache. loadWorkspaceTree()
+// can flush pending repairs, so it must not be used by a background reader.
+async function refreshManagerCatalogue() {
+    if (window.DESI_OFFLINE || !SupabaseClient.configured()) return;
+    const pw = readCachedMasterPw();
+    if (!pw) return;
+    const blocked = () => document.visibilityState === 'hidden' || _treeDirty || managerRefreshBlocked();
+    if (blocked()) return false;
+    const before = workspaceTree, signature = _folderTreeSignature(before), cache = serverRowsCache;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 20000);
+    try {
+        const [catalogue, tree] = await Promise.all([
+            SupabaseClient.listProjectsComplete(pw, {signal:controller.signal, summaryOnly:true}),
+            SupabaseClient.getWorkspaceTree(pw, controller.signal)
+        ]);
+        if (!Array.isArray(catalogue) || !Array.isArray(tree?.children)) throw new Error('incomplete_workspace');
+        const generation = _listRenderGeneration;
+        const rows = await buildRows(catalogue);
+        if (controller.signal.aborted || blocked() || pw !== readCachedMasterPw()
+                || generation !== _listRenderGeneration || cache !== serverRowsCache
+                || before !== workspaceTree || signature !== _folderTreeSignature(workspaceTree)) return false;
+        serverRowsCache = catalogue;
+        workspaceTree = tree;
+        _treeLoaded = true;
+        // No await between the final check and rendering. Never reconcile or
+        // persist a server snapshot, even when a local copy has a known slug.
+        await renderList({localRefresh:true, snapshotRows:rows, treeChanged:signature !== _folderTreeSignature(tree)});
+    } finally {
+        clearTimeout(timeout);
+        controller.abort();
+    }
+}
+
 async function renderList(options = {}) {
     const generation = ++_listRenderGeneration;
     _listRendering++;
     try {
     const list = document.getElementById('list');
-    const rows = await buildRows();
+    const rows = options.snapshotRows || await buildRows();
     if (generation !== _listRenderGeneration) return;
     if (options.localRefresh && (_managerActions || _treePersisting || _treeSavePromise
         || document.querySelector('#modal-host .modal-backdrop, dialog[open]')
@@ -2037,7 +2082,7 @@ async function renderList(options = {}) {
         _managerReturnPending = true; return;
     }
     const signature = JSON.stringify(rows);
-    if (options.localRefresh && signature === _lastListRows) return;
+    if (options.localRefresh && !options.treeChanged && signature === _lastListRows) return;
     _lastListRows = signature;
     const scroll = options.localRefresh ? {x:window.scrollX,y:window.scrollY} : null;
     if (scroll) requestAnimationFrame(() => { if (generation === _listRenderGeneration) window.scrollTo(scroll.x,scroll.y); });
@@ -2599,6 +2644,10 @@ async function init() {
         }
     }
     setupManagerReturnRefresh();
+    if (!window.DESI_OFFLINE) window.DesiSync?.watch({
+        client: () => SupabaseClient.syncClient(), password: readCachedMasterPw,
+        scope: 'catalog', refresh: refreshManagerCatalogue
+    });
 }
 
 document.addEventListener('DOMContentLoaded', () => { init().catch(e => { console.error(e); alert('init failed: ' + (e.message || e)); }); });

@@ -85,7 +85,7 @@ These values appear in the viewer's bottom-right Memo panel automatically.
 
 ## 5. Opening / deleting a project
 
-The buttons differ by row badge. **Open**, **Open (master)** and **Share view** open a new tab, leaving the manager, search and folder expansion in place. On return, local project summaries refresh without fetching or republishing the server folder tree. A project imported in another tab appears as a local copy. Editing dialogs and in-progress actions finish before this automatic refresh.
+The buttons differ by row badge. **Open**, **Open (master)** and **Share view** open a new tab, leaving the manager, search and folder expansion in place. On return, local project summaries refresh. Online, the manager also checks the published list and folders on a change notification, on return and about every 20 seconds. These reads leave local project contents intact. A project imported in another tab appears as a local copy. Editing dialogs and in-progress actions finish before this automatic refresh.
 
 | Badge | Buttons | Use |
 | --- | --- | --- |

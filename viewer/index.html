@@ -16,6 +16,8 @@
 <script src="msi-display-geometry.js"></script>
 <script src="msi-spatial-groups.js?v=review-1"></script>
 <script src="../offline/offline.js"></script>
+<script src="../cloud-sync.js"></script>
+<script src="share-live.js"></script>
 <script src="msi-smoothing.js"></script>
 <script src="msi-roi-range.js"></script>
 <script src="section-load-scheduler.js"></script>
@@ -21470,7 +21472,7 @@ const SharePreview = {
                     // なのに、toggleLayer は section.meta.visibleLayers を書いて
                     // App.queueSave() まで呼ぶ。共有プロジェクトは _doSave が
                     // __share で弾くので無害だったが、master で開けるようにした
-                    // 以上そのまま 400ms 後に IndexedDB へ、5 秒後に auto-publish
+                    // 以上そのまま 400ms 後に IndexedDB へ、1 秒後に auto-publish
                     // へ流れる。_restoreVisibility はメモリしか戻さないので、
                     // 「意図的に隠していた HE/IF が、プレビューを開いただけで
                     // ローカルにも共有先にも表示状態で残る」ことになる。
@@ -24506,6 +24508,9 @@ const SupabaseClient = (() => {
             }
         },
         // Read paths -------------------------------------------
+        getSharedRevision(token) {
+            return rpc('desi_shared_revision_v1', {p_token:token}, {timeoutMs:12000});
+        },
         fetchProjectDoc(token, options) { return rpc('get_project_doc', { p_token: token }, options); },
         listRois(token, sectionId, options) { return rpc('list_rois', { p_token: token, p_section_id: sectionId || null }, options); },
         listRoisPage(token, sectionId, options) {
@@ -24600,7 +24605,7 @@ const SupabaseClient = (() => {
         },
         // ① Phase 2: recipient-facing folder index (folder share). Not master
         // gated — public folders need no password; private ones take one.
-        getFolderIndex(slug, password) { return rpc('get_folder_index', { _slug: slug, _password: password || null }); },
+        getFolderIndex(slug, password, options) { return rpc('get_folder_index', { _slug: slug, _password: password || null }, options); },
         // Storage ----------------------------------------------
         // Phase 1: uploads must carry an x-publish-token header obtained
         // from request_publish_session. supabase-js's storage.upload()
@@ -26834,7 +26839,7 @@ const App = {
         let capturedEpoch,capturedRevision;
         const assertCurrent=()=>{
             ShareRefresh.assertActive(signal);
-            if(automatic && (this.drawing?.mode || this._publishDirty || project.__publishPending || project.shareInfo?.pendingPublish || document.querySelector('#modal-host .modal-backdrop') || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName||'') || document.activeElement?.isContentEditable))throw Object.assign(new Error('Automatic refresh deferred: active edit'),{code:'AUTO_REFRESH_DEFERRED'});
+            if(automatic && (this._cloudEditBlocked(project) || !_readCachedMasterPw()))throw Object.assign(new Error('Automatic refresh deferred: active edit'),{code:'AUTO_REFRESH_DEFERRED'});
             if(this.project!==project||project.shareInfo?.slug!==slug
                 ||(project.publishEditEpoch||0)!==capturedEpoch||project.storageRevision!==capturedRevision)
                 throw new Error((globalThis.AppI18n ? AppI18n.t("確認中にこのPCの内容が変わりました。既存プロジェクトは更新していません。もう一度確認してください。") : '確認中にこのPCの内容が変わりました。既存プロジェクトは更新していません。もう一度確認してください。'));
@@ -26985,7 +26990,7 @@ const App = {
             if(this._shareRefreshOperation===operation)this._shareRefreshOperation=null;
             setButtonState(false);
             if(this.project===project||finished)this.refreshShareInfoButton();
-            if(automatic&&!finished&&this.project===project&&!project.__publishPending&&!this._publishDirty&&this._syncState==='synced')this._setSyncStatus('cloud-unknown');
+            if(automatic&&!finished&&this.project===project&&!project.__publishPending&&!this._publishDirty&&['synced','cloud-receiving'].includes(this._syncState))this._setSyncStatus('cloud-unknown');
             const resumeAuto = !reviewOnly || autoWasScheduled || (capturedEpoch !== undefined && (project.publishEditEpoch || 0) !== capturedEpoch);
             if(resumeAuto&&this.project===project&&project.__publishPending&&!ctx.paused)this._scheduleAutoPublish();
         }
@@ -27414,6 +27419,7 @@ const App = {
             updatedAt: doc.updated_at || nowIso(),
             __share: true,
         };
+        Object.defineProperty(project, '__shareRevision', {value:doc.publish_revision});
 
         const lease=await ProjectStorage.beginBlobLease({kind:'share-view',projectId:project.id});
         Object.defineProperty(project,'__blobLease',{value:lease,enumerable:false});
@@ -27685,6 +27691,7 @@ const App = {
         // republished baseline. Cheap (~one RPC per section every 12 s)
         // and pauses automatically while the local user is drawing.
         this._startShareRoiPoll();
+        window.ShareLive?.project(this, SupabaseClient, () => _shareTokenExpired);
         // 共有の重ね合わせ (share_overlays) をサーバから読む。ROI と同じ 12 秒の
         // ポーリングにも乗せてあるので、他の人が作ったセットも自然に並ぶ。
         this._refreshShareOverlays().catch(e => console.warn('share overlay init failed', e));
@@ -29278,16 +29285,27 @@ const App = {
         this.renderAnalysis();
     },
 
-    // Cloud-first stage 1: read-only revision checks; actual writes reuse
+    // Check again throughout import, including inside the IndexedDB transaction.
+    // Never close an active editor, nor switch away from a pending media change.
+    _cloudEditBlocked(project) {
+        return this.drawing?.mode || this._publishDirty || project.__publishPending ||
+            project.pendingPublish || project.shareInfo?.pendingPublish ||
+            project.shareInfo?.integrationReview || project.shareInfo?.alignmentRepairReview ||
+            document.visibilityState === 'hidden' ||
+            document.querySelector('#modal-host .modal-backdrop, dialog[open]') ||
+            /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName||'') ||
+            document.activeElement?.isContentEditable ||
+            (typeof RoiMediaApp !== 'undefined' && RoiMediaApp.hasPending(project)) ||
+            (typeof SharePreview !== 'undefined' && SharePreview.isOpen());
+    },
+
+    // Read-only revision checks; actual writes reuse
     // the existing atomic server replacement, including a recovery copy.
     _canAutoPull(project) {
         if(!project || this.project!==project || this.offline || this.shareMode || project.__share ||
            !project.shareInfo?.slug || this._reviewOpeningId || this._hydratingServerProjectId ||
            this._shareRefreshOperation || this._publishDirty || this.saveTimer || this._saveInflight || this._syncState==='error' ||
-           this.drawing?.mode || document.visibilityState==='hidden' ||
-           document.querySelector('#modal-host .modal-backdrop') ||
-           /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName||'') ||
-           document.activeElement?.isContentEditable) return false;
+           this._cloudEditBlocked(project)) return false;
         const ctx=_publishContext(project);
         if(ctx.inflight || ctx.refreshing || ctx.paused || ctx.timer)return false;
         return ShareRefresh.autoDecision(project,{exists:true,server_revision:project.shareInfo.serverRevision})==='current';
@@ -29307,7 +29325,10 @@ const App = {
         };
         const run=async()=>{
             if(this._cloudRevisionPoll!==poll || poll.busy)return;
-            if(!this._canAutoPull(poll.project)){schedule(15000);return;}
+            if(!this._canAutoPull(poll.project)){
+                schedule(document.visibilityState==='hidden' || this._publishDirty ? 15000 : 2000);
+                return;
+            }
             const pw=_readCachedMasterPw();
             if(!pw){this._setSyncStatus('cloud-auth');schedule(60000);return;}
             poll.busy=true;poll.controller=new AbortController();
@@ -29340,17 +29361,22 @@ const App = {
                 }
             }finally{
                 poll.busy=false;poll.controller=null;
-                schedule(Math.min(120000,15000*Math.pow(2,poll.failures))+Math.floor(Math.random()*1000));
+                const delay=Math.min(120000,15000*Math.pow(2,poll.failures))+Math.floor(Math.random()*1000);
+                schedule(poll.queued && !poll.failures ? 100 : delay);
+                poll.queued=false;
             }
         };
-        poll.wake=()=>{if(!poll.busy)schedule(0);};
+        poll.wake=()=>{if(poll.busy)poll.queued=true;else schedule(0);};
+        // Existing revision poll remains the fallback and the sole writer.
+        poll.live=window.DesiSync?.watch({scope:'catalog', interval:0,
+            client:()=>SupabaseClient._rawClient(),password:_readCachedMasterPw,refresh:poll.wake});
         schedule(1000);
     },
 
     _stopCloudRevisionPoll() {
         const poll=this._cloudRevisionPoll;
         if(!poll)return;
-        this._cloudRevisionPoll=null;clearTimeout(poll.timer);poll.controller?.abort();
+        this._cloudRevisionPoll=null;poll.live?.stop();clearTimeout(poll.timer);poll.controller?.abort();
     },
 
     _startMasterCollabPoll() {
@@ -29624,7 +29650,7 @@ const App = {
         // ★ プロジェクト側にも印を残す。改修前は「化合物を 1 つ開くだけで
         //   auto-publish が走る」という副作用が、たまたま『ローカルがサーバより
         //   進んだまま』を毎セッション解消していた。その副作用を消したので、
-        //   印を永続化しないと「5 秒タイマーが焼ける前にタブを閉じた編集」が
+        //   印を永続化しないと「自動公開タイマーが焼ける前にタブを閉じた編集」が
         //   二度と公開されないまま "✓ Synced" と表示され続ける。
         //   putProject は project をそのまま書くので 1 フィールドで足りる
         //   (publish のペイロードは _sections / _meta を個別に組むので混ざらない)。
@@ -29879,7 +29905,7 @@ const App = {
     },
 
     // ---- Auto-publish ----
-    // Schedule a silent background publish 5 seconds after the last
+    // Schedule a silent background publish 1 second after the last
     // queueSave fires. The longer debounce (vs the IDB save's 400 ms)
     // batches up ROI / slider edits so we only push to Supabase when
     // the user actually pauses.
@@ -29899,9 +29925,19 @@ const App = {
         if(project.shareInfo.pendingPublish && project.shareInfo.pendingPublish.slug!==project.shareInfo.slug){_publishStatus(project,project.shareInfo.slug,'error',(globalThis.AppI18n ? AppI18n.t("別URLへの公開が未完了です。Publish to share から再試行してください。") : '別URLへの公開が未完了です。Publish to share から再試行してください。'));return;}
         try{PublishSafety.baseline(project,project.shareInfo.slug);}catch(e){_publishStatus(project,project.shareInfo.slug,'needs-baseline');return;}
         if(ctx.timer)clearTimeout(ctx.timer);
-        ctx.timer=setTimeout(()=>{ctx.timer=0;if(this.project===project)this.autoPublishProject().catch(e=>console.warn('auto publish',e));},5000);
+        const epoch=project.publishEditEpoch, target=project.shareInfo.slug;
+        // Check when the timer fires and again after the publication queue
+        // and capability checks, immediately before freezing the snapshot.
+        const eligible=()=>this.project===project && project.__publishPending &&
+            !this.saveTimer && !this._saveInflight && this._syncState!=='error' &&
+            !ctx.refreshing && !ctx.paused && project.publishEditEpoch===epoch &&
+            project.shareInfo?.slug===target;
+        ctx.timer=setTimeout(()=>{
+            ctx.timer=0;
+            if(eligible())this.autoPublishProject(eligible).catch(e=>console.warn('auto publish',e));
+        },1000);
     },
-    async autoPublishProject() {
+    async autoPublishProject(eligible) {
         const project=this.project;
         if(this.offline||this.shareMode||!project||project.__share||!project.shareInfo?.slug)return;
         if(project.shareInfo?.integrationReview){_publishStatus(project,project.shareInfo.slug,'conflict');return;}
@@ -29917,8 +29953,19 @@ const App = {
         try{
             _publishStatus(project,slug,'uploading',0,0);
             await _publishCore(project,{slug,isPublic:!!project.shareInfo.isPublic,viewerPassword:project.shareInfo.viewerPassword,
-                adminPassword:project.shareInfo.adminPassword},masterPw,{silent:true,onProgress:(a,b)=>_publishStatus(project,slug,'uploading',a,b)});
+                adminPassword:project.shareInfo.adminPassword},masterPw,{silent:true,
+                    assertBeforeStart:()=>{
+                        if(eligible && !eligible())throw Object.assign(new Error('Save changed before upload'),{code:'AUTO_PUBLISH_DEFERRED'});
+                    },
+                    onProgress:(a,b)=>_publishStatus(project,slug,'uploading',a,b)});
         }catch(e){
+            if(e.code==='AUTO_PUBLISH_DEFERRED'){
+                if(!ctx.paused && ctx.state==='uploading'){
+                    ctx.state='local-saved';
+                    if(this.project===project && this._syncState==='uploading')this._setSyncStatus('local-saved');
+                }
+                return;
+            }
             const message=e.userMessage||e.message||String(e);
             if(PublishSafety.isAlignmentRejection(e))_publishStatus(project,slug,'needs-alignment-repair');
             else if(PublishSafety.isConflict(e)||e.code==='PUBLISH_BASELINE_UNKNOWN'||e.code==='PUBLISH_RECEIPT_LOCAL_CONFLICT')_publishStatus(project,slug,'conflict');
@@ -29932,7 +29979,7 @@ const App = {
     },
 
     // Update the in-page sync indicator. State machine:
-    //   local-saved      → just wrote IDB, autoPublish pending (5 s)
+    //   local-saved      → just wrote IDB, autoPublish pending (1 s)
     //   uploading <a>/<b>→ blob upload progress
     //   synced           → last successful auto-publish
     //   conflict         → server has newer data; user must reconcile
@@ -30445,7 +30492,7 @@ async function renderFolderIndex(slug) {
     const linkBase = location.pathname.replace(/[^/]+$/, '') + 'index.html';
     let password = null;
 
-    const renderDoc = (payload) => {
+    const renderDoc = (payload, target = host) => {
         const doc = (payload && payload.index_doc) || {};
         const title = (payload && payload.name) || doc.name || 'Shared folder';
         const renderNodes = (nodes, depth) => {
@@ -30464,14 +30511,14 @@ async function renderFolderIndex(slug) {
             }
             return html + '</ul>';
         };
-        host.innerHTML = shell(
+        target.innerHTML = shell(
             '<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;"><span style="font-size:20px;">📁</span>'
             + '<h1 style="font-size:20px;font-weight:800;margin:0;">' + esc(title) + '</h1></div>'
             + "<p style=\"font-size:12px;color:#64748b;margin:0 0 16px;\" data-i18n=\"共有フォルダ。各プロジェクトを開くにはリンクをクリックしてください（プロジェクトごとにパスワードが必要な場合があります）。\">共有フォルダ。各プロジェクトを開くにはリンクをクリックしてください（プロジェクトごとにパスワードが必要な場合があります）。</p>"
             + '<div data-collection-controls></div>'
             + '<div style="background:#fff;border:1px solid #e5e7eb;border-radius:8px;padding:14px 16px;">'
             + renderNodes(doc.children || [], 0) + '</div>');
-        SharedCollectionApp.mount(host,{payload,api:SupabaseClient,
+        SharedCollectionApp.mount(target,{payload,api:SupabaseClient,
             groupRois:groupRoiRowsByColor,roiRegistry:roiMediaRegistryFromDoc,ratioRegistry:ratioRegistryFromDoc,
             captureAlignment:captureSectionAlignment,applyAlignment:applySectionAlignment,overlayFromRow:_overlayFromRow,
             memo:ensureMemoShape,freezeReferences:freezeMsiSourceReferences,imageIdentity:alignmentImageIdentity,
@@ -30498,6 +30545,8 @@ async function renderFolderIndex(slug) {
         try {
             const payload = await SupabaseClient.getFolderIndex(slug, password);
             renderDoc(payload);
+            window.ShareLive?.folder({host, payload, renderDoc, api:SupabaseClient,
+                load:() => SupabaseClient.getFolderIndex(slug, password, {timeoutMs:15000})});
         } catch (e) {
             const msg = String((e && (e.message || e.details)) || '');
             if (/28P01|invalid|credential|password/i.test(msg)) renderPasswordPrompt(password ? (globalThis.AppI18n ? AppI18n.t("パスワードが違います") : 'パスワードが違います') : null);
