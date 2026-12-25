@@ -29926,18 +29926,18 @@ const App = {
         try{PublishSafety.baseline(project,project.shareInfo.slug);}catch(e){_publishStatus(project,project.shareInfo.slug,'needs-baseline');return;}
         if(ctx.timer)clearTimeout(ctx.timer);
         const epoch=project.publishEditEpoch, target=project.shareInfo.slug;
+        // Check when the timer fires and again after the publication queue
+        // and capability checks, immediately before freezing the snapshot.
+        const eligible=()=>this.project===project && project.__publishPending &&
+            !this.saveTimer && !this._saveInflight && this._syncState!=='error' &&
+            !ctx.refreshing && !ctx.paused && project.publishEditEpoch===epoch &&
+            project.shareInfo?.slug===target;
         ctx.timer=setTimeout(()=>{
             ctx.timer=0;
-            // A later edit can still be waiting for its own IndexedDB write.
-            // Its completed save will arm a fresh timer. Never send a draft
-            // from an in-flight/failed save or a different destination.
-            if(this.project!==project || !project.__publishPending || this.saveTimer ||
-               this._saveInflight || this._syncState==='error' || ctx.refreshing || ctx.paused ||
-               project.publishEditEpoch!==epoch || project.shareInfo?.slug!==target)return;
-            this.autoPublishProject().catch(e=>console.warn('auto publish',e));
+            if(eligible())this.autoPublishProject(eligible).catch(e=>console.warn('auto publish',e));
         },1000);
     },
-    async autoPublishProject() {
+    async autoPublishProject(eligible) {
         const project=this.project;
         if(this.offline||this.shareMode||!project||project.__share||!project.shareInfo?.slug)return;
         if(project.shareInfo?.integrationReview){_publishStatus(project,project.shareInfo.slug,'conflict');return;}
@@ -29953,8 +29953,19 @@ const App = {
         try{
             _publishStatus(project,slug,'uploading',0,0);
             await _publishCore(project,{slug,isPublic:!!project.shareInfo.isPublic,viewerPassword:project.shareInfo.viewerPassword,
-                adminPassword:project.shareInfo.adminPassword},masterPw,{silent:true,onProgress:(a,b)=>_publishStatus(project,slug,'uploading',a,b)});
+                adminPassword:project.shareInfo.adminPassword},masterPw,{silent:true,
+                    assertBeforeStart:()=>{
+                        if(eligible && !eligible())throw Object.assign(new Error('Save changed before upload'),{code:'AUTO_PUBLISH_DEFERRED'});
+                    },
+                    onProgress:(a,b)=>_publishStatus(project,slug,'uploading',a,b)});
         }catch(e){
+            if(e.code==='AUTO_PUBLISH_DEFERRED'){
+                if(!ctx.paused && ctx.state==='uploading'){
+                    ctx.state='local-saved';
+                    if(this.project===project && this._syncState==='uploading')this._setSyncStatus('local-saved');
+                }
+                return;
+            }
             const message=e.userMessage||e.message||String(e);
             if(PublishSafety.isAlignmentRejection(e))_publishStatus(project,slug,'needs-alignment-repair');
             else if(PublishSafety.isConflict(e)||e.code==='PUBLISH_BASELINE_UNKNOWN'||e.code==='PUBLISH_RECEIPT_LOCAL_CONFLICT')_publishStatus(project,slug,'conflict');
@@ -29968,7 +29979,7 @@ const App = {
     },
 
     // Update the in-page sync indicator. State machine:
-    //   local-saved      → just wrote IDB, autoPublish pending (5 s)
+    //   local-saved      → just wrote IDB, autoPublish pending (1 s)
     //   uploading <a>/<b>→ blob upload progress
     //   synced           → last successful auto-publish
     //   conflict         → server has newer data; user must reconcile

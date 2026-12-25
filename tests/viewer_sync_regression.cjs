@@ -68,7 +68,11 @@ async function fixture(shared = true) {
             fetchProjectDoc:async()=>({slug:'remote',publish_revision:state.version,sections:[{id:'new'}]})
         },
         _readCachedMasterPw:()=>state.pw,
-        _publishCore:async p=>{state.publishes.push({at:now,epoch:p.publishEditEpoch});},
+        _publishCore:async (p,meta,pw,options)=>{
+            if(state.preflight)await state.preflight.wait;
+            options.assertBeforeStart?.();
+            state.publishes.push({at:now,epoch:p.publishEditEpoch});
+        },
         RoiMediaApp:{hasPending:()=>state.media}, SharePreview:{isOpen:()=>state.preview},
         showToast() {}, project,
         async download(slug, doc) {
@@ -113,6 +117,14 @@ async function publication() {
     await advance(999); assert.equal(state.publishes.length, 0);
     await advance(1);
     assert.deepEqual(state.publishes,[{at:2250,epoch:2}]);
+    const queued = await fixture();
+    queued.state.preflight=hold();
+    queued.app.queueSave(0); await queued.app._flushSave(); await queued.advance(1000);
+    queued.app.queueSave(); queued.state.preflight.release(); await queued.advance(0);
+    assert.equal(queued.state.publishes.length,0,'an edit during capability checks cancels the scheduled snapshot');
+    await queued.advance(400); await until(()=>!queued.app._saveInflight);
+    await queued.advance(1000);
+    assert.deepEqual(queued.state.publishes,[{at:2400,epoch:2}]);
     const failed = await fixture();
     failed.app.queueSave(0); await failed.app._flushSave();
     failed.mem.failNextCommit = true;
