@@ -35,7 +35,7 @@ const source = [fs.readFileSync(path.join(root,'viewer/msi-ratio-model.js'),'utf
 const css = html.match(/<style>([\s\S]*?)<\/style>/)[1];
 
 async function main() {
-  const browser = await chromium.launch({headless:true});
+  const browser = await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
   try {
     const page = await browser.newPage({viewport:{width:1800, height:1000}});
     const errors = [], network = [];
@@ -114,7 +114,7 @@ async function main() {
         panel._viewerFit=null;panel._ensureViewerTransform().scale=1;panel.setupCanvasSize();
       }
       SharePreview.overlay=document.getElementById('share-preview-overlay');
-      SharePreview._cellTransforms={};SharePreview._sectionRotations={};
+      SharePreview._cellTransforms={};
       SharePreview._renderImageGrid(project,key);
       window.fixture={key,W,H,rows,geometry,project,
         before:JSON.stringify(sections.map(section=>({rows:section.sourceRows,rois:section.rois,source:section.msiSeries}))),
@@ -144,6 +144,25 @@ async function main() {
       }
     }
 
+    // Fit and scale bars alone cannot detect a 180° discrepancy. Compare the
+    // actual PNG of the asymmetric colour ramp to the backing canvas with
+    // the main panel's outer rotation, including changes between cell paints.
+    const previewMatches = await page.evaluate(() => {
+      const section=fixture.project.sections[0],panel=App.panels.get(section.id);
+      const view=panel._ensureViewerTransform(),results=[];
+      for (const angle of [180,37.25,-90,0]) {
+        view.rot=angle; panel.applyViewerTransform();
+        if (angle===180) SharePreview._imageGridSignature=null;
+        if (angle===-90) SharePreview._showLoadedPreviewCell(App.project,fixture.key,section.id);
+        else SharePreview._renderImageGrid(App.project,fixture.key);
+        const img=SharePreview.overlay.querySelector('[data-cell-idx="0"] [data-cell-img]');
+        const expected=bakeImageWithSectionTransform(panel.dom.cdisp,angle-90,null,null,false);
+        results.push(img.src===expected.toDataURL('image/png'));
+      }
+      return results;
+    });
+    assert.deepEqual(previewMatches,[true,true,true,true],'Initial, refreshed, delayed and reset Preview pixels follow the main view');
+
     // Reproduce the old 240px cell / 320px host mismatch using real CSS and
     // ResizeObserver sizing. The entire ink and label must remain in its cell.
     for (const height of [520,460,400]) {
@@ -168,7 +187,6 @@ async function main() {
         section.meta.world_coords.msi_um_per_px={x:30,y:60};
         const view=panel._ensureViewerTransform();view.rot=rotation;view.rotMSI=0;view.scale=1;
         panel.setupCanvasSize();view.scale=zoom;panel.applyViewerTransform();
-        SharePreview._sectionRotations[section.id]=rotation;
         SharePreview._renderImageGrid(App.project,fixture.key);
         const t=SharePreview._cellTransforms[section.id];t.scale=zoom;t.tx=0;t.ty=0;delete t.viewport;
         SharePreview._applyCellTransform(0);
@@ -245,9 +263,10 @@ async function main() {
         previewLabel:SharePreview.overlay.querySelector('.cell-title').textContent,bars:measureBars()[0],saved:App.saveCount,
         mainFit:parseFloat(panel.dom.cdisp.style.width)/panel.dom.cdisp.width,mainZoom:view.scale,mainAngle:view.rot,
         previewFit:Math.min(wrap.clientWidth/Number(img.dataset.natW),wrap.clientHeight/Number(img.dataset.natH)),
-        previewZoom:SharePreview._cellTransforms[section.id].scale,previewAngle:SharePreview._sectionRotations[section.id]};
+        previewZoom:SharePreview._cellTransforms[section.id].scale,previewAngle:SharePreview._viewRotation(section)};
     });
     assert.deepEqual(edited.pitch,{x:45,y:75});assert.equal(edited.saved,1);
+    assert.equal(edited.previewAngle,edited.mainAngle);
     assert.match(edited.label,/45×75 μm\/px/);assert.match(edited.previewLabel,/45×75 μm\/px/);
     assert.notEqual(edited.bars.main.display,'none');assert.notEqual(edited.bars.preview.display,'none');
     for (const [bar,fit,zoom,rotation] of [
@@ -266,7 +285,7 @@ async function main() {
         section.meta.world_coords.msi_um_per_px={x:30,y:60};
         const view=panel._ensureViewerTransform();view.rot=rotation;view.rotMSI=0;view.scale=1;
         panel._viewerFit=null;panel.setupCanvasSize();view.scale=zoom;panel.applyViewerTransform();
-        SharePreview._sectionRotations[section.id]=rotation;SharePreview._renderImageGrid(App.project,fixture.key);
+        SharePreview._renderImageGrid(App.project,fixture.key);
         const viewport=SharePreview._cellTransforms[section.id];viewport.scale=zoom;viewport.tx=0;viewport.ty=0;delete viewport.viewport;
         SharePreview._applyCellTransform(0);
         const wrap=SharePreview.overlay.querySelector('[data-cell-idx="0"]'),img=wrap.querySelector('[data-cell-img]');
@@ -312,7 +331,7 @@ async function main() {
         for(const section of fixture.project.sections) {
           section.meta.world_coords.msi_um_per_px={x:30,y:60};
           const p=App.panels.get(section.id),v=p._ensureViewerTransform();v.rot=0;v.rotMSI=0;v.scale=1;v.tx=0;v.ty=0;p._viewerFit=null;p.setupCanvasSize();p.refreshSectionLabel();
-          SharePreview._sectionRotations[section.id]=0;SharePreview._cellTransforms[section.id]={tx:0,ty:0,scale:1};
+          SharePreview._cellTransforms[section.id]={tx:0,ty:0,scale:1};
         }
         SharePreview._renderImageGrid(App.project,fixture.key);
         fixture.project.sections.forEach((section,i)=>{SharePreview._cellTransforms[section.id]={tx:0,ty:0,scale:1};SharePreview._applyCellTransform(i);});

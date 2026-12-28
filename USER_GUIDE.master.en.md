@@ -164,6 +164,8 @@ The `Method (MRM)` table then shows the measured Precursor / Fragment / CE / CV,
 
 ## 5. Align — overlaying HE/IF on MSI
 
+> Overlay and Blink use the MSI orientation shown in the main view and Preview. Fine adjustment moves HE / IF over MSI. The left pane keeps the original photograph for landmark selection. For aligned HE / IF in an individual ZIP, use `__display.png` for the viewer orientation and `__aligned.png` for the original registration grid.
+
 Click **`Align`** on a section panel to open a workspace that fills the browser viewport. The usual lists and analysis panels are inactive while the large HE/IF and MSI images are shown. Use this when no transform JSON was supplied at registration time, or whenever you want to re-align manually.
 
 > **Recipients can re-align too, and your alignment is never lost.** Anyone opening the share URL can use `Align`. The result goes to the server-side `share_alignments` table (one row per section) and reaches **everyone on that share URL**. Your published alignment stays in `sections.meta`, so recipients switch between **master / 共有** with the toolbar's `位置合わせ:` selector.

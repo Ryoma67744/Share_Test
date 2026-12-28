@@ -16,7 +16,7 @@
     const _uiAttr = (node, name, source, params) => { if (globalThis.AppI18n) globalThis.AppI18n.setAttribute(node, name, source, params); else node.setAttribute(name, _uiT(source, params)); return node; };
     const _uiTextNode = (doc, source, params) => _uiText(doc.createElement('span'), source, params);
 
-  const REPORT_REVISION = 'ppt-20261215-2';
+  const REPORT_REVISION = 'ppt-20261228-1';
 
   // Report colour clipping is a display operation. Quantitative table values
   // are supplied by the application's original-measurement statistics, never

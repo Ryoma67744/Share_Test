@@ -136,6 +136,10 @@ async function addRawCollisionFixture(ctx) {
 async function main() {
   for (const sourceOffline of [false, true]) {
     const source = context(sourceOffline, true);
+    source.bakeAlignedHeToMsiPng = async () => ({
+      blob: new Blob(['analytical']), alignedFrame: {basis: 'legacy-msi-pixel-edges-v1'},
+      display: {blob: new Blob(['display']), displayFrame: {basis: 'msi-view-pixel-edges-v1'}}
+    });
     const rawOriginals = await addRawCollisionFixture(source);
     const before = clone(source.App.project);
     await source.exportProjectAsZip();
@@ -143,6 +147,18 @@ async function main() {
     const zip = source.exported;
     assert.ok(zip);
     const manifest = JSON.parse(await zip.file('Portable project.json').async('string'));
+    const image = manifest.sections[0].images.HE;
+    assert.equal(image.displayPath, 'HE_IF/Sample__HE__display.png');
+    assert.equal(image.alignedPath, 'HE_IF/Sample__HE__aligned.png');
+    assert.equal(await (await zip.file(image.displayPath).async('blob')).text(), 'display');
+    assert.equal(await (await zip.file(image.alignedPath).async('blob')).text(), 'analytical');
+    const index = JSON.parse(await zip.file('Documentation/FILE_INDEX.json').async('string'));
+    assert.equal(index.sections[0].images[0].displayFramePointer, '/sections/0/images/HE/displayFrame');
+    assert.equal(index.sections[0].derivatives.displayPng.status, 'included');
+    assert.equal(index.counts.displayImages, 1);
+    assert.equal(index.counts.alignedImages, 1);
+    assert.deepEqual(index.files.find(f => f.path===image.displayPath).roles, ['image-display']);
+    assert.match(await zip.file('README_FOR_AI.md').async('string'), /__display\.png/);
     assert.equal(manifest.offlineSettings.version, 1, 'portable settings are exported in both modes');
     assert.equal(manifest.offlineSettings.meta.roiMedia, undefined, 'ROI photos use the dedicated source transport');
     assert.ok(!JSON.stringify(manifest).includes('never-copy'), 'publication credentials never enter the archive');
@@ -184,6 +200,7 @@ async function main() {
       assert.equal(section.msiSeries.MSI_A.sourceUrl, undefined);
       assert.equal(section.msiFiles.source.blobId, section.msiSeries.MSI_A.blobId);
       await equalOriginal(target, section.images.HE.blobId, originals.he);
+      assert.equal(section.images.HE.displayPath, undefined, 'a display PNG is never a restore source');
       await equalOriginal(target, section.msiSeries.MSI_A.blobId, originals.txt);
       assert.deepEqual(Object.keys(section.msiSeries).sort(),Object.keys(before.sections[0].msiSeries).sort(),
         'Display qualifiers cannot rename or merge saved layer keys');

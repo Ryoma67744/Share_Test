@@ -230,6 +230,8 @@ async function main() {
   shared.manifest.sections[0].data = [];
   shared.entries.delete(shared.csvPath); shared.entries.delete(shared.cellPath);
   const sharedResult = create(shared, {exportMode: 'shared-saved-originals'});
+  assert.ok(sharedResult.index.sections.every(item => item.derivatives.displayPng.status === 'not-generated'));
+  assert.equal(sharedResult.index.counts.displayImages, 0);
   assert.ok(sharedResult.index.sections.every(item => item.data.length === 0));
   assert.ok(!sharedResult.index.files.some(item => item.path.startsWith('Data/')));
   assert.deepEqual(sharedResult.index.sections.map(item => [item.id,

@@ -17,7 +17,7 @@
     const _uiTextNode = (doc, source, params) => _uiText(doc.createElement('span'), source, params);
 
     // Keep these three report modules and their viewer URLs on one revision.
-    const REPORT_REVISION = 'ppt-20261215-2';
+    const REPORT_REVISION = 'ppt-20261228-1';
     function assertReportModules(data, deck) {
         if (!data || !deck || data.REPORT_REVISION !== REPORT_REVISION || deck.REPORT_REVISION !== REPORT_REVISION) {
             const error = new Error(_uiT("レポート機能が更新されました。ページを再読み込みしてから作成し直してください。"));
@@ -188,6 +188,51 @@
         const frame=root.MsiDisplayGeometry.createFrame({...options,sourceWidth:geometries[0].legacy.W,sourceHeight:geometries[0].legacy.H});
         return frame.calibrated?frame:null;
     }
+    const opticalKeys = section => Object.keys(section.images || {}).filter(key => /^HE_STAIN/i.test(key) && key !== 'HE_STAIN_TIC');
+    // The matrix page has a single Optical row. Freeze the same reference
+    // measurement the viewer uses, before a focus change or cache eviction.
+    function opticalTarget(section, panel) {
+        const keys = opticalKeys(section), meta = section.meta || {};
+        if (!keys.length || !panel) return null;
+        const common = meta.registration?.enabled;
+        const heKey = common ? meta.registration.he : keys.includes(meta.alignmentHeKey) ? meta.alignmentHeKey : keys[0];
+        if (!keys.includes(heKey)) return null;
+        const sources = Object.keys(section.msiSeries || {});
+        let msiKey = common ? null : panel._pickRefMsiKey?.() || (sources.length === 1 ? sources[0] : null);
+        if (msiKey && !sources.includes(msiKey)) {
+            // A virtual ratio can use X only when X/Y have a verified common registration.
+            const ratio = panel._resolveHeMsiAlignment?.(heKey,msiKey);
+            msiKey = ratio?.T && ratio.frame?.ratioInputs?.numerator.key;
+        }
+        if (!common && !sources.includes(msiKey)) return null;
+        const signature = () => {
+            const m = section.meta || {}, image = section.images?.[heKey];
+            return JSON.stringify([image && [image.blobId,image.sourceRevision,image.sourceHash,image.alignmentImageReference],
+                m.alignment?.[heKey], m.world_coords?.T_he_to_msi, m.world_coords?.T_he_to_msi_by_source, m.perSourceAlign]);
+        };
+        const saved = signature();
+        return {heKey,msiKey,assertCurrent() { if (signature() !== saved) throw staleError(); }};
+    }
+    // Keep the entire optical photograph at optical resolution. The linear
+    // part maps its axes into the same displayed directions as the MSI tile.
+    // Discard the crop offset and uniform HE-to-MSI shrink factor. For a
+    // resampled grid use its overall centre span, not a local distortion.
+    function orientOptical(transforms, panel, key, tile) {
+        const target = transforms?.optical;
+        if (!target || target.matrix || tile.missingReason || (target.msiKey && target.msiKey !== key)) return;
+        const resolved = tile.registration
+            ? {T:tile.registration.fromT, effectiveDisplayKind:'msi'}
+            : panel._resolveHeMsiAlignment?.(target.heKey, key);
+        if (!resolved?.T) return; // Unregistered optical images retain their own display orientation.
+        const {frame} = tile, T = resolved.T, view = transforms[resolved.effectiveDisplayKind];
+        const span = (w, source) => source > 1 && w > 1 ? (w - 1) / (source - 1) : 1;
+        const sx = frame.rasterToFrame[0][0] * span(frame.width, frame.sourceWidth);
+        const sy = frame.rasterToFrame[1][1] * span(frame.height, frame.sourceHeight);
+        const axes = view.slice(0, 2).map(([x,y]) => [0,1].map(i => x*sx*T[0][i] + y*sy*T[1][i]));
+        const scale = Math.min(...[0,1].map(i => Math.hypot(axes[0][i], axes[1][i])));
+        if (scale > 0 && Number.isFinite(scale))
+            target.matrix = [...axes.map(([x,y]) => [x/scale,y/scale,0]), [0,0,1]];
+    }
     function normalizeOutputPlan(sections, plan) {
         const invalid = () => {
             const error = new Error(_uiT("PPT の出力対象・比較グループを確認してください。"));
@@ -264,7 +309,7 @@
             calibration: copy(section.meta && section.meta.world_coords), otsu:copy(section.meta && section.meta.otsu),
             referenceTransforms:hooks.referenceTransforms ? {...copy(hooks.referenceTransforms(section)),
                 registeredPitch:copy(section.meta && section.meta.world_coords && section.meta.world_coords.msi_um_per_px),
-                aspectMode:displaySettings.aspectMode,geometries:{}} : null }));
+                aspectMode:displaySettings.aspectMode,geometries:{},optical:opticalTarget(section,app.panels.get(section.id))} : null }));
         const jobs = [], groups = new Map(), voltagePairs = [];
         const sourceMeta = (entry, key) => entry && entry.compoundMeta || (hooks.findCompoundMeta && hooks.findCompoundMeta(project, key)) || {};
         const liveMeta = (entry, key) => {
@@ -431,6 +476,7 @@
                             if(tile)Object.assign(result,tile);
                             else result.missingReason=RegistrationView.say('測定の位置合わせを再確認してください','Review measurement alignment');
                         }
+                        orientOptical(job.state.referenceTransforms, panel, job.key, result);
                     }
                     if(result.missingReason)delete result.raster;
                     if (displayStyle && result.raster) {
@@ -511,8 +557,10 @@
                     if (!hooks.referenceImage) return references;
                     for (const state of selectedStates) {
                         assertCurrent();
+                        state.referenceTransforms?.optical?.assertCurrent();
                         const result = await hooks.referenceImage(state.section, state.panel, state.referenceTransforms);
                         assertCurrent();
+                        state.referenceTransforms?.optical?.assertCurrent();
                         if (result && result.referenceImage) references.push({ id: state.section.id, name: sectionName(state.section),
                             referenceImage: result.referenceImage, referenceLabel: result.referenceLabel === 'Optical' ? 'Optical' : 'TIC' });
                     }
@@ -881,8 +929,9 @@
                     referenceImage: async (section, panel, transforms) => {
                         if (!panel || !panel.imageSources) return null;
                         const loaded = image => image && image.complete && image.naturalWidth > 0 && image.naturalHeight > 0;
-                        const registered = Object.keys(section.images || {}).filter(key => /^HE_STAIN/i.test(key)
-                            && key !== 'HE_STAIN_TIC');
+                        const registered = opticalKeys(section);
+                        const optical = transforms.optical;
+                        if (optical?.matrix) registered.sort((a,b) => Number(b === optical.heKey) - Number(a === optical.heKey));
                         for (const key of registered) {
                             if (!loaded(panel.imageSources[key]) && panel.ensureImageLayerLoaded)
                                 await panel.ensureImageLayerLoaded(key, {priority:0});
@@ -903,8 +952,9 @@
                                     && panel.imageSources[key].naturalHeight===source.naturalHeight)
                                     .map(key=>transforms.geometries[key]),
                                 registeredPitch:transforms.registeredPitch,orientation:transforms.msi,aspectMode:transforms.aspectMode});
+                            const opticalView = opticalKey === optical?.heKey && optical?.matrix ? optical.matrix : transforms.he;
                             const referenceImage = await root.ProjectReportData.renderReference(source,
-                                frame?frame.matrix:transforms[opticalKey ? 'he' : 'msi'],
+                                frame ? frame.matrix : opticalKey ? opticalView : transforms.msi,
                                 { createCanvas: () => doc.createElement('canvas'),frame,
                                     drawingRects:frame?root.MsiDisplayGeometry.drawingRects(frame):null });
                             return { referenceImage, referenceLabel: opticalKey ? 'Optical' : 'TIC' };

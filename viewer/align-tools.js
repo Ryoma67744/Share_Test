@@ -139,14 +139,14 @@ const AlignTools = (() => {
                 controls.forEach((pair,i)=>pair.forEach(e=>e.disabled=disabled||i>=2&&mode==='translation'||i===3&&mode==='rigid'));
             }};
     }
-    function compare(parent,fixed,moving,oldT,newT){
+    function compare(parent,fixed,moving,oldT,newT,orientation){
         const pair=el('div',null,null,'aw-candidates');
         const test=(m,x,y)=>x>=0&&y>=0&&x<m.w*m.sx&&y<m.h*m.sy&&m.mask[Math.floor(y/m.sy)*m.w+Math.floor(x/m.sx)];
         const scale=330/Math.max(fixed.w*fixed.sx,fixed.h*fixed.sy);
         for(const [T,label] of [[oldT,t('現在の位置','Current')],[newT,t('自動整合の候補','Proposed')]]){
             const pane=el('div',pair);
             el('b',pane,label+'　Dice '+maskDiceUnderAffine(moving,fixed,T).toFixed(3));
-            const c=el('canvas',pane);c.width=Math.max(1,Math.round(scale*fixed.w*fixed.sx));c.height=Math.max(1,Math.round(scale*fixed.h*fixed.sy));
+            const c=el('canvas');c.width=Math.max(1,Math.round(scale*fixed.w*fixed.sx));c.height=Math.max(1,Math.round(scale*fixed.h*fixed.sy));
             const ctx=c.getContext('2d'),d=ctx.createImageData(c.width,c.height),inv=R.inverse(T);
             for(let y=0;y<c.height;y++)for(let x=0;x<c.width;x++){
                 const u=(x+.5)/scale,v=(y+.5)/scale,p=R.point(inv,u,v);
@@ -154,12 +154,11 @@ const AlignTools = (() => {
                 d.data.set(f&&m?[246,248,255,255]:f?[244,122,160,255]:m?[50,191,244,255]:[13,24,45,255],4*(y*c.width+x));
             }
             ctx.putImageData(d,0,0);
+            pane.append(orientation?bakeImageWithSectionTransform(c,orientation,null,null,false):c);
         }
         el('small',pair,t('桃色＝固定　水色＝移動　白＝重なり。組織内部も確認してください。','Pink = fixed, blue = moving, white = overlap. Check internal features too.'));
         parent.prepend(pair);
     }
-    // Fixed image is HE. Invert the authoritative HE→legacy transform
-    // for display; sample non-uniform axes at the output pixel centres.
     // The destination contains one layer only. Never filter landmarks,
     // another overlaid image, or pixels used by the silhouette algorithm.
     function drawLayer(ctx,grey,paint){
@@ -173,38 +172,22 @@ const AlignTools = (() => {
             ctx.putImageData(data,0,0);
         }
     }
-    const buffers=new WeakMap();
-    function overlay(ctx,he,image,w,h,T,g,blink,opacity,mono){
-        const W=he.naturalWidth,H=he.naturalHeight,scale=Math.min(w/W,h/H);
-        const x=(w-scale*W)/2,y=(h-scale*H)/2;
-        ctx.save();
-        if(blink!==true)drawLayer(ctx,mono,()=>ctx.drawImage(he,x,y,scale*W,scale*H));
-        if(blink===false){ctx.restore();return;}
-        ctx.globalAlpha=blink===true?1:opacity;
-        const plane=g&&R.plane(g,T),inv=R.inverse(T);
-        if(!inv){ctx.restore();return;}
-        if(!plane||plane.direct){
-            ctx.translate(x,y);ctx.scale(scale,scale);
-            ctx.transform(inv[0][0],inv[1][0],inv[0][1],inv[1][1],inv[0][2],inv[1][2]);
-            ctx.imageSmoothingEnabled=false;ctx.drawImage(image,0,0);
-        }else{
-            let src=buffers.get(image);
-            if(!src){
-                src=new Uint32Array(image.getContext('2d').getImageData(0,0,image.width,image.height).data.buffer);
-                buffers.set(image,src);
-            }
-            const c=el('canvas');c.width=w;c.height=h;
-            const buf=c.getContext('2d'),img=buf.createImageData(w,h),pixels=new Uint32Array(img.data.buffer);
-            for(let j=0;j<h;j++)for(let i=0;i<w;i++){
-                const [u,v]=R.point(T,(i+.5-x)/scale,(j+.5-y)/scale);
-                const a=Math.floor(plane.x.toDisplay(u)),b=Math.floor(plane.y.toDisplay(v));
-                if(a>=0&&a<image.width&&b>=0&&b<image.height)pixels[j*w+i]=src[b*image.width+a];
-            }
-            buf.putImageData(img,0,0);ctx.drawImage(c,0,0);
+    // Map a screen displacement back through the calibrated pixel aspect.
+    // Rotate/scale in the original pixel basis so rectangular pixels never
+    // turn a similarity into a shear. Zoom and canvas offsets play no role.
+    function adjustOnMsi(T,delta,orientation,w,h,physical){
+        const [[a,b,x],[c,d,y]]=delta;
+        if(a===1&&b===0&&x===0&&y===0)return T;
+        const inv=R.inverse(physical?.matrix||orientation);
+        let change=R.identity();
+        if(a!==1||b!==0){
+            const basis=R.product(orientation,[[1,0,-w/2],[0,1,-h/2],[0,0,1]]);
+            change=R.product(R.inverse(basis),R.product([[a,b,0],[c,d,0],[0,0,1]],basis));
         }
-        ctx.restore();
+        for(let i=0;i<2;i++)change[i][2]+=inv[i][0]*x+inv[i][1]*y;
+        return R.product(change,T);
     }
-    return {el,button,range,offsets,compare,overlay,drawLayer};
+    return {el,button,range,offsets,compare,adjustOnMsi,drawLayer};
 })();
 
 /* One workspace for source drafts and the two review panels. */
@@ -253,13 +236,13 @@ const AlignGuide=(()=>{
         el('h3',tuning,t('位置の微調整','Fine adjustment'));
         let origin=null,applied=null,draftId,timer=null,blink=null,child=null;
         const adjust=offsets(tuning,()=>{
-            const {ready,T}=get();if(!ready)return;
-            const he=panel.imageSources[state.layerKey];
-            if(!he?.naturalWidth)return;
+            const {ready,T,frame,key}=get();if(!ready)return;
+            const grid=frame?.geometry?.legacy;
+            if(!grid?.W||!grid.H)return;
             origin=origin||T;
-            const delta=adjust.delta(he.naturalWidth,he.naturalHeight);
-            const inv=R.inverse(delta);if(!inv)return;
-            const next=R.product(origin,inv);
+            const orientation=sectionLayerViewLinear(s,'msi');
+            const physical=sectionMsiPhysicalFrame(s,key,grid.W,grid.H,orientation);
+            const next=AlignTools.adjustOnMsi(origin,adjust.delta(0,0),orientation,grid.W,grid.H,physical);
             if(!R.inverse(next))return;
             stopBlink();workspace.setMode('overlay');
             applied=JSON.stringify(next);apply(next);
@@ -267,7 +250,7 @@ const AlignGuide=(()=>{
         const revert=button(tuning,t('微調整を戻す','Undo fine adjustment'),()=>{
             if(origin){const T=origin;origin=null;adjust.reset();applied=null;apply(T);}
         });
-        const tip=el('div',tuning,t('左の画像を固定して右を動かします。','Keep the left image fixed and move the right.'),'aw-note');
+        const tip=el('div',tuning,'','aw-note');
         const original=head.firstElementChild;
         const channel=AlignGallery.picker(msi,{section:s,thumbnail:galleryThumbnail});
         const greyLayers=new Set();
@@ -290,7 +273,7 @@ const AlignGuide=(()=>{
         const top=el('div',tools,null,'aw-top');
         el('b',top,sectionLabel);
         top.append(layer,sub('auto-align'),views);tools.prepend(top);
-        layer.title=t('固定する HE / IF','Fixed HE / IF');
+        layer.title=t('位置を合わせる HE / IF','HE / IF to align');
         const advanced=sub('pick="he"').parentElement;
         advanced.append(sub('pick-status'));details.prepend(advanced);
         const restricted=el('select',details);
@@ -436,8 +419,8 @@ const AlignGuide=(()=>{
             }
             const panes=card.querySelectorAll('.msi-align-pane-header strong');
             if(panes.length===2){
-                panes[0].textContent=t('HE / IF（固定）　','HE / IF (fixed)  ')+(s.images[state.layerKey]?.filename||state.layerKey);
-                panes[1].textContent=t('MSI（調整対象）　','MSI (moving)  ')+(msi.selectedOptions[0]?.textContent||key);
+                panes[0].textContent=t('HE / IF（原画像）　','HE / IF (original)  ')+(s.images[state.layerKey]?.filename||state.layerKey);
+                panes[1].textContent=t('MSI（表示基準）　','MSI (reference)  ')+(msi.selectedOptions[0]?.textContent||key);
             }
             if(draftId!==draft.key||applied!==JSON.stringify(T)){
                 if(draftId!==draft.key){stopBlink();restricted.value='free';limit('free');}
@@ -465,7 +448,7 @@ const AlignGuide=(()=>{
             review.hidden=lastRows.length<2;
             win.box.inert=!ready;
             if(ready)tip.textContent=changed?t('重ね合わせを確認して保存してください。','Check the overlay before saving.'):
-                t('調整すると重ね合わせに切り替わります。','Adjusting switches to overlay.');
+                t('重ね合わせでは MSI を基準に HE / IF を動かします。','Adjust HE / IF over the fixed MSI in the overlay.');
         }
         show('edit');
         return {refresh,win,show,proposal,monochrome,blink:()=>blink,

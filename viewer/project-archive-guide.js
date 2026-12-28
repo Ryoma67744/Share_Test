@@ -30,7 +30,8 @@
     const ROLE_NAMES = {
         'project-manifest': 'プロジェクト定義', 'numeric-csv': '座標・強度CSV',
         'source-cells': 'CSVのセル状態・行対応', 'msi-original': 'MSIソース原本',
-        'image-original': 'HE/IF画像原本', 'image-aligned': '位置合わせ済み派生画像',
+        'image-original': 'HE/IF画像原本', 'image-aligned': 'HE/IF位置合わせ画像（解析座標）',
+        'image-display': 'HE/IF画像（ビューアの向き）',
         'roi-media': 'ROI写真原本', 'guide-readme': 'この読み方ガイド',
         'guide-index': 'ファイル・列・参照索引', 'unclassified-file': 'その他の同梱ファイル'
     };
@@ -55,7 +56,7 @@
         const generated = file.roles.some(role => ['project-manifest', 'source-cells', 'guide-index'].includes(role)) ? 'JSON'
             : file.roles.includes('numeric-csv') ? 'CSV'
                 : file.roles.includes('guide-readme') ? 'Markdown'
-                    : file.roles.includes('image-aligned') ? 'PNG' : null;
+                    : file.roles.some(role => role === 'image-aligned' || role === 'image-display') ? 'PNG' : null;
         let format = generated, formatBasis = generated ? 'generated-role' : null;
         if (!format) {
             const mimeFormats = [...new Set(declaredMimeTypes.map(mime => {
@@ -156,7 +157,7 @@
             provenance: {basisValues: ['registered-source', 'legacy-v1-file', 'legacy-v2-file', 'legacy-derived-csv', 'unknown'],
                 legacy: 'an original in this archive may itself be a prior derived CSV; inspect archiveProvenance before interpreting it as instrument raw data'},
             ratios: 'saved ratio definitions are metadata; do not assume a numeric ratio CSV exists',
-            display: 'display settings, image scaling and aligned PNGs are distinct from exported numeric source values'
+            display: 'alignedPath uses the registration raster. displayPath follows the viewer orientation and aspect. Neither PNG changes exported numeric source values.'
         };
     }
 
@@ -299,8 +300,11 @@
                 declare(fullPath, image.mime, null);
                 const alignedPath = image.alignedPath == null ? null
                     : reference(image.alignedPath, 'image-aligned', imagePointer + '/alignedPath', {sectionId: section.id, layerKey});
-                result.images.push({layerKey, fullPath, alignedPath, filename: scalar(image.filename), mime: scalar(image.mime),
+                const displayPath = image.displayPath == null ? null
+                    : reference(image.displayPath, 'image-display', imagePointer + '/displayPath', {sectionId: section.id, layerKey});
+                result.images.push({layerKey, fullPath, alignedPath, displayPath, filename: scalar(image.filename), mime: scalar(image.mime),
                     manifestPointer: imagePointer, alignedFramePointer: record(image.alignedFrame) ? imagePointer + '/alignedFrame' : null,
+                    displayFramePointer: record(image.displayFrame) ? imagePointer + '/displayFrame' : null,
                     alignmentImageReferencePointer: image.alignmentImageReference != null ? imagePointer + '/alignmentImageReference' : null});
             }
             result.derivatives.numericCsv = result.data.length ? {status: 'included', reason: null}
@@ -312,6 +316,10 @@
                 : !result.images.length ? {status: 'not-applicable', reason: 'no-he-if-images'}
                     : alignedNotGenerated ? {status: 'not-generated', reason: 'rebuild-from-original-and-alignment'}
                         : {status: 'not-present', reason: 'no-aligned-png-bundled; do-not-infer-alignment-absence'};
+            result.derivatives.displayPng = result.images.some(item => item.displayPath) ? {status: 'included', reason: null}
+                : !result.images.length ? {status: 'not-applicable', reason: 'no-he-if-images'}
+                    : alignedNotGenerated ? {status: 'not-generated', reason: 'rebuild-from-original-and-alignment'}
+                        : {status: 'not-present', reason: 'no-display-png-bundled'};
             return result;
         });
 
@@ -368,7 +376,8 @@
                 registeredLayers: sections.reduce((sum, section) => sum + section.layers.length, 0),
                 csvFiles: countRole('numeric-csv'), sourceCellFiles: countRole('source-cells'),
                 originalFiles: countRole('msi-original'), heIfOriginalFiles: countRole('image-original'),
-                alignedImages: countRole('image-aligned'), roiMediaFiles: countRole('roi-media'), rois: rois.length},
+                alignedImages: countRole('image-aligned'), displayImages: countRole('image-display'),
+                roiMediaFiles: countRole('roi-media'), rois: rois.length},
             files, sections, rois, roiMedia,
             metadataPointers: {memo: has(manifest, 'memo') ? '/memo' : null,
                 displaySettings: record(manifest.displaySettings) ? '/displaySettings' : null,
@@ -389,7 +398,8 @@
             .filter(row => row[1] > 0);
         const sections = index.sections.map(section => [section.displayName == null ? section.id : section.displayName,
             section.id, section.layers.length, section.data.length, section.derivatives.numericCsv.status,
-            section.images.length, section.images.filter(image => image.alignedPath).length, section.roiPointers.length]);
+            section.images.length, section.images.filter(image => image.alignedPath).length,
+            section.images.filter(image => image.displayPath).length, section.roiPointers.length]);
         const dataRows = index.sections.flatMap(section => section.data.map(data => [section.displayName == null ? section.id : section.displayName,
             data.path, data.rowCount, data.columns.length, data.sourceMetadataPath == null ? '同梱参照なし' : data.sourceMetadataPath]));
         const fileRows = index.files.map(file => [file.path, file.description,
@@ -422,7 +432,7 @@
             '形式の根拠は generated-role＝本アプリが生成する形式、declared-mime / declared-kind＝保存された宣言、filename-extension＝拡張子、unknown＝未確認です。原本の内容を開いて形式検査した結果ではありません。元のTXT・CSV等の文字コードは推定していません。', '',
             'Source/ 内の .raw.zip など、ZIP形式のファイルはこのプロジェクトZIPの中に入った入れ子のZIP原本です。RAWの詳細確認が必要な場合は、その原本ZIPをさらに開きます。JSONの索引やCSVと取り違えないでください。', '',
             '### 切片ごとの概要', '',
-            sections.length ? table(['切片名', '切片ID', '登録レイヤー', 'CSV', 'CSV状態', 'HE/IFレイヤー', '位置合わせ画像', 'ROI参照'], sections) : '切片は登録されていません。', '',
+            sections.length ? table(['切片名', '切片ID', '登録レイヤー', 'CSV', 'CSV状態', 'HE/IFレイヤー', '解析座標PNG', '表示用PNG', 'ROI参照'], sections) : '切片は登録されていません。', '',
             '切片数・測定行数・登録レイヤー数は、生物学的な反復数や患者数 n ではありません。実験単位は検体情報から別途確認します。', '',
             '状態の意味: included＝同梱、not-generated＝この出力モードでは生成しない、not-applicable＝対象がない、not-present＝今回同梱されていない（原因を推定しない）。各項目の reason は索引に記録されています。', '',
             shared ? 'このZIPは原本と保存定義を中心とする共有出力です。数値CSVはこの出力モードでは生成されません。必要な場合はプロジェクトZIPをアプリでImport ZIPし、復元後のExport ZIPで生成します。位置合わせPNGも保存された原本・位置合わせから再生成する方式の場合があります。' : null,
@@ -456,7 +466,8 @@
             '## 6. 保存定義と原本への戻り方', '',
             'manifestの sections[].msiFilesMeta / originalSeries / rawSeries / parquetSeries が原本とレイヤー選択を結び付けます。Parquetの colIdx・annotation、RAWの func・channel、表形式の sheet・列指定などは保存されたselectorを使用します。RAWのchannelは保存された0開始の選択値です。索引は列番号等を勝手に変換しません。', '',
             'compoundMeta の msMethod・tuneMethod・calibrationFile は、測定PC上の元のファイルパスを記録している場合があります。その名前がメタデータにあるだけで、該当ファイルがZIPへ同梱されているとは判断できません。同梱の有無は files[].path で確認します。', '',
-            'HE_IFのfullPathは原本、alignedPathは派生画像です。ROI写真は roiMedia.items、ROI形状は rois[].polysBySection と geometryBySection 等を参照します。offlineSettings は名称にかかわらずオンライン・オフライン両方の可搬設定を含みます。', '',
+            'HE_IF の fullPath は原本です。位置合わせ済み画像がある場合、alignedPath（__aligned.png）は解析用のMSI格子、displayPath（__display.png）は通常表示の向きと縦横比に合わせた HE/IF 単独の画像です。表示用PNGの画素位置をROIの定量に使わないでください。各画像の基準は alignedFrame と displayFrame に記録されます。', '',
+            'ROI写真は roiMedia.items、ROI形状は rois[].polysBySection と geometryBySection 等を参照します。offlineSettings は名称にかかわらずオンライン・オフライン両方の可搬設定を含みます。', '',
             '本ZIPは登録状態のsnapshotです。すべての測定チャンネルや、別の場所に保存された実験情報が収録されていることを保証するものではありません。存在するパスは files[]、参照関係は sections[] と files[].references を基準にしてください。', '',
             index.warnings.length ? '確認項目: FILE_INDEX.json の warnings に ' + index.warnings.length + ' 件を記録しています（来歴が未確定・旧形式、セル状態JSONの参照なし等）。実データを調査していないため、生物学的な結果やデータ品質の判定は含みません。' : '索引生成時の追加確認項目はありません。これは実データの品質を判定した結果ではありません。', ''
         ];

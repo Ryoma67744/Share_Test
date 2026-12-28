@@ -594,6 +594,53 @@ const tests = [
         assert.equal(JSON.stringify({project:f.project,sourceRows,geometry}), before,
             'Numeric-string metadata and rounded source coordinates remain unchanged');
     }],
+    ['Optical orientation follows the starting measurement and pitch, preserving unaligned photos', async () => {
+        const previous=global.MsiDisplayGeometry;
+        try {
+            global.MsiDisplayGeometry=require('../viewer/msi-display-geometry.js');
+            const f=fixture(), ref=f.sections[0], panel=f.app.panels.get(ref.id);
+            ref.msiSeries.MSI_second=f.makeEntry('second',{base:'Other'});
+            ref.images.HE_STAIN={blobId:'he'};
+            ref.meta.alignment={HE_STAIN:{editCounter:1}};
+            const original=JSON.stringify(f.project);
+            const targets=[], snapshots=[], turn=[[0,-1,0],[1,0,0],[0,0,1]], unaligned=[[1,0,0],[0,1,0],[0,0,1]];
+            f.hooks.transform=()=>turn;
+            f.hooks.referenceTransforms=()=>({msi:turn,he:unaligned});
+            f.hooks.referenceImage=async (section,panel,transforms)=>{snapshots.push(transforms);};
+            f.hooks.sourceGeometry=()=>({legacy:{W:3,H:1},displayGeometry:{W:2,H:1}});
+            f.app.getMsiDisplaySettings=()=>({aspectMode:'physical'});
+            panel._pickRefMsiKey=()=> 'MSI_second';
+            const T=[[-0.25,0,50],[0,0.25,20],[0,0,1]];
+            panel._resolveHeMsiAlignment=(he,key)=>{targets.push([he,key]);return {T,effectiveDisplayKind:'msi'};};
+            const input=report.createAdapter(f.hooks);
+            panel._pickRefMsiKey=()=> 'MSI_DA';
+            turn[0][1]=1; // Changes after preflight must not alter this report.
+            for(const molecule of input.molecules)await molecule.loadEntries();
+            await input.loadSectionReferences();
+            assert.deepEqual(targets,[['HE_STAIN','MSI_second']]);
+            assert.deepEqual(JSON.parse(JSON.stringify(snapshots[0].optical.matrix)),[[0,-1.5,0],[-1,0,0],[0,0,1]]);
+            assert.deepEqual(snapshots[1].optical,null);
+            assert.equal(JSON.stringify(f.project),original);
+            panel._resolveHeMsiAlignment=()=>({T:null});
+            const fallback=report.createAdapter(f.hooks);
+            for(const molecule of fallback.molecules)await molecule.loadEntries();
+            await fallback.loadSectionReferences();
+            assert.equal(snapshots[2].optical.matrix,undefined);
+            assert.deepEqual(snapshots[2].he,unaligned);
+            panel._pickRefMsiKey=()=> 'MSI_RATIO_test';
+            for(const valid of [true,false]) {
+                panel._resolveHeMsiAlignment=(he,key)=>key==='MSI_RATIO_test'
+                    ? {T:valid?T:null,frame:{ratioInputs:{numerator:{key:'MSI_second'}}}}
+                    : {T,effectiveDisplayKind:'msi'};
+                const ratio=report.createAdapter(f.hooks);
+                for(const molecule of ratio.molecules)await molecule.loadEntries();
+                await ratio.loadSectionReferences();
+                assert.equal(snapshots.at(-2).optical?.msiKey,valid?'MSI_second':undefined);
+            }
+            ref.meta.alignment.HE_STAIN.editCounter++;
+            await assert.rejects(input.loadSectionReferences(),{code:'REPORT_SOURCE_CHANGED'});
+        } finally {if(previous===undefined)delete global.MsiDisplayGeometry;else global.MsiDisplayGeometry=previous;}
+    }],
     ['reference image loading uses snapshot sections and rejects async project changes', async () => {
         const f = fixture(), calls = [];
         f.hooks.referenceImage = async (section, panel) => {
