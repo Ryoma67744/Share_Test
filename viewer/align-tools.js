@@ -172,13 +172,20 @@ const AlignTools = (() => {
             ctx.putImageData(data,0,0);
         }
     }
-    // Sliders move HE in screen directions around the MSI centre. Conjugate
-    // by the section orientation only: pitch and zoom must never turn a
-    // similarity into a shear or enter the saved legacy pixel coordinates.
-    function adjustOnMsi(T,delta,orientation,w,h){
-        if(delta[0][0]===1&&delta[0][1]===0&&delta[0][2]===0&&delta[1][2]===0)return T;
-        const basis=R.product(orientation,[[1,0,-w/2],[0,1,-h/2],[0,0,1]]);
-        return R.product(R.product(R.inverse(basis),R.product(delta,basis)),T);
+    // Map a screen displacement back through the calibrated pixel aspect.
+    // Rotate/scale in the original pixel basis so rectangular pixels never
+    // turn a similarity into a shear. Zoom and canvas offsets play no role.
+    function adjustOnMsi(T,delta,orientation,w,h,physical){
+        const [[a,b,x],[c,d,y]]=delta;
+        if(a===1&&b===0&&x===0&&y===0)return T;
+        const inv=R.inverse(physical?.matrix||orientation);
+        let change=R.identity();
+        if(a!==1||b!==0){
+            const basis=R.product(orientation,[[1,0,-w/2],[0,1,-h/2],[0,0,1]]);
+            change=R.product(R.inverse(basis),R.product([[a,b,0],[c,d,0],[0,0,1]],basis));
+        }
+        for(let i=0;i<2;i++)change[i][2]+=inv[i][0]*x+inv[i][1]*y;
+        return R.product(change,T);
     }
     return {el,button,range,offsets,compare,adjustOnMsi,drawLayer};
 })();
@@ -229,11 +236,13 @@ const AlignGuide=(()=>{
         el('h3',tuning,t('位置の微調整','Fine adjustment'));
         let origin=null,applied=null,draftId,timer=null,blink=null,child=null;
         const adjust=offsets(tuning,()=>{
-            const {ready,T,frame}=get();if(!ready)return;
+            const {ready,T,frame,key}=get();if(!ready)return;
             const grid=frame?.geometry?.legacy;
             if(!grid?.W||!grid.H)return;
             origin=origin||T;
-            const next=AlignTools.adjustOnMsi(origin,adjust.delta(0,0),sectionLayerViewLinear(s,'msi'),grid.W,grid.H);
+            const orientation=sectionLayerViewLinear(s,'msi');
+            const physical=sectionMsiPhysicalFrame(s,key,grid.W,grid.H,orientation);
+            const next=AlignTools.adjustOnMsi(origin,adjust.delta(0,0),orientation,grid.W,grid.H,physical);
             if(!R.inverse(next))return;
             stopBlink();workspace.setMode('overlay');
             applied=JSON.stringify(next);apply(next);

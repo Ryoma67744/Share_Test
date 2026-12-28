@@ -4,10 +4,11 @@
 module.exports = async function checkOrientation(page, assert, cases = [
     {W:120,H:144,T:[[.2,0,-20],[0,.2,-20],[0,0,1]],rot:0},
     {W:120,H:144,T:[[-.2,-.04,157],[-.04,.2,15],[0,0,1]],rot:0},
-    {W:120,H:144,T:[[-.2,-.04,157],[-.04,.2,15],[0,0,1]],rot:90,flip:true}
+    {W:120,H:144,T:[[-.2,-.04,157],[-.04,.2,15],[0,0,1]],rot:90,flip:true},
+    {W:120,H:144,T:[[-.2,-.04,157],[-.04,.2,15],[0,0,1]],rot:45,flip:true,pitchY:60}
 ]) {
     for(const spec of cases) {
-        const before=await page.evaluate(async({W,H,T,rot,flip})=>{
+        const before=await page.evaluate(async({W,H,T,rot,flip,pitchY})=>{
             await App.createNewProject('Synthetic orientation');await App.addSection();
             const s=App.project.sections[0], p=App.panels.get(s.id), key='MSI_A',he='HE_STAIN';
             const points=[[36.5,67.5],[80.5,67.5],[51.5,95.5]];
@@ -32,7 +33,8 @@ module.exports = async function checkOrientation(page, assert, cases = [
                 coordinateProvenance:'source-coordinate-map-v1',T_he_to_msi:T};
             Object.assign(s.meta,{alignmentHeKey:he,alignmentMsiKey:key,alignment:{[he]:{byFrame:{[frame.key]:record}}},
                 displayTransform:{version:2,baseOrientation:'native-raster',mirror:[flip?-1:1,0,0,1]},shareDefaultRotation:37});
-            s.meta.world_coords.msi_um_per_px={x:30,y:30};
+            s.meta.world_coords.msi_um_per_px={x:30,y:pitchY||30};
+            if(pitchY)App.updateMsiDisplaySettings({aspectMode:'physical'},false);
             Object.defineProperty(s,'_viewerLocalTransform',{configurable:true,enumerable:false,value:{tx:0,ty:0,scale:1,rot,rotMSI:0,rotHE:15}});
             App.setActiveSection(s.id);App.setViewMode('compound');App.setFocusCompoundKey(key);
             COLORMAPS[App.getMsiDisplaySettings().colormap]=Array.from({length:256},(_,i)=>
@@ -70,6 +72,19 @@ module.exports = async function checkOrientation(page, assert, cases = [
         for(const [i,v] of vectors(msi.preview).entries())assert.ok(Math.abs(v-vectors(msi.align)[i])<.03,'Align MSI direction must match Preview');
         for(let i=0;i<3;i++)assert.ok(Math.hypot(...msi.align[i].map((v,j)=>v-he.align[i][j]))<2,'HE and MSI markers must coincide');
         assert.ok(await page.locator('.aw [data-save]').isDisabled());
+        if(spec.pitchY){
+            const x=page.locator('.aw-side .aw-offsets input[type=number]').first();
+            await x.fill('10');
+            const shift=await page.evaluate(({W,H,T})=>{
+                const s=App.project.sections[0],view=sectionLayerViewLinear(s,'msi');
+                const frame=sectionMsiPhysicalFrame(s,'MSI_A',W,H,view);
+                const next=JSON.parse(document.querySelector('.aw [data-he-img]').dataset.tMatrix);
+                return applyAffinePoint(frame.matrix,next[0][2]-T[0][2],next[1][2]-T[1][2]);
+            },spec);
+            assert.ok(Math.hypot(shift[0]-10,shift[1])<1e-8,'Horizontal fine adjustment drifted: '+shift);
+            await page.locator('.aw-side button').filter({hasText:/微調整を戻す|Undo fine adjustment/}).click();
+            assert.deepEqual(JSON.parse(await page.locator('.aw [data-he-img]').getAttribute('data-t-matrix')),spec.T);
+        }
         await page.locator('.aw [data-modal-cancel]').click();
         const after=await page.evaluate(()=>{
             const s=App.project.sections[0],p=App.panels.get(s.id);
