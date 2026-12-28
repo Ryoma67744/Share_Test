@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createServer } = require('node:http');
 const { chromium } = require('playwright');
+const { createCanvas, loadImage } = require('@napi-rs/canvas');
 const JSZip = require('../vendor/jszip.min.js');
 const { renderOfflineConfig } = require('../offline/config.cjs');
 const { compareAllReportSections } = require('./report-groups-browser-helpers.cjs');
@@ -550,6 +551,42 @@ async function checkManualPixelCalibration(page) {
   console.log('Manual pixel calibration browser regression passed (30 → 60 µm, main/Preview/PPT, IndexedDB save and reload).');
 }
 
+async function checkOpticalOrientation(page) {
+  const before = await page.evaluate(async () => {
+    const section = App.project.sections[0], panel = App.panels.get(section.id);
+    const key = panel._pickRefMsiKey(), heKey = 'HE_STAIN';
+    const frame = alignmentFrameDescriptor(section, key, panel);
+    const record = {scope:'source',frame:{...frame,version:'msi-alignment-frame-v2'},
+      imageIdentity:alignmentImageIdentity(section.images[heKey]),renderContract:'msi-shared-display-v1',
+      alignmentContractVersion:2,alignment_raster_basis:'legacy-msi-pixel-edges-v1',
+      coordinateProvenance:'source-coordinate-map-v1',T_he_to_msi:[[-0.05,0,6],[0,0.05,-1],[0,0,1]]};
+    section.meta.alignment = {[heKey]:{byFrame:{[frame.key]:record}}};
+    section.meta.displayTransform = {version:2,baseOrientation:'native-raster'};
+    Object.defineProperty(section,'_viewerLocalTransform',{configurable:true,enumerable:false,
+      value:{rot:90,rotMSI:0,rotHE:180}});
+    if (!panel._resolveHeMsiAlignment(heKey,key).T) throw new Error('Expected a resolved optical transform');
+    const source = document.createElement('canvas'), ctx = source.getContext('2d');
+    source.width=120;source.height=70;
+    ctx.fillStyle='red';ctx.fillRect(0,0,60,70);
+    ctx.fillStyle='blue';ctx.fillRect(60,0,60,70);
+    const image=new Image();image.src=source.toDataURL();await image.decode();
+    panel.imageSources[heKey]=image;
+    return JSON.stringify([section.meta,App.project.rois]);
+  });
+  await page.locator('#btn-export-ppt').click();
+  const download = page.waitForEvent('download',{timeout:90000});
+  await page.locator('[data-report-create]').click();
+  const deck = await readDeck(await download);
+  const pictures = deck.zip.file(/^ppt\/media\/.*\.png$/);
+  const images = await Promise.all(pictures.map(async file=>loadImage(await file.async('nodebuffer'))));
+  const optical = images.find(image => image.width === 70 && image.height === 120);
+  assert.ok(optical, 'PPT rotates the full HE without clipping or shrinking it to the MSI grid');
+  const c=createCanvas(70,120).getContext('2d');c.drawImage(optical,0,0);
+  assert.deepEqual([...c.getImageData(35,15,1,1).data],[0,0,255,255],'MSI reflection before 90° turn places blue at the top');
+  assert.deepEqual([...c.getImageData(35,105,1,1).data],[255,0,0,255],'red ends up at the bottom');
+  assert.equal(await page.evaluate(()=>JSON.stringify([App.project.sections[0].meta,App.project.rois])),before);
+}
+
 // The real viewer, parsers, IndexedDB and download flow run with synthetic data
 // in an isolated browser context. No account or external service is contacted.
 async function main() {
@@ -765,6 +802,7 @@ async function main() {
     assert.deepEqual(errors, [], 'No browser exceptions');
     if (process.env.PPT_REPORT_SAMPLE_PATH) await fs.writeFile(process.env.PPT_REPORT_SAMPLE_PATH, sampleDeck.bytes);
     await checkManualPixelCalibration(page);
+    await checkOpticalOrientation(page);
     assert.deepEqual(external, [], 'Manual calibration and reload remain offline');
     assert.deepEqual(errors, [], 'Manual calibration and reload introduce no browser exception');
     await page.close();

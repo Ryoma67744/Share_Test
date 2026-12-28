@@ -181,6 +181,8 @@ In share mode, **acquiring the write lock is required** to add or modify ROIs (o
 
 ### 4-4b. Aligning HE/IF onto MSI (Align)
 
+> Overlay and Blink use the MSI orientation shown in the main view and Preview. Fine adjustment moves HE / IF over MSI. The left pane keeps the original photograph for landmark selection. For aligned HE / IF in an individual ZIP, use `__display.png` for the viewer orientation and `__aligned.png` for the original registration grid.
+
 Recipients can re-align HE/IF onto MSI with **`Align`** too. **The master's alignment is never lost** — the toolbar's **`位置合わせ:`** selector switches between them.
 
 | Choice | What it is |

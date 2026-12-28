@@ -34,6 +34,28 @@ async function main(){
  assert.deepEqual(JSON.parse(JSON.stringify(app.project.sections[0]._viewerLocalTransform)),{tx:0,ty:0,scale:1,rot:37,rotHE:12,rotMSI:90});
  assert.deepEqual(Object.keys(app.sectionVisibility().previewTransforms),[]);
  assert.equal(app.sectionVisibility().previewRotations.kept,90);
+ // An old shared pin is used only when no saved main angle exists, including
+ // zero. The fallback belongs to the tab and must never rewrite the project.
+ const pinned=project('pinned',100);
+ const pinnedMeta=pinned.sections[0].meta;
+ pinnedMeta.shareDefaultRotation=-61.5;
+ delete pinnedMeta.viewerTransform.rot;
+ const shared=fixture({pinned}).app;
+ await shared.openProject('pinned');
+ const section=shared.project.sections[0];
+ assert.equal(section._viewerLocalTransform.rot,0,'Local opening ignores the old share-only pin');
+ shared.shareMode={slug:'shared',role:'viewer'};
+ const metaBefore=JSON.stringify(section.meta);
+ shared._beginProjectDisplaySession();
+ assert.equal(section._viewerLocalTransform.rot,-61.5);
+ assert.equal(section._viewerLocalTransform.rotMSI,90);
+ assert.equal(JSON.stringify(section.meta),metaBefore);
+ for (const angle of [0,34.25]) {
+   section.meta.viewerTransform.rot=angle;
+   shared._beginProjectDisplaySession();
+   assert.equal(section._viewerLocalTransform.rot,angle,'The saved main-view angle takes precedence');
+   assert.equal(section.meta.shareDefaultRotation,-61.5);
+ }
  const callbacks=new Map();
  c.testToolbar={rangeMax:{value:'10',addEventListener:(name,fn)=>callbacks.set(name,fn)},activePanel:()=>({section:app.project.sections[0],effectiveActiveMsiKey:()=> 'MSI_same',applyRangeRaw:c.Panel.prototype.applyRangeRaw})};
  const listener=html.split('\n').find(line=>line.includes("this.rangeMax.addEventListener('change'"));

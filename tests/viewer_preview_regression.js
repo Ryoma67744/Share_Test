@@ -133,7 +133,7 @@ function makePreviewContext(extra = {}) {
   // 重ね合わせ一覧の ✎/× の出し分けはアプリ本体の関数がそのまま決める。
   // スタブに置き換えると「テストは通るのに画面では出ない」がすり抜ける。
   vm.runInContext(
-    ['msiSourceReference','msiDisplayContextKey','msiDisplayMeasurementSignature','ensureMsiDisplayContext'].map(extractTopLevelFunction).join('\n') + '\n'
+    ['sectionViewerTransform','msiSourceReference','msiDisplayContextKey','msiDisplayMeasurementSignature','ensureMsiDisplayContext'].map(extractTopLevelFunction).join('\n') + '\n'
     + extractTopLevelFunction('isShareOverlayMode') + '\n'
     + extractTopLevelFunction('isViewerOverlay') + '\n'
     + extractTopLevelFunction('canEditOverlay'),
@@ -142,7 +142,6 @@ function makePreviewContext(extra = {}) {
   const preview = vm.runInContext(`(${objectSource})`, context);
   if (app) {
     preview._cellTransforms = app.sectionVisibility().previewTransforms;
-    preview._sectionRotations = app.sectionVisibility().previewRotations;
   }
   return { context, preview };
 }
@@ -415,13 +414,21 @@ function testRebakeCellImagesFollowsOverlay() {
   preview.isOpen = () => true;
   preview._wantedSectionIds.add('s1');
   preview._gridSectionIds = ['s1'];
-  preview._sectionRotations.s1 = 0;
-  preview._bakeRotatedCanvas = () => ({ width: 10, height: 10, toDataURL: () => 'NEW' });
+  // The old per-tab cache and a previous pin must not silently rotate an
+  // overlay away from the main view. Include a fractional angle and zero.
+  App.sectionVisibility().previewRotations.s1 = 180;
+  section.meta = { viewerTransform:{rot:37.25,rotMSI:90},shareDefaultRotation:-25 };
+  const angles = [];
+  preview._bakeRotatedCanvas = (_, angle) => {
+    angles.push(angle);
+    return { width: 10, height: 10, toDataURL: () => 'NEW' };
+  };
 
   // 重ね合わせ中 + focusKey がこの切片に無い = 判定が食い違う条件
   preview._rebakeCellImages(App.project, 'MSI_NOT_IN_THIS_SECTION');
   assert.equal(img.src, 'NEW',
     '重ね合わせ中は focusKey がその切片に無くてもセルを焼き直すこと');
+  assert.deepEqual(angles, [37.25 - 90], 'Preview applies only the current whole-view angle');
 
   // 重ね合わせが無いときは従来どおり focusKey で判断する
   img.src = 'OLD';
@@ -429,8 +436,10 @@ function testRebakeCellImagesFollowsOverlay() {
   preview._rebakeCellImages(App.project, 'MSI_NOT_IN_THIS_SECTION');
   assert.equal(img.src, 'OLD', '単一表示では存在しない focusKey を焼かない');
   App.focusCompoundKey = 'MSI_OVERLAY_MEMBER';
+  section._viewerLocalTransform = {rot:0};
   preview._rebakeCellImages(App.project, 'MSI_OVERLAY_MEMBER');
   assert.equal(img.src, 'NEW', '単一表示でも存在する focusKey なら焼く');
+  assert.deepEqual(angles, [37.25 - 90, -90], 'A local reset wins over persisted and cached angles');
 }
 
 // カラーバーは単一化合物の強度目盛り。重ね合わせ中に出し続けると、画面の色
@@ -522,7 +531,7 @@ function testCloseRestoresOverlay() {
 
   App.sectionVisibility().change(['s2'], false);
   preview._cellTransforms.s1 = { tx: 14, ty: -9, scale: 2 };
-  preview._sectionRotations.s1 = 90;
+  App.project.sections[0]._viewerLocalTransform = {rot:90};
   App.activeOverlay = after;          // プレビューの中で別の重ね合わせに切り替えた
   preview.close();
   assert.deepEqual(setCalls, [before], 'close() は開いた時点の重ね合わせへ戻すこと');
@@ -532,7 +541,7 @@ function testCloseRestoresOverlay() {
   assert.equal(preview._savedViewMode, null, '表示モードの控えも使い切ること');
   assert.deepEqual([...App.activeSectionScope], ['s1'], 'close() must retain the shared section selection');
   assert.equal(preview._cellTransforms.s1.tx, 14, 'close() must retain section-ID pan/zoom');
-  assert.equal(preview._sectionRotations.s1, 90, 'close() must retain section-ID rotation');
+  assert.equal(preview._viewRotation(App.project.sections[0]), 90, 'close() must retain the current section rotation');
   assert.equal(App.roiOnlyMode, false, 'close() restores the main ROI display mode');
   assert.equal(roiToggle.checked, false, 'The main checkbox agrees with the restored ROI mode');
   assert.equal(rangeRefreshes, 1, 'Closing Preview refreshes the main Range fields');

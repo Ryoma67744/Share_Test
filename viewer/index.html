@@ -6,7 +6,7 @@
 <script src="../app-i18n.js"></script>
 <script src="../app-i18n-common.js"></script>
 <script src="../app-i18n-storage.js"></script>
-<script src="../app-i18n-viewer.js?v=registration-2"></script>
+<script src="../app-i18n-viewer.js?v=orientation-1"></script>
 <script src="../app-i18n-viewer-modules.js"></script>
 <script src="../project-store-safety.js?v=share-integration-1"></script>
 <script src="../project-navigation.js?v=unpublished-1"></script>
@@ -55,11 +55,11 @@
     <script defer src="roi-media-msi.js"></script>
     <script defer src="roi-media-viewer.js"></script>
     <script defer src="roi-media-app.js"></script>
-    <script defer src="project-archive.js?v=20261127b"></script>
-    <script defer src="project-archive-guide.js?v=20261204a"></script>
+    <script defer src="project-archive.js?v=20261228a"></script>
+    <script defer src="project-archive-guide.js?v=20261228a"></script>
     <script defer src="shared-collection.js?v=20261204a"></script>
     <script defer src="shared-collection-app.js?v=20261127d"></script>
-    <script defer src="project-report-app.js?v=ppt-20261215-2"></script>
+    <script defer src="project-report-app.js?v=ppt-20261228-1"></script>
 <script>
   // Libraries not needed just to view are loaded on first use (jszip =
   // Export/Import, marked + dompurify = Help), so a recipient who only views
@@ -67,8 +67,8 @@
   window.LAZY_LIBS = {
     jszip:     "../vendor/jszip.min.js",
     pptxgen:   "../vendor/pptxgen.min.js",
-    projectReportData: "project-report-data.js?v=ppt-20261215-2",
-    projectReportDeck: "project-report-deck.js?v=ppt-20261215-2",
+    projectReportData: "project-report-data.js?v=ppt-20261228-1",
+    projectReportDeck: "project-report-deck.js?v=ppt-20261228-1",
     marked:    "../vendor/marked.min.js",
     dompurify: "../vendor/purify.min.js"
   };
@@ -1074,7 +1074,7 @@ body.offline-mode > div > header > div:first-child { flex:1 1 580px; }
                     <input type="number" id="tb-rotation" step="1" min="-180" max="180" value="0" title="Rotation (°)" aria-label="Rotation" disabled>
                     <span class="tb-deg">°</span>
                     <button type="button" id="tb-rot-reset" class="tb-icon" title="Reset translate/rotate/zoom">↻</button>
-                    <button type="button" id="tb-rot-share-default" class="tb-icon" title="現在の回転角度を Share preview の初期値として保存" data-i18n-title="現在の回転角度を Share preview の初期値として保存">📌</button>
+                    <button type="button" id="tb-rot-share-default" class="tb-icon" title="共有用に現在の角度を保存（通常画面の保存角度を優先）" data-i18n-title="共有用に現在の角度を保存（通常画面の保存角度を優先）">📌</button>
                     <button type="button" class="sync-toggle" data-sync="rot" title="回転を全切片へ同期 (クリックで切替。青=同期中)" data-i18n-title="回転を全切片へ同期 (クリックで切替。青=同期中)">🔗</button>
                 </span>
                 <span class="tb-group" id="tb-flip-group" title="MSI/HE をこの section で反転 (Flip)" data-i18n-title="MSI/HE をこの section で反転 (Flip)">
@@ -1242,7 +1242,7 @@ body.offline-mode > div > header > div:first-child { flex:1 1 580px; }
 <script src="registration.js"></script>
 <script src="registration-viewer.js"></script>
 <script src="registration-ui.js"></script>
-<script src="align-tools.js"></script>
+<script src="align-tools.js?v=20261228a"></script>
 <script src="align-gallery.js"></script>
 <script src="../offline/local-mrm.js"></script>
 <link rel="stylesheet" href="alignment-workspace.css">
@@ -16227,12 +16227,16 @@ const Wizards = {
         const transforms = MsiAlignmentTransform;
         // All registration edits stay in this private metadata copy until Save.
         const sec = Object.assign({}, realSec, { meta: clone(realSec.meta || {}), images: Object.assign({}, realSec.images || {}) });
+        // A shared viewer's live angle is deliberately non-enumerable. Capture
+        // it for this dialog without copying view state into alignment metadata.
+        if (realSec._viewerLocalTransform) Object.defineProperty(sec, '_viewerLocalTransform',
+            {value:{...realSec._viewerLocalTransform}, configurable:true});
         const baseProject = App.project;
         const baseShareToken = App.shareMode && App.shareMode.token;
         let baseShareVersion = typeof getShareAlignmentVersion === 'function' ? getShareAlignmentVersion(realSec) : null;
         let baseAlignment = captureSectionAlignment(realSec);
         const guided = !!request.guided;
-        let guide = null, display = null, selectionBatch = null;
+        let guide = null, selectionBatch = null;
         const saveScope = () => guided ? {keys:new Set([activeDraft?.key])} : {};
         if(request.key && sec.msiSeries?.[request.key] && sec.images[request.he]) {
             sec.meta.alignmentMsiKey=request.key;
@@ -17368,7 +17372,7 @@ const Wizards = {
                 if (!baked) return;
                 const ready = new Image(); ready.src = baked.toDataURL('image/png');
                 if (!await waitForImg(ready) || !current()) return;
-                cached = {url:ready.src,rawW:colored.width,rawH:colored.height,scale,keep,colored:guided?colored:null};
+                cached = {url:ready.src,rawW:colored.width,rawH:colored.height,scale,keep};
                 coloredCache.set(cacheKey,cached);
                 // Bound session-local thumbnails; source grids retain their existing LRU.
                 if (coloredCache.size > (guided?3:12)) coloredCache.delete(coloredCache.keys().next().value);
@@ -17379,7 +17383,6 @@ const Wizards = {
             stampThumbDataset(msiImg,cached.rawW,cached.rawH,t,cached.scale);
             if (!await waitForImg(msiImg) || !current()) return;
             displayedKeep = cached.keep;
-            display=cached.colored;
             msiImg.dataset.ready = 'true';
         };
         // Initial image load runs after all handlers and cleanup are installed.
@@ -17748,7 +17751,7 @@ const Wizards = {
                   + `</div></div>`;
 
                 if(guide){
-                    AlignTools.compare(autoBox,heM,msiM,invertAffine(Tcur),invertAffine(Tauto));
+                    AlignTools.compare(autoBox,msiM,heM,Tcur,Tauto,sectionLayerViewLinear(sec,'msi'));
                     const info=document.createElement('p');
                     info.textContent=state.layerKey+' / '+(sourceLabels.get(fidOf(state.msiKey))||alignmentMsiKey())+
                         RegistrationView.say('　測定全体の組織マスクを使用','  Whole-measurement mask');
@@ -18036,18 +18039,17 @@ const Wizards = {
             if (!imagesReady || heImg.dataset.ready !== 'true' || msiImg.dataset.ready !== 'true') return;
             const source = panel.imageSources[state.layerKey], key = alignmentMsiKey(), T = currentMatrix();
             if (!source || !source.naturalWidth || !T) return;
-            if(typeof guide!=="undefined"&&guide){
-                const raw=isTicKey(state.msiKey)?computeSyntheticTicForKey(state.msiKey):panel.imageSources[state.msiKey];
-                if(!display||!raw)return;
-                AlignTools.overlay(ctx,source,display,width,height,T,msiLayerSourceGeometry(sec,key),guide.blink(),opacity,guide.monochrome());
-                return;
-            }
+            // The MSI thumbnail already has the section's display transform.
+            // Map HE forward into that frame in both editors. Blink changes
+            // visibility only, so both layers always have the same bounds.
+            const controls = typeof guide !== 'undefined' && guide;
+            const blink = controls ? controls.blink() : null;
             const geometry = msiDisplayGeometryChanged(sec,key) && msiLegacyRasterSize(sec,key)
                 ? msiLayerSourceGeometry(sec,key) : null;
             const view = alignmentOverlayGeometry(source, T, sectionTransform('he').matrix, msiImg, geometry, width, height);
             const {matrix, region, scale, tx, ty, mw, mh} = view;
             let he = source;
-            if (region) {
+            if (region && blink !== true) {
                 const signature = JSON.stringify([T,region.x,region.y,region.width,region.height,region.scaleX,region.scaleY]);
                 if (!overlayWarpCache || overlayWarpCache.source !== source || overlayWarpCache.geometry !== geometry
                     || overlayWarpCache.signature !== signature) {
@@ -18058,17 +18060,21 @@ const Wizards = {
             }
             ctx.save();
             ctx.transform(scale,0,0,scale,tx,ty);
-            if (he) {
+            if (he && blink !== true) {
                 ctx.save();
                 ctx.imageSmoothingEnabled = true;
                 ctx.transform(matrix[0][0],matrix[1][0],matrix[0][1],matrix[1][1],matrix[0][2],matrix[1][2]);
-                if (region) ctx.drawImage(he,region.x,region.y,region.width,region.height);
-                else ctx.drawImage(he,0,0);
+                const drawHe = () => region ? ctx.drawImage(he,region.x,region.y,region.width,region.height)
+                    : ctx.drawImage(he,0,0);
+                if (controls && controls.monochrome()) AlignTools.drawLayer(ctx,true,drawHe);
+                else drawHe();
                 ctx.restore();
             }
-            ctx.globalAlpha = opacity;
-            ctx.imageSmoothingEnabled = App.msiSmoothing==='linear'&&(App.msiLinearStrength||10)===10;
-            ctx.drawImage(msiImg,-mw/2,-mh/2,mw,mh);
+            if (blink !== false) {
+                ctx.globalAlpha = blink === true ? 1 : opacity;
+                ctx.imageSmoothingEnabled = App.msiSmoothing==='linear'&&(App.msiLinearStrength||10)===10;
+                ctx.drawImage(msiImg,-mw/2,-mh/2,mw,mh);
+            }
             ctx.restore();
         };
         try {
@@ -19207,16 +19213,57 @@ async function _ensureHeImage(panel, sec, layerKey) {
     return await _loadImageFromUrl(url);
 }
 
+// Capture the live panel before staging a ZIP. A shared viewer's temporary
+// rotation is non-enumerable and is intentionally absent from the manifest.
+function heExportView(panel) {
+    const section = panel.section;
+    return {msiKey:panel._pickRefMsiKey(), aspectMode:msiPhysicalAspectMode(),
+        msi:sectionLayerViewLinear(section,'msi'), he:sectionLayerViewLinear(section,'he')};
+}
+
+// The display PNG represents HE/IF alone on the oriented MSI footprint.
+// Apply the registration exactly once, including the non-uniform grid map.
+// The separate analytical PNG below stays in the historical raster basis.
+async function bakeHeDisplayPng(heImg, sec, view, resolved) {
+    const {msiKey, aspectMode} = view;
+    const {T, frame, effectiveDisplayKind} = resolved;
+    const {legacy, displayGeometry:grid} = frame.geometry;
+    if (!grid) return null;
+    const calibration = resolveMsiPhysicalCalibration(sec,msiKey);
+    const display = MsiDisplayGeometry.createFrame({
+        width:grid.W, height:grid.H, sourceWidth:legacy.W, sourceHeight:legacy.H,
+        registeredPitch:calibration.status==='known' ? calibration.registeredPitch : null,
+        aspectMode, orientation:view[effectiveDisplayKind]
+    });
+    const {width, height, matrix, scale} = msiFrameBakeGeometry(display,1);
+    const canvas = document.createElement('canvas');
+    canvas.width = width; canvas.height = height;
+    const ctx = get2dContext(canvas);
+    ctx.transform(matrix[0][0],matrix[1][0],matrix[0][1],matrix[1][1],matrix[0][2],matrix[1][2]);
+    const warped = heMsiDisplayWarp(heImg,T,sec,msiKey,scale);
+    if (warped) drawMsiFrameSource(ctx,warped,display);
+    else {
+        const r=display.sampleBounds;
+        ctx.beginPath(); ctx.rect(r.x,r.y,r.width,r.height); ctx.clip();
+        ctx.transform(T[0][0],T[1][0],T[0][1],T[1][1],T[0][2],T[1][2]);
+        ctx.drawImage(heImg,0,0);
+    }
+    const blob = await new Promise(res => canvas.toBlob(res,'image/png'));
+    if (!blob) throw new Error('HE/IF display PNG encoding failed');
+    return {blob, displayFrame:{w:width,h:height,msiKey,basis:'msi-view-pixel-edges-v1',
+        aspectMode:display.aspectMode, displayRasterToPng:matrix, gridWarp:!!warped}};
+}
+
 // Export HE/IF in the registration's legacy MSI pixel-edge frame using T
 // only. This is a scientific-coordinate image, not a screen capture: neither
 // the proportional display-grid warp nor display rotation/physical aspect is
 // baked in. Its dimensions and explicit frame metadata must use that same
 // legacy basis; current display bitmap dimensions may be different.
-async function bakeAlignedHeToMsiPng(panel, sec, layerKey) {
+async function bakeAlignedHeToMsiPng(panel, sec, layerKey, view) {
     if (!panel||panel._destroyed) return null;
     // Pin the export target before awaiting a lazy load. A focus change during
     // decoding must not mix one molecule's transform with another's dimensions.
-    const msiKey=panel._pickRefMsiKey&&panel._pickRefMsiKey();
+    const msiKey=view ? view.msiKey : panel._pickRefMsiKey&&panel._pickRefMsiKey();
     if(!msiKey)return null;
     const target=alignmentTargetKey(alignmentFrameDescriptor(sec,msiKey,panel));
     const imageIdentity=alignmentImageIdentity((sec.images||{})[layerKey]);
@@ -19234,6 +19281,7 @@ async function bakeAlignedHeToMsiPng(panel, sec, layerKey) {
         ||alignmentFrameDescriptor(sec,msiKey,panel).key!==frame.key)return null;
     const current=resolveHeMsiAlignment(sec,layerKey,msiKey,panel);
     if(JSON.stringify([current.T,current.renderContract,current.record&&current.record.editOrder])!==signature)return null;
+    const display = view ? await bakeHeDisplayPng(heImg,sec,view,resolved) : null;
     const w = legacy.W, h = legacy.H;
     const canvas = document.createElement('canvas');
     canvas.width = w; canvas.height = h;
@@ -19241,7 +19289,7 @@ async function bakeAlignedHeToMsiPng(panel, sec, layerKey) {
     ctx.transform(T[0][0], T[1][0], T[0][1], T[1][1], T[0][2], T[1][2]);
     ctx.drawImage(heImg, 0, 0);
     const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
-    return blob ? { blob, w, h, alignedFrame:{w,h,basis:'legacy-msi-pixel-edges-v1',msiKey,
+    return blob ? { blob, w, h, display, alignedFrame:{w,h,basis:'legacy-msi-pixel-edges-v1',msiKey,
         frameKey:frame.key,coordinateKey:frame.coordinateKey,renderContract:resolved.renderContract} } : null;
 }
 
@@ -19593,6 +19641,12 @@ async function exportProjectAsZip() {
         if (!ratioOptions) return;
         const ratioRegistry = App.ratioExportRegistry ? App.ratioExportRegistry(ratioOptions.includePersonal) : undefined;
         const exportDisplaySettings = {otsuBgRemove: !!App.otsuBgRemove, otsuStrength: App.otsuStrength, otsuManualThreshold: App.otsuManualThreshold};
+        const imageViews = new Map();
+        for (const sec of exportOwner.sections || []) {
+            const panel = App.panels && App.panels.get(sec.id);
+            if (panel && !panel._destroyed && Object.keys(sec.images || {}).length)
+                imageViews.set(sec.id,heExportView(panel));
+        }
         archiveReader = SourceLoader.createArchiveReader({storage:ProjectStorage, createId:()=>uid('blob'),
             current:()=>App.project===exportOwner,
             resolveSource:entry=>{const path=entry.storagePath || entry.path;return {
@@ -19669,7 +19723,13 @@ async function exportProjectAsZip() {
         // Dedup identical full HE/IF images by content so a whole-slide image
         // reused across sections is written once ("one full + per-section crops").
         const fullByHash = new Map();
-        const usedFullPaths = new Set();
+        const usedImagePaths = new Set();
+        const uniqueImagePath = (stem,suffix) => {
+            let path=stem+suffix, k=2;
+            while (usedImagePaths.has(path)) path=stem+'__'+(k++)+suffix;
+            usedImagePaths.add(path);
+            return path;
+        };
         // parquet ソースは blobId で重複排除する (content hash は取らない —
         // 836 MB の SHA-256 に意味のある時間をかけないため)。
         const bundledSrcPaths = new Map();   // blobId -> 'Source/...'
@@ -19682,7 +19742,7 @@ async function exportProjectAsZip() {
                 meta: sec.meta || {}, images: {}, data: [], msiFilesMeta: {},
             };
 
-            // HE/IF: full original (+ MSI-aligned PNG when a transform exists).
+            // HE/IF: full original plus analytical and display derivatives.
             for (const [layerKey, ent] of Object.entries(sec.images || {})) {
                 const rec = await snapshotStorage.getBlob(ent.blobId);
                 if (!rec || !rec.blob) throw new Error('Required HE/IF original unavailable: ' + (ent.filename || layerKey));
@@ -19698,10 +19758,7 @@ async function exportProjectAsZip() {
                     const dot = fname.lastIndexOf('.');
                     const stem = dot >= 0 ? fname.slice(0, dot) : fname;
                     const ext  = dot >= 0 ? fname.slice(dot) : '';
-                    let cand = 'HE_IF/full__' + stem + ext, k = 2;
-                    while (usedFullPaths.has(cand)) cand = 'HE_IF/full__' + stem + '__' + (k++) + ext;
-                    fullPath = cand;
-                    usedFullPaths.add(fullPath);
+                    fullPath = uniqueImagePath('HE_IF/full__' + stem,ext);
                     zip.file(fullPath, rec.blob);
                     if (sig) fullByHash.set(sig, fullPath);
                 }
@@ -19709,12 +19766,18 @@ async function exportProjectAsZip() {
                     alignmentImageReference:alignmentImageIdentity(ent) };
                 tick(); await _yieldUi();
                 try {
-                    const baked = await bakeAlignedHeToMsiPng(panel, sec, layerKey);
+                    const baked = await bakeAlignedHeToMsiPng(panel, sec, layerKey, imageViews.get(sec.id));
                     if (baked && baked.blob) {
-                        const alignedPath = 'HE_IF/' + S + '__' + layerKey + '__aligned.png';
+                        const stem = 'HE_IF/' + S + '__' + layerKey;
+                        const alignedPath = uniqueImagePath(stem,'__aligned.png');
                         zip.file(alignedPath, baked.blob);
                         imgRec.alignedPath = alignedPath;
                         imgRec.alignedFrame = baked.alignedFrame;
+                        if (baked.display) {
+                            imgRec.displayPath = uniqueImagePath(stem,'__display.png');
+                            imgRec.displayFrame = baked.display.displayFrame;
+                            zip.file(imgRec.displayPath, baked.display.blob);
+                        }
                     }
                 } catch (e) { throw new Error('Aligned PNG export failed: ' + (ent.filename || layerKey) + ': ' + e.message); }
                 exportSession.assertCurrent();
@@ -21271,7 +21334,6 @@ const SharePreview = {
     _opacityRaf: 0,             // rAF handle coalescing slider events
     _pendingOpacity: 1,         // last slider value queued for next rAF
     _cellTransforms: Object.create(null), // sectionId -> {tx, ty, scale, viewport}
-    _sectionRotations: Object.create(null), // sectionId -> saved share rotation
     _gridSectionIds: [],
     _cellResizeObserver: null,
     _onKeyDownBound: null,
@@ -21908,7 +21970,6 @@ const SharePreview = {
         const visibility = App.sectionVisibility();
         visibility.ensure();
         this._cellTransforms = visibility.previewTransforms;
-        this._sectionRotations = visibility.previewRotations;
         visibility.refresh();
 
         // ROIのみ — preview-local toggle of App.roiOnlyMode. renderComposite
@@ -21926,9 +21987,7 @@ const SharePreview = {
             });
         }
 
-        // Reset zoom — clears every cell's transform and re-applies (rotation
-        // is preserved because it comes from section.meta, not from
-        // _cellTransforms).
+        // Reset only the Preview viewport. Orientation belongs to the section.
         const resetBtn = overlay.querySelector('[data-reset-zoom]');
         if (resetBtn) {
             resetBtn.addEventListener('click', () => {
@@ -22041,6 +22100,12 @@ const SharePreview = {
                 || App.project!==request.project || App.focusCompoundKey!==request.focus)return;
             this.refresh(request.project,{displayOnly:true});
         });
+    },
+
+    // The panel canvas already contains layer rotations and flips. Apply only
+    // its current whole-view angle, never an older Preview session's angle.
+    _viewRotation(section) {
+        return Number(sectionViewerTransform(section).rot) || 0;
     },
 
     // Keep only the newest encoded snapshot per panel, within one bounded
@@ -22239,7 +22304,7 @@ const SharePreview = {
             return;
         }
         try {
-            const rotDeg = (this._sectionRotations[String(sec.id)] || 0) - 90;
+            const rotDeg = this._viewRotation(sec) - 90;
             const snapshot = this._cellSnapshot(project,panel,rotDeg);
             const safeName = String(sec.displayName || '')
                 .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
@@ -22787,10 +22852,6 @@ const SharePreview = {
         for (const sec of sections) {
             const id = String(sec.id);
             if (!this._cellTransforms[id]) this._cellTransforms[id] = { tx: 0, ty: 0, scale: 1, autoFit: true };
-            if (!Number.isFinite(this._sectionRotations[id])) {
-                const r = sec && sec.meta && sec.meta.shareDefaultRotation;
-                this._sectionRotations[id] = Number.isFinite(r) ? r : 0;
-            }
         }
         const cells = sections.map((sec, idx) => {
             const safeName = String(sec.displayName || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
@@ -22823,7 +22884,7 @@ const SharePreview = {
                 // canvases need not be encoded until their cell is visible.
                 body = '<div class="cell-empty preview-loading">Loading MSI…</div>';
             } else {
-                // Bake the master-saved rotation into a fresh canvas so the
+                // Bake the current whole-view rotation into a fresh canvas so the
                 // resulting <img> has the correct natural width/height for
                 // `object-fit:contain` to letterbox cleanly into the cell.
                 // Doing the rotation via CSS transform on the stage caused
@@ -22832,7 +22893,7 @@ const SharePreview = {
                 let dataUrl = '';
                 let natW = 0, natH = 0;
                 try {
-                    const rotDeg = (this._sectionRotations[String(sec.id)] || 0) - 90;
+                    const rotDeg = this._viewRotation(sec) - 90;
                     const snapshot = this._cellSnapshot(project,panel,rotDeg);
                     natW = snapshot.width; natH = snapshot.height;
                     dataUrl = snapshot.url;
@@ -22848,7 +22909,7 @@ const SharePreview = {
             // screen as the user zooms; _updateCellScalebar re-picks a
             // NICE round length on every zoom change so the label tracks.
             const baseUmPerPx = panel && typeof previewMsiUmPerCanvasPixel === 'function'
-                ? previewMsiUmPerCanvasPixel(panel, this._sectionRotations[String(sec.id)] || 0) : null;
+                ? previewMsiUmPerCanvasPixel(panel, this._viewRotation(sec)) : null;
             // Keep the element while loading so progressive image completion
             // can add the scale without rebuilding the grid or losing zoom.
             const scalebarHtml = `<div class="cell-scalebar" data-cell-scalebar data-base-um-per-px="${baseUmPerPx || ''}" style="display:none"><span class="bar"></span><span class="label"></span></div><div class="msi-scale-status" data-cell-scale-status hidden></div>`;
@@ -22961,7 +23022,7 @@ const SharePreview = {
         const hasImage = !!wrap.querySelector('[data-cell-img]');
         const calibration = sec && resolveMsiPhysicalCalibration(sec, panel && panel._pickRefMsiKey());
         const base = panel && hasContent && hasImage
-            ? previewMsiUmPerCanvasPixel(panel, this._sectionRotations[String(sec.id)] || 0) : null;
+            ? previewMsiUmPerCanvasPixel(panel, this._viewRotation(sec)) : null;
         bar.dataset.baseUmPerPx = base > 0 ? String(base) : '';
         const status = wrap.querySelector('[data-cell-scale-status]');
         if (status) {
@@ -23089,9 +23150,8 @@ const SharePreview = {
     // that mutate panel.imageSettings synchronously and call
     // panel.renderComposite() — without this, the cdisp updates but the
     // dataURL the preview <img> was loaded from on open() stays stale.
-    // Unlike refresh() this preserves _cellTransforms (zoom / pan) and
-    // _sectionRotations because we only swap the existing img.src
-    // instead of rebuilding the cell DOM.
+    // Swap the existing img.src to preserve Preview zoom and pan while
+    // re-reading the current whole-view angle.
     _rebakeCellImages(project, focusKey) {
         const grid = this.overlay && this.overlay.querySelector('[data-image-grid]');
         if (!grid || !project || project !== App.project || App.focusCompoundKey !== focusKey) return;
@@ -23122,7 +23182,7 @@ const SharePreview = {
             const img = wrap.querySelector('[data-cell-img]');
             if (!img) { this._showLoadedPreviewCell(project,focusKey,sec.id);return; }
             try {
-                const rotDeg = (this._sectionRotations[String(sec.id)] || 0) - 90;
+                const rotDeg = this._viewRotation(sec) - 90;
                 const snapshot = this._cellSnapshot(project,panel,rotDeg);
                 this._setCellSnapshot(img,snapshot);
                 this._applyCellTransform(idx, false, true);
@@ -23954,10 +24014,10 @@ const Toolbar = {
                 if (!p || !p.section) return;
                 const sec = p.section;
                 pinSectionDisplayOrientation(sec);
-                const liveRot = Number(p.getRotation('both'));   // whole-view rotation, not HE/MSI-only
+                const liveRot = Number(sectionViewerTransform(sec).rot);
                 sec.meta.shareDefaultRotation = Number.isFinite(liveRot) ? liveRot : 0;
                 App.queueSave();
-                showToast((globalThis.AppI18n ? AppI18n.t("Share preview の初期角度を保存しました: {0}°", [(sec.meta.shareDefaultRotation)]) : 'Share preview の初期角度を保存しました: ' + sec.meta.shareDefaultRotation + '°'));
+                showToast((globalThis.AppI18n ? AppI18n.t("共有用の角度を保存しました（{0}°）", [sec.meta.shareDefaultRotation]) : '共有用の角度を保存しました（' + sec.meta.shareDefaultRotation + '°）'));
             });
         }
 
@@ -25021,6 +25081,12 @@ const App = {
             const saved = section.meta && section.meta.viewerTransform || {};
             const transform = {tx:0,ty:0,scale:1,rot:0,rotHE:0,rotMSI:0};
             for (const key of ['rot','rotHE','rotMSI']) if (Number.isFinite(saved[key])) transform[key] = saved[key];
+            // Older shares can have a pinned angle without a main-view angle.
+            // Seed the tab-local transform once, preserving explicit zero and
+            // leaving published metadata untouched across all display paths.
+            if (this.shareMode && !Number.isFinite(saved.rot) && Number.isFinite(section.meta?.shareDefaultRotation)) {
+                transform.rot = section.meta.shareDefaultRotation;
+            }
             Object.defineProperty(section, '_viewerLocalTransform', {value:transform,configurable:true,enumerable:false});
             Object.defineProperty(section, '_viewerAutoFit', {value:true,writable:true,configurable:true,enumerable:false});
             const share = this.shareMode && this.shareMode.slug || '';

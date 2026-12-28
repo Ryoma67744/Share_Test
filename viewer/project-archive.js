@@ -463,7 +463,11 @@
         validateAlignmentContracts(manifest, manifest.format);
         const present = value => { const p = path(value); if (!zip.file(p)) throw new Error('ZIP reference is not bundled: ' + p); };
         for (const section of manifest.sections || []) {
-            for (const image of Object.values(section.images || {})) { present(image.fullPath); if (image.alignedPath) present(image.alignedPath); }
+            for (const image of Object.values(section.images || {})) {
+                present(image.fullPath);
+                if (image.alignedPath) present(image.alignedPath);
+                if (image.displayPath) present(image.displayPath);
+            }
             for (const source of Object.values(section.msiFilesMeta || {})) present(source.sourcePath);
             for (const source of Object.values(section.originalSeries || {})) present(source.sourcePath);
             for (const group of section.data || []) { present(group.path); if (group.sourceMetadataPath) present(group.sourceMetadataPath); }

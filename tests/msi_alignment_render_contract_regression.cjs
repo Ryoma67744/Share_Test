@@ -211,13 +211,41 @@ async function run({legacy=false,heAngle=5,msiAngle=0,physical=false,nonlinear=f
     // Export must deliberately stay in the legacy frame even when the current
     // proportional bitmap is 300px wide and the registration frame is 200px.
     c._ensureHeImage=async()=>heRaw;
-    vm.runInContext('async '+fn('bakeAlignedHeToMsiPng'),c);
+    vm.runInContext([fn('heExportView'),'async '+fn('bakeHeDisplayPng'),'async '+fn('bakeAlignedHeToMsiPng')].join('\n'),c);
     const exported=await c.bakeAlignedHeToMsiPng(panel,sec,'HE_STAIN');
     assert.equal(exported.w,200);assert.equal(exported.h,800);
     assert.equal(exported.alignedFrame.basis,'legacy-msi-pixel-edges-v1');
     const exportImage=await loadImage(exported.blob.bytes),exportCanvas=canvas(exported.w,exported.h);
     exportCanvas.getContext('2d').drawImage(exportImage,0,0);
     assertClose(centroid(exportCanvas,0),points[0],'native export excludes display warp/rotation',.1);
+    // The separate view PNG uses the live, non-persistent viewer angle, even
+    // though ZIP preparation takes a JSON snapshot and may await lazy loads.
+    const live=plain(sec), initial=JSON.stringify(live);
+    Object.defineProperty(live,'_viewerLocalTransform',{value:{...originalAngles,rot:90}});
+    live.meta.displayTransform.mirror=[-1,0,0,1];
+    const localPanel={...panel,section:live}, view=c.heExportView(localPanel);
+    const snap=plain(live), snapshotBefore=JSON.stringify(snap);
+    const rawPoint=[150,100], projected=c.msiLegacyEdgePointToDisplay(snap,'MSI_A',rawPoint);
+    const src=await marker(400,1600,[300,200],'#ff0000',14);
+    c._ensureHeImage=async()=>src;
+    const orientation=c.sectionLayerViewLinear(live,resolved.effectiveDisplayKind);
+    const physicalView=c.sectionMsiPhysicalFrame(live,'MSI_A',ref.w,ref.h,orientation);
+    const expected=physicalView?c.msiFrameBakeGeometry(physicalView,1):c.displayBakeGeometry(ref.w,ref.h,orientation);
+    live._viewerLocalTransform.rot=0;
+    localPanel._pickRefMsiKey=()=> 'MSI_C';
+    const pair=await c.bakeAlignedHeToMsiPng(localPanel,snap,'HE_STAIN',view);
+    const display=pair.display,info=display.displayFrame;
+    assert.equal(info.msiKey,'MSI_A');
+    assert.equal(info.aspectMode,physical?'physical':'legacy');
+    assert.equal(info.gridWarp,nonlinear);
+    assert.deepEqual([info.w,info.h],[expected.width,expected.height]);
+    for(const [png,point] of [[pair,rawPoint],[display,c.applyAffinePoint(expected.matrix,...projected)]]) {
+        const image=await loadImage(png.blob.bytes),out=canvas(image.naturalWidth,image.naturalHeight);
+        out.getContext('2d').drawImage(image,0,0);
+        assertClose(centroid(out,0),point,'native and view PNGs must each use the intended frame',.6);
+    }
+    assert.equal(JSON.stringify(snap),snapshotBefore,'no local angle or display metadata enters the saved section');
+    assert.equal(JSON.stringify(sec),initial,'export leaves the original project intact');
     const distances={legacy,heAngle,msiAngle,physical,nonlinear,modal:separation(overlay),main:separation(mainDisplay)};
     if(legacy&&heAngle!==msiAngle)assert.ok(distances.modal>20&&distances.main>20,'legacy positive control retains original displacement');
     else assert.ok(distances.modal<.5&&distances.main<.5,JSON.stringify(distances));
